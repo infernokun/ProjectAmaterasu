@@ -9,9 +9,9 @@ import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
+import jakarta.transaction.Transactional;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.stream.Collectors;
@@ -29,8 +29,9 @@ public class ProxmoxLabStatsService extends BaseService {
         this.labActionGuard = labActionGuard;
     }
 
+    // No surrounding transaction: one node failing must not roll back the other labs' updates
     @Scheduled(cron = "0 * * * * *")
-    @Transactional
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public void updateActiveProxmoxLabStats() {
         List<LabTracker> labTrackers = labTrackerService.findAllLabTrackers().stream().filter(
                 labTracker -> labTracker.getLabStatus() == LabStatus.ACTIVE).toList();
