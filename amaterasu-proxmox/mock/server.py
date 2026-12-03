@@ -114,6 +114,10 @@ def template_config(vm: dict, **extra) -> dict:
     return config
 
 
+# Lab targets as on proxmox2: guest agent, cloud-init, one NIC on the lab side at a fixed address
+TARGETS = {9001: ("172.16.0.20", None), 9004: ("172.16.0.20", "player"), 9005: ("172.16.0.30", "player"),
+           9006: ("172.16.0.40", "player")}
+
 for vm in load("vms.json")["data"]:
     vmid = vm["vmid"]
     vms[vmid] = dict(vm)
@@ -122,24 +126,23 @@ for vm in load("vms.json")["data"]:
     config = template_config(vm, net0=f"virtio={random_mac()},bridge=vmbr0,firewall=1")
     if vmid in (9000, 9002):
         config["net1"] = f"virtio={random_mac()},bridge=vmbr1,firewall=1"
-    if vmid == 9001:
+    if vmid == 9008:
         config["net0"] = f"virtio={random_mac()},bridge=vmbr1,firewall=1"
-    if vmid == 9004:
-        # A target with the guest agent, at a fixed lab address
-        config.update({"agent": "1", "tags": "amaterasu", "ipconfig0": "ip=172.16.0.20/24",
-                       "ide2": "local-lvm:vm-9004-cloudinit,media=cdrom"})
-        config["net0"] = f"virtio={random_mac()},bridge=vmbr1"
+    if vmid in TARGETS:
+        address, ciuser = TARGETS[vmid]
+        config.update({"agent": "1", "tags": "amaterasu", "ipconfig0": f"ip={address}/24",
+                       "ide2": f"local-lvm:vm-{vmid}-cloudinit,media=cdrom",
+                       "net0": f"virtio={random_mac()},bridge=vmbr1"})
+        if ciuser:
+            config["ciuser"] = ciuser
+    if vmid == 9003:
+        # tpl-bastion: net0 is the uplink, net1 joins the lab
+        config.update({"agent": "1", "tags": "amaterasu;bastion", "ciuser": "player",
+                       "ide2": "local-lvm:vm-9003-cloudinit,media=cdrom", "ipconfig0": "ip=dhcp",
+                       "ipconfig1": "ip=172.16.0.1/24", "net0": f"virtio={random_mac()},bridge=vmbr0",
+                       "net1": f"virtio={random_mac()},bridge=vmbr1"})
     configs[vmid] = config
     images[vmid] = TEMPLATE_IMAGES.get(vmid, "server")
-
-# A bastion like tpl-bastion on proxmox2: net0 is the uplink, net1 joins the lab
-vms[9005] = {"vmid": 9005, "name": "tpl-bastion", "status": "stopped", "uptime": 0, "cpu": 0, "cpus": 1, "mem": 0,
-             "maxmem": 536870912, "node": "inferno", "template": 1}
-configs[9005] = template_config(
-    vms[9005], agent="1", tags="amaterasu;bastion", ciuser="player", ide2="local-lvm:vm-9005-cloudinit,media=cdrom",
-    net0=f"virtio={random_mac()},bridge=vmbr0", net1=f"virtio={random_mac()},bridge=vmbr1",
-    ipconfig0="ip=dhcp", ipconfig1="ip=172.16.0.1/24")
-images[9005] = TEMPLATE_IMAGES[9005]
 for vm in vms.values():
     known_nodes[vm["node"]] = None
 

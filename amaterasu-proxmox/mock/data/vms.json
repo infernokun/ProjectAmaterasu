@@ -314,13 +314,13 @@
     },
     {
       "vmid": 9001,
-      "name": "centos-8-template",
+      "name": "tpl-target",
       "status": "stopped",
       "uptime": 0,
       "cpu": 0,
-      "cpus": 2,
+      "cpus": 1,
       "mem": 0,
-      "maxmem": 2147483648,
+      "maxmem": 268435456,
       "node": "inferno",
       "template": 1
     },
@@ -338,6 +338,54 @@
     },
     {
       "vmid": 9003,
+      "name": "tpl-bastion",
+      "status": "stopped",
+      "uptime": 0,
+      "cpu": 0,
+      "cpus": 1,
+      "mem": 0,
+      "maxmem": 536870912,
+      "node": "inferno",
+      "template": 1
+    },
+    {
+      "vmid": 9004,
+      "name": "tpl-linux-hunt",
+      "status": "stopped",
+      "uptime": 0,
+      "cpu": 0,
+      "cpus": 1,
+      "mem": 0,
+      "maxmem": 536870912,
+      "node": "inferno",
+      "template": 1
+    },
+    {
+      "vmid": 9005,
+      "name": "tpl-shop01",
+      "status": "stopped",
+      "uptime": 0,
+      "cpu": 0,
+      "cpus": 1,
+      "mem": 0,
+      "maxmem": 1073741824,
+      "node": "inferno",
+      "template": 1
+    },
+    {
+      "vmid": 9006,
+      "name": "tpl-git-01",
+      "status": "stopped",
+      "uptime": 0,
+      "cpu": 0,
+      "cpus": 1,
+      "mem": 0,
+      "maxmem": 536870912,
+      "node": "inferno",
+      "template": 1
+    },
+    {
+      "vmid": 9007,
       "name": "windows-server-2022-template",
       "status": "stopped",
       "uptime": 0,
@@ -349,14 +397,14 @@
       "template": 1
     },
     {
-      "vmid": 9004,
-      "name": "alpine-minimal-template",
+      "vmid": 9008,
+      "name": "centos-8-template",
       "status": "stopped",
       "uptime": 0,
       "cpu": 0,
-      "cpus": 1,
+      "cpus": 2,
       "mem": 0,
-      "maxmem": 1073741824,
+      "maxmem": 2147483648,
       "node": "inferno",
       "template": 1
     }
