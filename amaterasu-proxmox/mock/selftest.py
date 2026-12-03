@@ -1,5 +1,6 @@
 """End-to-end check of the mock: deploys a bastion lab through the API the way the REST service does, then logs in
-over SSH (a command on the bastion, a hop to the target, a forward to its web server) and on the VNC console.
+over SSH (a command on the bastion, a hop to the target, a forward to its web server) and on the VNC console. A
+second copy, Linux Box Hunt's bastion and archive server, is solved over SSH with the room's own commands.
 
     python mock/selftest.py
 
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import aiohttp
 import asyncssh
+import hunt
 
 HERE = Path(__file__).parent
 PORT = int(os.getenv("MOCK_PORT", "18006"))
@@ -23,6 +25,7 @@ API = f"https://127.0.0.1:{PORT}/api2/json"
 NODE = f"{API}/nodes/inferno"
 TOKEN = {"Authorization": "PVEAPIToken=root@pam!selftest=secret"}
 PASSWORD = "selftest-pass-1234"
+HUNT_PASSWORD = "selftest-hunt-5678"
 checks = 0
 
 
@@ -50,16 +53,28 @@ async def deploy(s: aiohttp.ClientSession) -> None:
             await asyncio.sleep(0.1)
         raise AssertionError(f"task {upid} did not finish")
 
-    await call("POST", "/network", {"iface": "abr0", "type": "bridge", "autostart": 1})
+    templates = {vm["vmid"]: vm["name"] for vm in await call("GET", "/qemu") if vm["template"]}
+    check(templates.get(9001) == "tpl-target" and templates.get(9003) == "tpl-bastion"
+          and templates.get(9004) == "tpl-linux-hunt", "the templates have proxmox2's ids")
+    for bridge in ("abr0", "abr1"):
+        await call("POST", "/network", {"iface": bridge, "type": "bridge", "autostart": 1})
     await wait(await call("PUT", "/network", {}))
-    await wait(await call("POST", "/qemu/9005/clone", {"newid": 200, "name": "Team-Lab-tpl-bastion"}))
-    await wait(await call("POST", "/qemu/9004/clone", {"newid": 201, "name": "Team-Lab-target"}))
+    # Bastion lab: tpl-bastion and tpl-target
+    await wait(await call("POST", "/qemu/9003/clone", {"newid": 200, "name": "Team-Lab-tpl-bastion"}))
+    await wait(await call("POST", "/qemu/9001/clone", {"newid": 201, "name": "Team-Lab-target"}))
     await call("PUT", "/qemu/200/config", {"net0": "virtio,bridge=vmbr0", "net1": "virtio,bridge=abr0", "agent": "1"})
     await call("PUT", "/qemu/200/config", {"cipassword": PASSWORD})
     await call("PUT", "/qemu/201/config", {"net0": "virtio,bridge=abr0", "agent": "1"})
-    for vmid in (200, 201):
+    # Linux Box Hunt: tpl-bastion and tpl-linux-hunt, both with the copy's password for player
+    await wait(await call("POST", "/qemu/9003/clone", {"newid": 202, "name": "Shared-Linux-Box-Hunt-tpl-bastion"}))
+    await wait(await call("POST", "/qemu/9004/clone", {"newid": 203, "name": "Shared-Linux-Box-Hunt-tpl-linux-hunt"}))
+    await call("PUT", "/qemu/202/config", {"net0": "virtio,bridge=vmbr0", "net1": "virtio,bridge=abr1"})
+    await call("PUT", "/qemu/203/config", {"net0": "virtio,bridge=abr1"})
+    for vmid in (202, 203):
+        await call("PUT", f"/qemu/{vmid}/config", {"cipassword": HUNT_PASSWORD})
+    for vmid in (200, 201, 202, 203):
         await wait(await call("POST", f"/qemu/{vmid}/status/start", {}))
-    config = await call("GET", "/qemu/9005/config")
+    config = await call("GET", "/qemu/9003/config")
     check(f"ssh-port-{SSH_PORT}" in config["tags"], "the bastion template carries its SSH port as a tag")
     await asyncio.sleep(0.5)  # MOCK_AGENT_MS
     agent = await call("GET", "/qemu/200/agent/network-get-interfaces")
@@ -108,6 +123,40 @@ async def over_ssh() -> None:
               and "Connection to 172.16.0.20 closed." in output, "an interactive ssh hop from the bastion's shell")
 
 
+# The room's solution for each keepsake, as a player types it on the archive server
+HUNT = {
+    "hidden": "cat ~/.flag_hidden",
+    "compass": "cat $(find /opt -name compass.txt)",
+    "haystack": 'grep -o "AMATERASU{[^}]*}" /var/log/hunt/server.log',
+    "encoded": "base64 -d ~/notes/message.b64",
+    "report": "file ~/backups/report.txt; tar -xzOf ~/backups/report.txt site/config/old/flag.txt",
+    "environment": "env | grep AMATERASU",
+    "ghost": "cat $(find / -user ghost -type f 2>/dev/null)",
+    "shards": "cat $(ls -v /srv/shards/piece-*) | tr -d '\\n'",
+    "cron": 'crontab -l | grep -o "AMATERASU{[^}]*}"',
+    "visitors": "echo AMATERASU{$(awk '{print $1}' /var/log/hunt/access.log | sort | uniq | wc -l)}",
+}
+
+
+async def over_hunt() -> None:
+    options = {"port": SSH_PORT, "known_hosts": None}
+    async with asyncssh.connect("127.0.0.1", username="player", password=HUNT_PASSWORD, **options) as bastion:
+        result = await bastion.run("hostname")
+        check(result.stdout == "Shared-Linux-Box-Hunt-tpl-bastion\n", "the copy's password picks the hunt's bastion")
+        async with asyncssh.connect("172.16.0.20", username="player", password=HUNT_PASSWORD, tunnel=bastion,
+                                    known_hosts=None) as box:
+            result = await box.run("hostname; ls /srv/shards | head -3")
+            check(result.stdout == "Shared-Linux-Box-Hunt-tpl-linux-hunt\nREADME\npiece-1\npiece-10\n",
+                  "ssh -J reaches the archive server as player")
+            expected = {**hunt.FLAGS, "visitors": "AMATERASU{157}"}
+            for key, command in HUNT.items():
+                result = await box.run(command)
+                check(expected[key] in result.stdout, f"the {key} keepsake: {command}")
+            result = await box.run("cat /var/spool/cron/crontabs/player; ls /root; echo done")
+            check("Permission denied" in result.stdout and "AMATERASU" not in result.stdout
+                  and result.stdout.endswith("done\n"), "no root: other people's files stay closed")
+
+
 async def over_vnc(s: aiohttp.ClientSession) -> None:
     async with s.post(f"{NODE}/qemu/201/vncproxy", json={"websocket": 1}) as r:
         ticket = (await r.json())["data"]
@@ -148,7 +197,8 @@ async def over_vnc(s: aiohttp.ClientSession) -> None:
 
 
 async def main() -> None:
-    env = {**os.environ, "MOCK_PORT": str(PORT), "MOCK_TASK_MS": "100", "MOCK_AGENT_MS": "200",
+    env = {k: v for k, v in os.environ.items() if k != "MOCK_HUNT_FLAGS"}
+    env = {**env, "MOCK_PORT": str(PORT), "MOCK_TASK_MS": "100", "MOCK_AGENT_MS": "200",
            "MOCK_SSH_ADDRESS": "127.0.0.1", "MOCK_SSH_PORT": str(SSH_PORT)}
     mock = subprocess.Popen([sys.executable, str(HERE / "server.py")], env=env)
     ctx = ssl.create_default_context()
@@ -166,6 +216,7 @@ async def main() -> None:
                 await asyncio.sleep(0.2)
             await deploy(s)
             await over_ssh()
+            await over_hunt()
             await over_vnc(s)
     finally:
         mock.terminate()

@@ -45,7 +45,7 @@ Dependencies are pinned in `requirements.in` and hash-locked in `requirements.tx
 - `agent/network-get-interfaces` answers for VMs with `agent` enabled once they have run for `MOCK_AGENT_MS` (default 8000), with a LAN address on NICs outside the `abrN` lab bridges and the `ipconfigN` address (else one in 172.16.0.0/24) on lab NICs.
 - `vncproxy` on a running VM returns a one-time ticket for the token's user, and `vncwebsocket` with that ticket serves a text console over RFB, so the web app's VM console can be tried end to end. Set `MOCK_HOST=0.0.0.0` when the API runs in a container.
 
-Templates `9000` to `9004` and bridges `vmbr0` and `vmbr1` are seeded from `mock/data`. `9004` has the guest agent, and `9005` is `tpl-bastion` as on the real node: tagged `bastion`, cloud-init user `player`, `net0` on `vmbr0` (the uplink) and `net1` on `vmbr1` (the lab side, `172.16.0.1/24`).
+Templates `9000` to `9008` and bridges `vmbr0` and `vmbr1` are seeded from `mock/data`. The lab templates have the ids they have on proxmox2, so a lab's `vmIds` deploy the same way on either server: `9003` is `tpl-bastion` (tagged `bastion`, cloud-init user `player`, `net0` on `vmbr0` as the uplink and `net1` on `vmbr1` at `172.16.0.1/24`), and the targets `9001`, `9004`, `9005` and `9006` have the guest agent and one NIC on `vmbr1` at a fixed address.
 
 Install the mock's dependencies next to the CLI's and start it:
 
@@ -61,19 +61,24 @@ It listens on `https://127.0.0.1:8006` with a self-signed certificate. Add it in
 
 ### Machines behind the VMs
 
-A running VM behaves like a small machine: you can log in on its console, and a lab's bastion takes real SSH logins. Inside, a simulated shell knows the usual commands (`ls`, `cat`, `cd`, `grep`, pipes, `ip a`, `ping`, `curl`, `nmap`, `ssh` and more; `help` lists them) and the machine's network: its lab NICs reach only the machines on the same `abrN` bridge, so a lab is as isolated as on a real node, and a lab split over two bridges is reached through the machine that sits on both.
+A running VM behaves like a small machine: you can log in on its console, and a lab's bastion takes real SSH logins. Inside, a simulated shell knows the usual commands (`ls`, `cat`, `find`, `grep`, `file`, `tar`, `base64`, `sort`, `uniq`, `awk`, `env`, `crontab -l`, `ip a`, `ping`, `curl`, `nmap`, `ssh` and more; `help` lists them) with pipes, `$VAR`, `$(...)`, globs, `{1..12}`, `for` loops and `>`/`2>` redirection, and the machine's network: its lab NICs reach only the machines on the same `abrN` bridge, so a lab is as isolated as on a real node, and a lab split over two bridges is reached through the machine that sits on both.
 
 | Template | Image | Logins | Listens on | Notes |
 | --- | --- | --- | --- | --- |
 | `9000` ubuntu-20.04-template | Ubuntu 20.04 | `ubuntu` / `ubuntu` | 22 | |
-| `9001` centos-8-template | CentOS 8 | `centos` / `centos` | 22 | |
+| `9001` tpl-target | Alpine 3.20 | `root` / `alpine` | 22, 80 | Fixed at `172.16.0.20`; status page and `/root/flag.txt` hold mock flags |
 | `9002` debian-11-template | Debian 11 | `debian` / `debian` | 22, 80 (nginx) | Two NICs, so it joins two lab networks |
-| `9003` windows-server-2022-template | Windows Server 2022 | `Administrator` / `Amaterasu!2022` | 22, 135, 445, 3389 | `cmd.exe` |
-| `9004` alpine-minimal-template | Alpine 3.20 | `root` / `alpine` | 22, 80 | Fixed at `172.16.0.20`; status page and `/root/flag.txt` hold mock flags |
-| `9005` tpl-bastion | Debian 12 | `player` / the copy's password | 22 | Has `nmap`; forwarding off |
+| `9003` tpl-bastion | Debian 12 | `player` / the copy's password | 22 | Has `nmap`; forwarding off |
+| `9004` tpl-linux-hunt | Debian 12 | `player` / the copy's password | 22 | Linux Box Hunt's archive server at `172.16.0.20`, built like the real template (see below) |
+| `9005` tpl-shop01 | Ubuntu 24.04 | `player` / the copy's password | 22, 80 | On Call's shop01 at `172.16.0.30`; reachable, but its faults are not simulated |
+| `9006` tpl-git-01 | Debian 12 | `player` / the copy's password | 22 | Git Archaeology's git-01 at `172.16.0.40`; reachable, but there is no git history |
+| `9007` windows-server-2022-template | Windows Server 2022 | `Administrator` / `Amaterasu!2022` | 22, 135, 445, 3389 | `cmd.exe` |
+| `9008` centos-8-template | CentOS 8 | `centos` / `centos` | 22 | |
 | any other VM | Ubuntu 22.04 | `admin` / `admin` | 22 | |
 
-A template's cloud-init user (`ciuser`) logs in with the password the deploy sets, as on a real node. Files written in a session (`echo … > file`, `wget`) stay on that copy until it is destroyed.
+A template's cloud-init user (`ciuser`) logs in with the password the deploy sets, as on a real node.
+
+**Linux Box Hunt.** `mock/hunt.py` builds the archive server's files from the same seed and steps as the real template: the hidden dotfile, `compass.txt` among the `/opt/expedition` directories, the 60,000-line `server.log`, the base64 note, the `.tar.gz` named `report.txt`, `TREASURE` in `~/.bashrc`, `ghost`'s 1337-byte relic, the twelve shards, `player`'s crontab and the access log with 157 visitors. The room's ten solutions work in the simulated shell, and the selftest runs them. The flags in the repository are stand-ins; point `MOCK_HUNT_FLAGS` at a JSON file of real ones (keys as in `hunt.FLAGS`) and the room's answers are accepted. In the image it defaults to `/data/hunt-flags.json`, in the volume. Files written in a session (`echo … > file`, `wget`) stay on that copy until it is destroyed.
 
 **Console.** Every running VM's console shows its login prompt; log in with the table's credentials. Logging out returns to the prompt, and a stopped VM closes its console.
 
