@@ -557,6 +557,15 @@ public class LabService extends BaseService {
      */
     @Transactional
     public LabActionResult moveLab(String labTrackerId, RemoteServer target, boolean startFresh) {
+        return moveLab(labTrackerId, target, startFresh, false);
+    }
+
+    /**
+     * As above; with leaveBehind, a copy whose server is offline is not torn down there. Its VMs or
+     * containers are forgotten, recorded in the audit log for an admin to delete once the server is back.
+     */
+    @Transactional
+    public LabActionResult moveLab(String labTrackerId, RemoteServer target, boolean startFresh, boolean leaveBehind) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
                 .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
@@ -597,9 +606,21 @@ public class LabService extends BaseService {
             if (target.getRemoteServerStats() == null || target.getRemoteServerStats().getStatus() != LabStatus.ACTIVE) {
                 throw new IllegalStateException(target.getName() + " is not online. Check it, then try the move again.");
             }
-            LabActionResult teardown = source == null
-                    ? new LabActionResult(true, labTracker, "Nothing was deployed")
-                    : labActionService.teardownLab(labTracker, source);
+            boolean leftBehind = leaveBehind && source != null && !EnvironmentAvailabilityService.online(source);
+            LabActionResult teardown;
+            if (source == null) {
+                teardown = new LabActionResult(true, labTracker, "Nothing was deployed");
+            } else if (leftBehind) {
+                auditService.record("LAB_LEFT_BEHIND", "LAB_TRACKER", labTracker.getId(), name, teamId,
+                        "Left on " + from + ", which was offline: " + leftovers(labTracker) + ". Delete them there once it is back.");
+                labTracker.setVms(new ArrayList<>());
+                labTracker.setBridges(new ArrayList<>());
+                labTracker.setServices(new ArrayList<>());
+                labTracker.setAccessPassword(null);
+                teardown = new LabActionResult(true, labTracker, "Left on " + from);
+            } else {
+                teardown = labActionService.teardownLab(labTracker, source);
+            }
             if (!teardown.isSuccessful()) {
                 String reason = teardown.getOutput() == null || teardown.getOutput().isBlank() ? "no output" : teardown.getOutput();
                 auditService.record("LAB_ACTION_FAILED", "LAB_TRACKER", labTracker.getId(), name, teamId,
@@ -625,7 +646,8 @@ public class LabService extends BaseService {
             started.setLabTracker(labTrackerService.updateLabTracker(result));
             if (started.isSuccessful()) {
                 auditService.record("LAB_MOVED", "LAB_TRACKER", result.getId(), name, teamId,
-                        "From " + from + " to " + target.getName() + "; the old copy was destroyed and a fresh one started");
+                        "From " + from + " to " + target.getName() + "; " + (leftBehind ? "the old copy was left on " + from
+                                : "the old copy was destroyed") + " and a fresh one started");
             } else {
                 String reason = started.getOutput() == null || started.getOutput().isBlank() ? "no output" : started.getOutput();
                 auditService.record("LAB_ACTION_FAILED", "LAB_TRACKER", result.getId(), name, teamId,
@@ -637,6 +659,23 @@ public class LabService extends BaseService {
         } finally {
             labActionGuard.release(labTracker.getId());
         }
+    }
+
+    /** "VMs 100, 101; bridge abr0", for the audit log. */
+    private static String leftovers(LabTracker tracker) {
+        List<String> parts = new ArrayList<>();
+        if (tracker.getVms() != null && !tracker.getVms().isEmpty()) {
+            parts.add((tracker.getVms().size() == 1 ? "VM " : "VMs ")
+                    + String.join(", ", tracker.getVms().stream().map(vm -> String.valueOf(vm.getVmid())).toList()));
+        }
+        if (tracker.getBridges() != null && !tracker.getBridges().isEmpty()) {
+            parts.add((tracker.getBridges().size() == 1 ? "bridge " : "bridges ") + String.join(", ", tracker.getBridges()));
+        }
+        if (tracker.getServices() != null && !tracker.getServices().isEmpty()) {
+            parts.add("containers " + String.join(", ",
+                    tracker.getServices().stream().map(service -> String.valueOf(service.getName())).toList()));
+        }
+        return parts.isEmpty() ? "nothing recorded" : String.join("; ", parts);
     }
 
     private static String noNewLabsMessage(RemoteServer server) {

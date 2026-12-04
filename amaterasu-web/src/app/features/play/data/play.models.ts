@@ -1,3 +1,5 @@
+import { ServerAvailability } from '../../admin/servers/availability';
+
 /** Shapes returned by the room, scoreboard and live event endpoints. Dates are ISO strings. */
 
 export type ChallengeState = 'OPEN' | 'LOCKED' | 'EXPIRED';
@@ -69,6 +71,13 @@ export interface EnvironmentCopy {
   status: EnvironmentStatus;
   trackerId: string | null;
   tracker: unknown | null;
+  /** The server it is deployed on, where Start and Resume go; null when nothing is deployed. */
+  server?: string | null;
+  serverOnline?: boolean;
+  /** Where Start sends it: its server, or where new copies start. */
+  startsOn?: string | null;
+  /** Its server is offline: a fresh copy can start here instead. */
+  freshOn?: string | null;
 }
 
 /** A lab's environment as the viewer sees it: the shared copy, their team's, or the Solo copy. */
@@ -93,6 +102,8 @@ export interface EnvironmentView {
   /** For those who run the lab: the server a new copy starts on, or why none can. */
   startsOn?: string | null;
   cannotStart?: string | null;
+  /** For those who run the lab: every server of its kind, each with this environment's fit there. */
+  servers?: ServerAvailability[];
 }
 
 /** One lab in the Labs list, from GET /api/room/cards. */

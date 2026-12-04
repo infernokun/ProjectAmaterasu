@@ -15,6 +15,7 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environ
 import { LabAccessComponent } from './lab-access.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
 import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
+import { fitCell } from '../../admin/servers/availability';
 
 type Action = 'start' | 'pause' | 'stop';
 
@@ -72,6 +73,15 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
                 Start for every team</button>
             }
           </div>
+          @if (runsOn().length) {
+            <div class="row runs small" aria-label="Servers this environment can run on">
+              <span class="muted">Can run on</span>
+              @for (server of runsOn(); track server.serverId) {
+                <span class="chip" [class]="'s-' + server.cell.tone" [title]="server.serverName + ': ' + server.cell.detail">
+                  <app-icon [name]="server.ready ? 'check' : 'close'" size="sm" />{{ server.serverName }}@if (!server.ready) {<span class="chip-note">· {{ server.cell.label }}</span>}</span>
+              }
+            </div>
+          }
           @if (needsNewCopy()) {
             @if (environment().cannotStart; as why) {
               <div class="banner warn placement" role="status"><app-icon name="alert" size="sm" /><div>{{ why }}</div></div>
@@ -87,10 +97,19 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
                   <span class="small muted">{{ copy.members }} {{ copy.members === 1 ? 'member' : 'members' }}</span>
                 }
                 <app-status-badge [tone]="copyMeta(copy).tone" [label]="copyMeta(copy).label" />
+                @if (copy.server) {
+                  <span class="small on" [class.down]="!copy.serverOnline">on <span class="mono">{{ copy.server }}</span>@if (!copy.serverOnline) { (offline)}</span>
+                }
               </div>
               <div class="row copy-actions">
                 @if (busy()[copy.target]; as action) {
                   <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabels[action] }}</button>
+                } @else if (stranded(copy)) {
+                  @if (copy.freshOn) {
+                    <button type="button" class="btn sm primary" (click)="startFresh(copy)"><app-icon name="play" size="sm" />Start fresh on {{ copy.freshOn }}</button>
+                  } @else {
+                    <button type="button" class="btn sm" disabled [attr.title]="copy.server + ' is offline and no other server can run this'"><app-icon name="play" size="sm" />Start</button>
+                  }
                 } @else {
                   @switch (copyStatus(copy)) {
                     @case ('NOT_RUNNING') {
@@ -98,8 +117,8 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
                               [attr.title]="environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start</button>
                     }
                     @case ('FAILED') {
-                      <button type="button" class="btn sm primary" [disabled]="!!environment().cannotStart"
-                              [attr.title]="environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start a fresh copy</button>
+                      <button type="button" class="btn sm primary" [disabled]="!copy.server && !!environment().cannotStart"
+                              [attr.title]="copy.server ? null : environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />{{ copy.server ? 'Start again' : 'Start a fresh copy' }}</button>
                     }
                     @case ('PAUSED') {
                       <button type="button" class="btn sm primary" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Resume</button>
@@ -131,6 +150,10 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
     .actions, .copy-actions { gap: 8px; }
     .note { display: flex; gap: 6px; align-items: center; }
     .placement { display: flex; gap: 6px; align-items: center; }
+    .runs { gap: 6px; flex-wrap: wrap; align-items: center; }
+    .chip-note { font-weight: 500; opacity: .85; }
+    .on { color: var(--text-3); }
+    .on.down { color: var(--bad); }
     .copies { border-top: 1px solid var(--border); padding-top: 10px; }
     .copy { gap: 8px; padding: 4px 0; }
     .copy-name { flex-wrap: wrap; }
@@ -165,9 +188,16 @@ export class EnvironmentBarComponent {
   });
   protected readonly meta = computed(() => ENVIRONMENT_STATUS_META[this.status()]);
   protected readonly vm = computed(() => this.environment().labType === 'VIRTUAL_MACHINE');
-  /** A copy that would be created fresh, so where it starts matters. */
+  /** A copy with nothing deployed starts where new copies do, so that is worth saying. */
   protected readonly needsNewCopy = computed(() => this.copies()
-    .some(copy => ['NOT_RUNNING', 'FAILED'].includes(this.copyStatus(copy))));
+    .some(copy => !copy.server && ['NOT_RUNNING', 'FAILED'].includes(this.copyStatus(copy))));
+  /** Servers of the environment's kind and whether it can start on each; ready ones first. */
+  protected readonly runsOn = computed(() => (this.environment().servers ?? [])
+    .flatMap(server => server.environments.filter(fit => fit.fit !== 'WRONG_TYPE').map(fit => ({
+      serverId: server.serverId, serverName: server.serverName, ready: fit.fit === 'READY' && !server.noNewLabs,
+      cell: fitCell(fit, server),
+    })))
+    .sort((a, b) => Number(b.ready) - Number(a.ready) || a.serverName.localeCompare(b.serverName)));
   protected readonly teamCopiesToStart = computed(() => this.copies()
     .filter(copy => copy.target.startsWith('team:') && this.copyStatus(copy) === 'NOT_RUNNING'));
 
@@ -197,6 +227,23 @@ export class EnvironmentBarComponent {
   protected copyStatus(copy: EnvironmentCopy): EnvironmentStatus {
     const tracker = copy.tracker ? new LabTracker(copy.tracker) : null;
     return environmentStatus(tracker, this.busy()[copy.target] === 'start' ? 'STARTING' : null);
+  }
+
+  /** Deployed on a server that is offline: Start or Resume cannot reach it. */
+  protected stranded(copy: EnvironmentCopy): boolean {
+    return !!copy.server && copy.serverOnline === false && this.copyStatus(copy) !== 'NOT_RUNNING';
+  }
+
+  protected async startFresh(copy: EnvironmentCopy): Promise<void> {
+    const name = this.environment().labName;
+    const what = this.vm() ? 'VMs' : 'containers';
+    const choice = await firstValueFrom(this.confirm.open({
+      title: `Start a fresh ${name} on ${copy.freshOn}?`,
+      message: `${copy.label} is on ${copy.server}, which is offline. A fresh copy starts on ${copy.freshOn}, and progress in the old one is lost. `
+        + `Its ${what} stay on ${copy.server} until someone deletes them there; the audit log lists them.`,
+      confirmLabel: `Start on ${copy.freshOn}`,
+    }));
+    if (choice === 'confirm') await this.act(copy, 'start', true, true);
   }
 
   protected copyMeta(copy: EnvironmentCopy) {
@@ -239,10 +286,12 @@ export class EnvironmentBarComponent {
     }
   }
 
-  protected async act(copy: EnvironmentCopy, action: Action, report = true): Promise<boolean> {
+  protected async act(copy: EnvironmentCopy, action: Action, report = true, fresh = false): Promise<boolean> {
     this.busy.update(busy => ({ ...busy, [copy.target]: action }));
     try {
-      const result = await firstValueFrom(this.api.environmentAction(this.labId(), action, copy.target));
+      const result = await firstValueFrom(fresh
+        ? this.api.environmentAction(this.labId(), action, copy.target, true)
+        : this.api.environmentAction(this.labId(), action, copy.target));
       if (result.environment) this.changed.emit(result.environment);
       if (report) this.toast.success(copy.target === 'shared' ? result.message : `${copy.label}: ${result.message}`);
       return result.successful !== false;

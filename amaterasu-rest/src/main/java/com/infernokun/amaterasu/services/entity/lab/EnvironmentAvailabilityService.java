@@ -90,6 +90,18 @@ public class EnvironmentAvailabilityService {
                 .toList();
     }
 
+    /** One environment on every server of its kind, by name; each entry carries just its fit. */
+    public List<ServerAvailability> forEnvironment(Lab environment) {
+        ServerType wanted = serverTypeFor(environment);
+        return remoteServerService.findAllServers().stream()
+                .filter(server -> server.getServerType() == wanted)
+                .sorted(Comparator.comparing(server -> String.valueOf(server.getName()), String.CASE_INSENSITIVE_ORDER))
+                .map(server -> new ServerAvailability(server.getId(), server.getName(), server.getServerType(),
+                        online(server), RemoteServerService.takesNoNewLabs(server), null,
+                        List.of(fit(environment, server))))
+                .toList();
+    }
+
     /** One environment on one server. */
     public Fit fit(Lab environment, RemoteServer server) {
         boolean proxmox = server.getServerType() == ServerType.PROXMOX;

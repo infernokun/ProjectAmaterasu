@@ -13,6 +13,7 @@ import com.infernokun.amaterasu.models.entities.ctf.dto.play.EnvironmentView.Env
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabStatus;
@@ -99,25 +100,34 @@ public class LabEnvironmentService {
                 : (int) labTrackerService.findByLabStarted(environment).stream()
                 .filter(copy -> !copy.isShared() && EnvironmentStatuses.isUp(copy))
                 .count();
-        List<EnvironmentCopy> copies = canRun && withCopies ? copies(room) : List.of();
-        // Where a new copy would start, for those who start them
+        // Where copies are and where a new one would start, for those who start them
         String startsOn = null;
         String cannotStart = null;
+        List<ServerAvailability> servers = List.of();
         if (canRun && published && withCopies) {
             startsOn = availability.placement(environment).map(RemoteServer::getName).orElse(null);
             cannotStart = startsOn == null ? availability.whyNoServer(environment) : null;
+            servers = availability.forEnvironment(environment);
         }
+        List<EnvironmentCopy> copies = canRun && withCopies ? copies(room, startsOn) : List.of();
         return new EnvironmentView(environment.getId(), environment.getName(), environment.getLabType(), mode,
                 status, tracker != null ? tracker.getId() : null, tracker, copyLabel, canRun && published, note,
-                running, copies, startsOn, cannotStart);
+                running, copies, startsOn, cannotStart, servers);
     }
 
     /** Every copy of the lab's environment: the shared one, or one per team in the lab then the solo copy. */
     public List<EnvironmentCopy> copies(Room room) {
+        if (room.effectiveMode() == EnvironmentMode.NONE) {
+            return List.of();
+        }
+        return copies(room, availability.placement(room.getEnvironment()).map(RemoteServer::getName).orElse(null));
+    }
+
+    private List<EnvironmentCopy> copies(Room room, String placement) {
         Lab environment = room.getEnvironment();
         if (room.effectiveMode() == EnvironmentMode.SHARED) {
             Copy shared = new Copy(SHARED, null, false, labTrackerService.findSharedCopy(room.getId(), environment));
-            return List.of(view(shared, "Shared copy", userRepository.count()));
+            return List.of(view(shared, "Shared copy", userRepository.count(), placement));
         }
         if (room.effectiveMode() != EnvironmentMode.PER_TEAM) {
             return List.of();
@@ -126,17 +136,21 @@ public class LabEnvironmentService {
         List<EnvironmentCopy> views = new ArrayList<>();
         for (Team team : teamResolver.teamsIn(room)) {
             Copy copy = new Copy(TEAM + team.getId(), team, false, labTrackerService.findTeamCopy(environment, team));
-            views.add(view(copy, team.getName(), members.getOrDefault(team.getId(), 0L)));
+            views.add(view(copy, team.getName(), members.getOrDefault(team.getId(), 0L), placement));
         }
         Copy solo = new Copy(SOLO, null, true, labTrackerService.findSoloCopy(environment));
-        views.add(view(solo, "Solo copy", members.getOrDefault(TeamResolver.SOLO, 0L)));
+        views.add(view(solo, "Solo copy", members.getOrDefault(TeamResolver.SOLO, 0L), placement));
         return views;
     }
 
-    private EnvironmentCopy view(Copy copy, String label, long members) {
+    private EnvironmentCopy view(Copy copy, String label, long members, String placement) {
         LabTracker tracker = copy.tracker().map(this::withPending).orElse(null);
+        RemoteServer on = deployedOn(tracker);
+        boolean online = on != null && EnvironmentAvailabilityService.online(on);
+        String freshOn = on != null && !online && placement != null && !placement.equals(on.getName()) ? placement : null;
         return new EnvironmentCopy(copy.target(), label, copy.team() != null ? copy.team().getId() : null, copy.solo(),
-                (int) members, EnvironmentStatuses.of(tracker), tracker != null ? tracker.getId() : null, tracker);
+                (int) members, EnvironmentStatuses.of(tracker), tracker != null ? tracker.getId() : null, tracker,
+                on != null ? on.getName() : null, online, on != null ? on.getName() : placement, freshOn);
     }
 
     public LabTracker withPending(LabTracker tracker) {
@@ -144,12 +158,19 @@ public class LabEnvironmentService {
         return tracker;
     }
 
-    /** Starts, or resumes, one copy. A first start creates it. */
-    public LabActionResult start(Room room, String target, String remoteServerId) {
+    /**
+     * Starts, or resumes, one copy. A first start creates it. A copy whose server is offline only starts
+     * again with fresh: a new copy on another server, leaving the old VMs or containers where they are.
+     */
+    public LabActionResult start(Room room, String target, String remoteServerId, boolean fresh) {
         Lab environment = requireEnvironment(room);
         currentUser.requireCanRun(room);
         Copy copy = resolve(room, target);
         LabTracker tracker = copy.tracker().orElse(null);
+        RemoteServer stranded = deployedOn(tracker);
+        if (stranded != null && !EnvironmentAvailabilityService.online(stranded)) {
+            return startElsewhere(environment, copy, tracker, stranded, remoteServerId, fresh);
+        }
         RemoteServer server = serverFor(tracker, environment, remoteServerId);
         if (server == null) {
             String why = availability.whyNoServer(environment);
@@ -225,14 +246,38 @@ public class LabEnvironmentService {
      * it (never one missing a template).
      */
     private RemoteServer serverFor(LabTracker tracker, Lab environment, String requested) {
-        if (tracker != null && tracker.getRemoteServer() != null && tracker.getLabStatus() != null
-                && !NOT_DEPLOYED.contains(tracker.getLabStatus())) {
+        if (deployedOn(tracker) != null) {
             return tracker.getRemoteServer();
         }
         if (requested != null && !requested.isBlank()) {
             return remoteServerService.findServerById(requested);
         }
         return availability.placement(environment).orElse(null);
+    }
+
+    private LabActionResult startElsewhere(Lab environment, Copy copy, LabTracker tracker, RemoteServer offline,
+                                           String remoteServerId, boolean fresh) {
+        String label = copy.team() != null ? copy.team().getName() + "'s copy"
+                : copy.solo() ? "The solo copy" : "The shared copy";
+        RemoteServer elsewhere = remoteServerId != null && !remoteServerId.isBlank()
+                ? remoteServerService.findServerById(remoteServerId)
+                : availability.placement(environment).orElse(null);
+        if (elsewhere == null || elsewhere.getId().equals(offline.getId())) {
+            return new LabActionResult(false, tracker, label + " is on " + offline.getName()
+                    + ", which is offline, and no other " + serverKind(environment) + " can run " + environment.getName()
+                    + ". Bring " + offline.getName() + " back, then start it again.");
+        }
+        if (!fresh) {
+            return new LabActionResult(false, tracker, label + " is on " + offline.getName() + ", which is offline. Bring "
+                    + offline.getName() + " back, or start a fresh copy on " + elsewhere.getName() + ".");
+        }
+        return labService.moveLab(tracker.getId(), elsewhere, true, true);
+    }
+
+    /** The server a copy is deployed on: where it resumes. Null when it has nothing deployed. */
+    static RemoteServer deployedOn(LabTracker tracker) {
+        return tracker != null && tracker.getRemoteServer() != null && tracker.getLabStatus() != null
+                && !NOT_DEPLOYED.contains(tracker.getLabStatus()) ? tracker.getRemoteServer() : null;
     }
 
     private static String serverKind(Lab environment) {

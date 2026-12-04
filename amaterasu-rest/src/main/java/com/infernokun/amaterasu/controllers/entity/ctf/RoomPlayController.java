@@ -43,8 +43,11 @@ public class RoomPlayController {
     public record EnvironmentActionResult(boolean successful, String message, EnvironmentView environment) {
     }
 
-    /** Which copy: "shared", "solo" or "team:" and a team's id. A shared environment needs none. */
-    public record CopyRequest(String target, String remoteServerId) {
+    /**
+     * Which copy: "shared", "solo" or "team:" and a team's id. A shared environment needs none. fresh starts
+     * a new copy elsewhere when the copy's server is offline.
+     */
+    public record CopyRequest(String target, String remoteServerId, boolean fresh) {
     }
 
     @GetMapping("/cards")
@@ -68,7 +71,8 @@ public class RoomPlayController {
     public ResponseEntity<ApiResponse<EnvironmentActionResult>> start(@PathVariable String roomId,
                                                                       @RequestBody(required = false) CopyRequest request) {
         Room room = runnable(roomId);
-        return acted(roomId, labEnvironmentService.start(room, target(request), request == null ? null : request.remoteServerId()),
+        return acted(roomId, labEnvironmentService.start(room, target(request), request == null ? null : request.remoteServerId(),
+                        request != null && request.fresh()),
                 "Environment started", "The environment did not start");
     }
 

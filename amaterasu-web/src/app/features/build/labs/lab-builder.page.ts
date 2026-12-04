@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, untracked } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
+import { catchError, firstValueFrom, of } from 'rxjs';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { LabType } from '../../../enums/lab-type.enum';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { relativeTime } from '../../../core/time';
@@ -11,7 +12,8 @@ import { ToastService } from '../../../shared/services/toast.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { address, serverHealth } from '../../admin/servers/server-health';
-import { Server } from '../../admin/servers/servers.service';
+import { Server, ServersService } from '../../admin/servers/servers.service';
+import { fitCell } from '../../admin/servers/availability';
 import { BuilderType, LabBuilderStore } from './lab-builder.store';
 import { CatalogLab } from './lab-builder.service';
 
@@ -50,6 +52,20 @@ export class LabBuilderPage {
   protected readonly codeModel = computed<CodeModel>(() => ({ language: 'yaml', uri: 'docker-compose.yml', value: this.store.compose() }));
 
   protected readonly title = computed(() => this.store.name().trim() || (this.store.labId() ? 'Untitled environment' : 'New environment'));
+  /** Null while loading, false when it could not be read (only admins may). */
+  private readonly availability = toSignal(inject(ServersService).availability().pipe(catchError(() => of(false as const))),
+    { initialValue: null });
+  /** This environment on every server of its kind, ready ones first; null while loading, false when unknown. */
+  protected readonly runsOn = computed(() => {
+    const servers = this.availability();
+    const labId = this.store.labId();
+    if (!servers) return servers;
+    return servers.flatMap(server => server.environments
+      .filter(fit => fit.labId === labId && fit.fit !== 'WRONG_TYPE')
+      .map(fit => ({ serverId: server.serverId, serverName: server.serverName, ready: fit.fit === 'READY' && !server.noNewLabs,
+        cell: fitCell(fit, server) })))
+      .sort((a, b) => Number(b.ready) - Number(a.ready) || a.serverName.localeCompare(b.serverName));
+  });
   protected readonly serverName = computed(() => this.store.server()?.name ?? 'a server');
 
   protected readonly statusTag = computed(() => {
