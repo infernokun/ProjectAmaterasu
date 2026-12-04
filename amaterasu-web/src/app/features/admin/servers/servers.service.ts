@@ -8,6 +8,7 @@ import { EnvironmentService } from '../../../services/environment.service';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { EnvironmentStatus } from '../../play/data/play.models';
 import { environmentStatus } from '../../play/labs/environment-status';
+import { ServerAvailability } from './availability';
 
 export interface ServerStats {
   status: LabStatus | null;
@@ -111,6 +112,11 @@ export class ServersService {
 
   servers(): Observable<Server[]> {
     return this.http.get<ApiResponse<any[]>>(this.url('/remote-server')).pipe(map(r => (r.data ?? []).map(toServer)));
+  }
+
+  /** Every server with every environment and whether it can start there. */
+  availability(): Observable<ServerAvailability[]> {
+    return this.http.get<ApiResponse<ServerAvailability[]>>(this.url('/remote-server/availability')).pipe(map(r => r.data ?? []));
   }
 
   deployments(): Observable<Deployment[]> {

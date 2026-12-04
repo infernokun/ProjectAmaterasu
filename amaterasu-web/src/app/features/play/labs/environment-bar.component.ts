@@ -67,11 +67,18 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
           <div class="row between copies-head">
             <span class="nav-label">{{ environment().mode === 'SHARED' ? 'Shared copy' : 'Copies' }}</span>
             @if (environment().mode === 'PER_TEAM' && teamCopiesToStart().length) {
-              <button type="button" class="btn sm" [disabled]="startingAll()" (click)="startAll()">
+              <button type="button" class="btn sm" [disabled]="startingAll() || !!environment().cannotStart" (click)="startAll()">
                 @if (startingAll()) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="play" size="sm" />}
                 Start for every team</button>
             }
           </div>
+          @if (needsNewCopy()) {
+            @if (environment().cannotStart; as why) {
+              <div class="banner warn placement" role="status"><app-icon name="alert" size="sm" /><div>{{ why }}</div></div>
+            } @else if (environment().startsOn; as server) {
+              <div class="small dim placement" role="status"><app-icon name="server" size="sm" />New copies start on <strong class="mono">{{ server }}</strong></div>
+            }
+          }
           @for (copy of copies(); track copy.target) {
             <div class="row between copy" [attr.data-target]="copy.target">
               <div class="row tight-row copy-name">
@@ -87,10 +94,12 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
                 } @else {
                   @switch (copyStatus(copy)) {
                     @case ('NOT_RUNNING') {
-                      <button type="button" class="btn sm primary" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start</button>
+                      <button type="button" class="btn sm primary" [disabled]="!!environment().cannotStart"
+                              [attr.title]="environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start</button>
                     }
                     @case ('FAILED') {
-                      <button type="button" class="btn sm primary" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start a fresh copy</button>
+                      <button type="button" class="btn sm primary" [disabled]="!!environment().cannotStart"
+                              [attr.title]="environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start a fresh copy</button>
                     }
                     @case ('PAUSED') {
                       <button type="button" class="btn sm primary" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Resume</button>
@@ -121,6 +130,7 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
     .tight-row { gap: 8px; align-items: center; }
     .actions, .copy-actions { gap: 8px; }
     .note { display: flex; gap: 6px; align-items: center; }
+    .placement { display: flex; gap: 6px; align-items: center; }
     .copies { border-top: 1px solid var(--border); padding-top: 10px; }
     .copy { gap: 8px; padding: 4px 0; }
     .copy-name { flex-wrap: wrap; }
@@ -155,6 +165,9 @@ export class EnvironmentBarComponent {
   });
   protected readonly meta = computed(() => ENVIRONMENT_STATUS_META[this.status()]);
   protected readonly vm = computed(() => this.environment().labType === 'VIRTUAL_MACHINE');
+  /** A copy that would be created fresh, so where it starts matters. */
+  protected readonly needsNewCopy = computed(() => this.copies()
+    .some(copy => ['NOT_RUNNING', 'FAILED'].includes(this.copyStatus(copy))));
   protected readonly teamCopiesToStart = computed(() => this.copies()
     .filter(copy => copy.target.startsWith('team:') && this.copyStatus(copy) === 'NOT_RUNNING'));
 

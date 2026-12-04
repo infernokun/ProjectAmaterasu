@@ -9,6 +9,7 @@ import { toDate } from '../../../core/time';
 import { ServerHealth, serverHealth } from './server-health';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { Deployment, NewServer, Server, ServerCheck, ServerEdit, ServerSettings, ServersService } from './servers.service';
+import { MatrixRow, ServerAvailability, matrix } from './availability';
 
 interface ServersState extends RequestState {
   servers: Server[];
@@ -16,6 +17,9 @@ interface ServersState extends RequestState {
   selectedId: string | null;
   loadedAt: number | null;
   checking: string | null;
+  /** What each server can run; null until loaded. */
+  availability: ServerAvailability[] | null;
+  availabilityError: string | null;
 }
 
 export interface ServerCard {
@@ -25,12 +29,15 @@ export interface ServerCard {
   deployments: Deployment[];
   /** Every team lab that starts on it, deployed or stopped. */
   labs: Deployment[];
+  /** The environments it can and cannot run, once loaded. */
+  availability: ServerAvailability | null;
 }
 
 /** Every server with its health, capacity and the team labs deployed on it. */
 export const ServersStore = signalStore(
-  withState<ServersState>({ servers: [], deployments: [], selectedId: null, loadedAt: null, checking: null, ...initialRequestState }),
-  withComputed(({ servers, deployments, selectedId, status }) => {
+  withState<ServersState>({ servers: [], deployments: [], selectedId: null, loadedAt: null, checking: null,
+    availability: null, availabilityError: null, ...initialRequestState }),
+  withComputed(({ servers, deployments, selectedId, status, availability }) => {
     const cards = computed<ServerCard[]>(() => servers()
       .map(server => ({
         server,
@@ -38,11 +45,21 @@ export const ServersStore = signalStore(
         deployments: deployments().filter(d => d.serverId === server.id && isDeployed(d.status)),
         labs: deployments().filter(d => d.serverId === server.id && d.status !== LabStatus.DELETED)
           .sort((a, b) => Number(isDeployed(b.status)) - Number(isDeployed(a.status)) || a.teamName.localeCompare(b.teamName)),
+        availability: availability()?.find(entry => entry.serverId === server.id) ?? null,
       }))
       .sort((a, b) => a.server.name.localeCompare(b.server.name)));
     return {
       loading: computed(() => status() === 'idle' || (status() === 'loading' && servers().length === 0)),
       cards,
+      /** Environments by server, in the servers' card order. */
+      matrixServers: computed<ServerAvailability[]>(() => cards()
+        .map(card => card.availability)
+        .filter((entry): entry is ServerAvailability => entry !== null)),
+      matrix: computed<MatrixRow[]>(() => {
+        const order = cards().map(card => card.server.id);
+        const byCard = (availability() ?? []).slice().sort((a, b) => order.indexOf(a.serverId) - order.indexOf(b.serverId));
+        return matrix(byCard);
+      }),
       selected: computed<ServerCard | null>(() => cards().find(card => card.server.id === selectedId()) ?? cards()[0] ?? null),
       /** The newest stats update across servers. */
       statsUpdatedAt: computed(() => servers()
@@ -57,6 +74,16 @@ export const ServersStore = signalStore(
         tap(({ servers, deployments }) => patchState(store, { servers, deployments, status: 'loaded', loadedAt: Date.now() })),
         catchError(error => {
           patchState(store, { status: 'error', error: errorMessage(error) ?? 'Servers could not be loaded.' });
+          return EMPTY;
+        }),
+      )),
+    )),
+    /** What each server can run. Its failure leaves the rest of the page alone. */
+    loadAvailability: rxMethod<void>(pipe(
+      exhaustMap(() => api.availability().pipe(
+        tap(availability => patchState(store, { availability, availabilityError: null })),
+        catchError(error => {
+          patchState(store, { availabilityError: errorMessage(error) ?? 'What each server can run could not be loaded.' });
           return EMPTY;
         }),
       )),

@@ -66,6 +66,24 @@ describe('EnvironmentBarComponent', () => {
     expect(emitted[0].status).toBe('RUNNING');
   });
 
+  it('says which server a new copy starts on, or why none can and holds Start back', () => {
+    render(view({ startsOn: 'proxmox-mock' }));
+    expect(el().querySelector('.placement')!.textContent).toContain('New copies start on proxmox-mock');
+    expect(copyButtons('shared')[0].hasAttribute('disabled')).toBeFalse();
+
+    TestBed.resetTestingModule();
+    const why = 'No online Proxmox node has every template Hunt needs: proxmox2 is missing template 9006.';
+    render(view({ cannotStart: why }));
+    expect(el().querySelector('.placement')!.textContent).toContain(why);
+    expect(copyButtons('shared')[0].hasAttribute('disabled')).toBeTrue();
+  });
+
+  it('leaves out where new copies start once the copy is running', () => {
+    render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', startsOn: 'proxmox-mock',
+      copies: [copy({ trackerId: 't1', tracker: running, status: 'RUNNING' })] }));
+    expect(el().querySelector('.placement')).toBeNull();
+  });
+
   it('gives a running copy Open console, the login line and Pause and Stop for the admin', () => {
     render(view({ trackerId: 't1', tracker: running, status: 'RUNNING',
       copies: [copy({ trackerId: 't1', tracker: running, status: 'RUNNING' })] }));
