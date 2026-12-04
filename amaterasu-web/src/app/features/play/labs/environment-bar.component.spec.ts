@@ -66,6 +66,39 @@ describe('EnvironmentBarComponent', () => {
     expect(emitted[0].status).toBe('RUNNING');
   });
 
+  it('names the server each copy is on, and offers a fresh start elsewhere when it is offline', async () => {
+    const failed = { ...running, labStatus: LabStatus.FAILED };
+    render(view({ startsOn: 'proxmox-mock', copies: [copy({ trackerId: 't1', tracker: failed, status: 'FAILED',
+      server: 'proxmox2', serverOnline: false, startsOn: 'proxmox2', freshOn: 'proxmox-mock' })] }));
+    expect(el().querySelector('.copy .on')!.textContent).toContain('on proxmox2 (offline)');
+    expect(el().querySelector('.placement')).toBeNull();
+    expect(copyLabels('shared')[0]).toBe('Start fresh on proxmox-mock');
+    confirm.open.and.returnValue(of('confirm'));
+    api.environmentAction.and.returnValue(of({ successful: true, message: 'Environment started', environment: null }));
+    copyButtons('shared')[0].click();
+    await fixture.whenStable();
+    expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'start', 'shared', true);
+  });
+
+  it('retries a failed copy on its own server when that server is up', () => {
+    const failed = { ...running, labStatus: LabStatus.FAILED };
+    render(view({ cannotStart: 'No online Proxmox node has every template', copies: [copy({ trackerId: 't1', tracker: failed,
+      status: 'FAILED', server: 'proxmox2', serverOnline: true, startsOn: 'proxmox2' })] }));
+    expect(copyLabels('shared')[0]).toBe('Start again');
+    expect(copyButtons('shared')[0].hasAttribute('disabled')).toBeFalse();
+  });
+
+  it('lists the servers the environment can run on, ready ones first', () => {
+    const fit = (f: string) => ({ labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', published: true, fit: f as never,
+      templates: [], missing: [], note: null });
+    render(view({ servers: [
+      { serverId: 's2', serverName: 'proxmox2', serverType: 'PROXMOX', online: false, noNewLabs: false, problem: null, environments: [fit('OFFLINE')] },
+      { serverId: 's1', serverName: 'proxmox-mock', serverType: 'PROXMOX', online: true, noNewLabs: false, problem: null, environments: [fit('READY')] },
+    ] }));
+    const chips = [...el().querySelectorAll('.runs .chip')].map(c => c.textContent!.replace(/\s+/g, ' ').trim());
+    expect(chips).toEqual(['proxmox-mock', 'proxmox2· Offline']);
+  });
+
   it('says which server a new copy starts on, or why none can and holds Start back', () => {
     render(view({ startsOn: 'proxmox-mock' }));
     expect(el().querySelector('.placement')!.textContent).toContain('New copies start on proxmox-mock');

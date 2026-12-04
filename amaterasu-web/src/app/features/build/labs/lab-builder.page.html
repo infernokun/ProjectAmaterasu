@@ -233,6 +233,25 @@
         }
       </section>
 
+      @if (store.labId() && runsOn() !== false) {
+        <section class="card stack" aria-labelledby="runs-h">
+          <h2 class="h2" id="runs-h">Runs on</h2>
+          <div class="small muted">Where copies of the saved environment can start. New copies go to a Ready server.</div>
+          @if (runsOn(); as servers) {
+            @for (server of servers; track server.serverId) {
+              <div class="row between runs-row" [title]="server.cell.detail">
+                <span class="mono">{{ server.serverName }}</span>
+                <span class="chip" [class]="'s-' + server.cell.tone">{{ server.cell.label }}</span>
+              </div>
+            } @empty {
+              <div class="small dim">No {{ store.isCompose() ? 'Docker host' : 'Proxmox node' }} yet.</div>
+            }
+          } @else {
+            <div class="small dim">Checking the servers…</div>
+          }
+        </section>
+      }
+
       <section class="card stack" aria-labelledby="prev-h">
         <h2 class="h2" id="prev-h">What teams will see</h2>
         <div class="card stack preview">

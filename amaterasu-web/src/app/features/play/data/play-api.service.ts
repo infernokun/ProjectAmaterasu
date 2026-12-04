@@ -39,9 +39,10 @@ export class PlayApiService {
    * Starts, pauses or stops one copy of the lab's environment: 'shared', 'solo' or 'team:<id>'. Only
    * admins and the lab's facilitators may.
    */
-  environmentAction(roomId: string, action: 'start' | 'pause' | 'stop', target?: string): Observable<EnvironmentActionResult> {
+  /** fresh: start a new copy on another server, as the copy's own server is offline. */
+  environmentAction(roomId: string, action: 'start' | 'pause' | 'stop', target?: string, fresh?: boolean): Observable<EnvironmentActionResult> {
     return this.data(this.http.post<ApiResponse<EnvironmentActionResult>>(this.url(`/room/${roomId}/environment/${action}`),
-      target ? { target } : {}));
+      { ...(target ? { target } : {}), ...(fresh ? { fresh } : {}) }));
   }
 
   /** A lab file's bytes; the API needs the bearer token, so it is fetched rather than linked. */
