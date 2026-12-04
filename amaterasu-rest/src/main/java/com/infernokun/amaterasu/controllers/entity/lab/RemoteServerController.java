@@ -5,10 +5,12 @@ import com.infernokun.amaterasu.models.ApiResponse;
 import com.infernokun.amaterasu.models.ServerCheck;
 import com.infernokun.amaterasu.models.entities.lab.dto.RemoteServerRequest;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.services.cron.RemoteStatsService;
 import com.infernokun.amaterasu.services.entity.AuditService;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
 import lombok.RequiredArgsConstructor;
 import org.modelmapper.ModelMapper;
@@ -27,6 +29,7 @@ public class RemoteServerController extends BaseController {
     private final ModelMapper modelMapper;
     private final RemoteStatsService remoteStatsService;
     private final AuditService auditService;
+    private final EnvironmentAvailabilityService availability;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<RemoteServer>>> getAllRemoteServers(@RequestParam(required = false) HashMap<String, String> params) {
@@ -46,6 +49,12 @@ public class RemoteServerController extends BaseController {
                         .data(remoteServerService.findAllServers())
                         .build()
         );
+    }
+
+    /** Every server with every environment and whether it can start there. */
+    @GetMapping("/availability")
+    public ResponseEntity<ApiResponse<List<ServerAvailability>>> getAvailability() {
+        return createSuccessResponse(availability.all(), "Environment availability by server.");
     }
 
     @GetMapping("/{id}")
@@ -108,6 +117,7 @@ public class RemoteServerController extends BaseController {
     public ResponseEntity<ApiResponse<RemoteServer>> updateRemoteServer(@PathVariable String id,
                                                                         @RequestBody RemoteServerRequest changes) {
         List<String> changed = remoteServerService.updateServer(id, changes);
+        availability.forget(id);
         RemoteServer server = remoteServerService.findServerById(id);
         if (!changed.isEmpty()) {
             auditService.record("SERVER_UPDATED", "SERVER", id, server.getName(), null,
@@ -135,6 +145,7 @@ public class RemoteServerController extends BaseController {
     @PostMapping("/{id}/check")
     public ResponseEntity<ApiResponse<RemoteServer>> checkRemoteServer(@PathVariable String id) {
         RemoteServer server = remoteServerService.findServerById(id);
+        availability.forget(id);
         remoteStatsService.refresh(server);
         RemoteServer checked = remoteServerService.findServerById(id);
         boolean online = checked.getRemoteServerStats() != null

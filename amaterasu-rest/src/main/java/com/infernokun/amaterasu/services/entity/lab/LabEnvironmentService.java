@@ -17,14 +17,12 @@ import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
-import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -53,6 +51,7 @@ public class LabEnvironmentService {
     private final TeamRepository teamRepository;
     private final UserRepository userRepository;
     private final TeamResolver teamResolver;
+    private final EnvironmentAvailabilityService availability;
 
     /** One copy of a lab's environment: the shared one, a team's, or the solo copy. */
     record Copy(String target, Team team, boolean solo, Optional<LabTracker> tracker) {
@@ -101,9 +100,16 @@ public class LabEnvironmentService {
                 .filter(copy -> !copy.isShared() && EnvironmentStatuses.isUp(copy))
                 .count();
         List<EnvironmentCopy> copies = canRun && withCopies ? copies(room) : List.of();
+        // Where a new copy would start, for those who start them
+        String startsOn = null;
+        String cannotStart = null;
+        if (canRun && published && withCopies) {
+            startsOn = availability.placement(environment).map(RemoteServer::getName).orElse(null);
+            cannotStart = startsOn == null ? availability.whyNoServer(environment) : null;
+        }
         return new EnvironmentView(environment.getId(), environment.getName(), environment.getLabType(), mode,
                 status, tracker != null ? tracker.getId() : null, tracker, copyLabel, canRun && published, note,
-                running, copies);
+                running, copies, startsOn, cannotStart);
     }
 
     /** Every copy of the lab's environment: the shared one, or one per team in the lab then the solo copy. */
@@ -146,8 +152,9 @@ public class LabEnvironmentService {
         LabTracker tracker = copy.tracker().orElse(null);
         RemoteServer server = serverFor(tracker, environment, remoteServerId);
         if (server == null) {
-            return new LabActionResult(false, tracker, "No " + serverKind(environment) + " is online and taking new labs for "
-                    + environment.getName() + ". Check the servers.");
+            String why = availability.whyNoServer(environment);
+            return new LabActionResult(false, tracker, why != null ? why : "No " + serverKind(environment)
+                    + " is online and taking new labs for " + environment.getName() + ". Check the servers.");
         }
         if (tracker == null) {
             tracker = labTrackerService.createLabTracker(LabTracker.builder()
@@ -213,7 +220,10 @@ public class LabEnvironmentService {
         return room.getEnvironment();
     }
 
-    /** The server it is deployed on, the one asked for, or the online one with the most free memory. */
+    /**
+     * The server it is deployed on, the one asked for, or the online one with the most free memory that can run
+     * it (never one missing a template).
+     */
     private RemoteServer serverFor(LabTracker tracker, Lab environment, String requested) {
         if (tracker != null && tracker.getRemoteServer() != null && tracker.getLabStatus() != null
                 && !NOT_DEPLOYED.contains(tracker.getLabStatus())) {
@@ -222,13 +232,7 @@ public class LabEnvironmentService {
         if (requested != null && !requested.isBlank()) {
             return remoteServerService.findServerById(requested);
         }
-        ServerType type = environment.getLabType() == LabType.VIRTUAL_MACHINE ? ServerType.PROXMOX : ServerType.DOCKER_HOST;
-        return remoteServerService.findByServerType(type).stream()
-                .filter(server -> server.getRemoteServerStats() != null
-                        && server.getRemoteServerStats().getStatus() == LabStatus.ACTIVE)
-                .filter(server -> !RemoteServerService.takesNoNewLabs(server))
-                .max(Comparator.comparingDouble(server -> server.getRemoteServerStats().getAvailableRam()))
-                .orElse(null);
+        return availability.placement(environment).orElse(null);
     }
 
     private static String serverKind(Lab environment) {

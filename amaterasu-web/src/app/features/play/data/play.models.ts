@@ -90,6 +90,9 @@ export interface EnvironmentView {
   copiesRunning: number;
   /** Every copy, for those who run the lab; empty for players and in the Labs list. */
   copies?: EnvironmentCopy[];
+  /** For those who run the lab: the server a new copy starts on, or why none can. */
+  startsOn?: string | null;
+  cannotStart?: string | null;
 }
 
 /** One lab in the Labs list, from GET /api/room/cards. */

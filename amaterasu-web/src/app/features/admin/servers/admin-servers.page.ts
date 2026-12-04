@@ -18,6 +18,7 @@ import { MoveLabData, MoveLabDialogComponent } from './move-lab-dialog';
 import { Deployment, ServerSettings } from './servers.service';
 import { address, osLine, sentence, serverHealth, serverTypeLabel } from './server-health';
 import { ServerCard, ServersStore } from './servers.store';
+import { EnvironmentFitView, ServerAvailability, capacityLine, fitCell, relevant } from './availability';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { ENVIRONMENT_STATUS_META, environmentStatus } from '../../play/labs/environment-status';
 
@@ -34,6 +35,21 @@ const REFRESH_MS = 60_000;
     .srv:hover { border-color: var(--border-2); }
     .srv .meter-row, .srv .full { width: 100%; }
     .detail-banner { padding: 16px 18px 0; }
+    .fit-line { display: flex; align-items: center; gap: 6px; }
+    .matrix td, .matrix th { white-space: nowrap; }
+    .matrix .col { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; border: 0; background: none;
+      padding: 0; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
+    .matrix .col:hover .mono { text-decoration: underline; }
+    .matrix .off { color: var(--off); }
+    .name { font-weight: 500; color: var(--text); text-decoration: none; }
+    .name:hover { text-decoration: underline; }
+    .envs { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; padding: 16px 18px; }
+    .env-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .env-row { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+    .env-row .mono { overflow-wrap: anywhere; }
+    .ok-i { color: var(--ok); margin-top: 2px; }
+    .bad-i { color: var(--bad); margin-top: 2px; }
+    .running-h { padding: 8px 18px 0; }
     .nowrap { flex-wrap: nowrap; }
   `,
   host: { class: 'content' },
@@ -74,16 +90,45 @@ export class AdminServersPage {
 
   constructor() {
     this.store.load();
+    this.store.loadAvailability();
     effect(() => {
       const serverId = this.serverParam();
       if (serverId) untracked(() => this.store.select(serverId));
     });
-    const refresh = setInterval(() => this.store.load(), REFRESH_MS);
+    const refresh = setInterval(() => {
+      this.store.load();
+      this.store.loadAvailability();
+    }, REFRESH_MS);
     const tick = setInterval(() => this.now.set(Date.now()), 5_000);
     inject(DestroyRef).onDestroy(() => {
       clearInterval(refresh);
       clearInterval(tick);
     });
+  }
+
+  protected readonly capacity = capacityLine;
+
+  protected cell(fit: EnvironmentFitView, server: ServerAvailability) {
+    return fitCell(fit, server);
+  }
+
+  /** The environments of this server's kind that can start here. */
+  protected canRun(server: ServerAvailability): EnvironmentFitView[] {
+    return relevant(server).filter(fit => fit.fit === 'READY');
+  }
+
+  protected cannotRun(server: ServerAvailability): EnvironmentFitView[] {
+    return relevant(server).filter(fit => fit.fit !== 'READY');
+  }
+
+  protected templateLine(fit: EnvironmentFitView): string {
+    return fit.templates.map(t => `${t.name} ${t.vmid}`).join(' · ');
+  }
+
+  protected columnNote(server: ServerAvailability): string {
+    if (!server.online) return 'Offline';
+    if (server.noNewLabs) return 'No new labs';
+    return server.serverType === ServerType.PROXMOX ? 'Proxmox' : 'Docker';
   }
 
   protected unitColumn(card: ServerCard): string {
@@ -176,6 +221,7 @@ export class AdminServersPage {
   protected async check(card: ServerCard): Promise<void> {
     try {
       const checked = await this.store.check(card.server.id);
+      this.store.loadAvailability();
       const health = serverHealth(checked);
       if (health.online) {
         this.toast.success(`${checked.name} answered`);

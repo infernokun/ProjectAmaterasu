@@ -45,6 +45,9 @@
             <span class="num dim">{{ meter.text }}</span>
           </div>
         }
+        @if (card.availability; as fits) {
+          <div class="small full fit-line" [class.muted]="!fits.online"><app-icon name="layers" size="sm" />{{ capacity(fits) }}</div>
+        }
         <div class="row between small full">
           <span class="dim">{{ card.deployments.length }} team {{ card.deployments.length === 1 ? 'lab' : 'labs' }}</span>
           <span class="muted">{{ card.server.stats?.updatedAt ? 'Checked ' + since(card.server.stats.updatedAt).toLowerCase() : 'Waiting for first check' }}</span>
@@ -52,6 +55,60 @@
       </button>
     }
   </div>
+
+  <section class="card flush" aria-labelledby="where-h">
+    <div class="card-head">
+      <div>
+        <h2 class="h2" id="where-h">What runs where</h2>
+        <div class="small muted">Which environments can start on each server. A VM environment needs every one of its templates on the node; new copies start on a server marked Ready.</div>
+      </div>
+      <button type="button" class="btn sm" (click)="store.loadAvailability()"><app-icon name="refresh" size="sm" />Recheck</button>
+    </div>
+    @if (store.availabilityError(); as error) {
+      <div class="detail-banner"><div class="banner bad" role="alert"><app-icon name="alert" /><div class="grow">{{ error }}</div></div></div>
+    } @else if (store.availability() === null) {
+      <div class="card-body"><app-skeleton variant="rows" [count]="3" label="Checking what each server can run" /></div>
+    } @else if (!store.matrix().length) {
+      <div class="empty">No environments yet. Build one under Build, Environments.</div>
+    } @else {
+      <div class="table-wrap">
+        <table class="t matrix">
+          <thead>
+            <tr>
+              <th>Environment</th>
+              @for (server of store.matrixServers(); track server.serverId) {
+                <th>
+                  <button type="button" class="col" (click)="store.select(server.serverId)" [title]="'Show ' + server.serverName">
+                    <span class="mono">{{ server.serverName }}</span>
+                    <span class="small" [class.muted]="server.online" [class.off]="!server.online">{{ columnNote(server) }}</span>
+                  </button>
+                </th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (row of store.matrix(); track row.labId) {
+              <tr>
+                <td>
+                  <a class="name" [routerLink]="['/build/environments', row.labId]">{{ row.labName }}</a>
+                  @if (!row.published) { <span class="tag">Draft</span> }
+                </td>
+                @for (entry of row.cells; track entry.serverId) {
+                  <td [attr.title]="entry.cell.detail">
+                    @if (entry.fit.fit === 'WRONG_TYPE') {
+                      <span class="dim" aria-label="Runs on another kind of server">—</span>
+                    } @else {
+                      <app-status-badge [tone]="entry.cell.tone" [label]="entry.cell.label" />
+                    }
+                  </td>
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    }
+  </section>
 
   @if (store.selected(); as card) {
     <section class="card flush" aria-labelledby="det-h">
@@ -110,6 +167,45 @@
           </div>
         </div>
       }
+      @if (card.availability; as fits) {
+        @if (canRun(fits); as ready) {
+          @if (cannotRun(fits); as notReady) {
+            <div class="envs" aria-label="Environments on this server">
+              <div class="env-col">
+                <div class="nav-label">Can run here ({{ ready.length }})</div>
+                @for (fit of ready; track fit.labId) {
+                  <div class="env-row">
+                    <app-icon name="check" size="sm" class="ok-i" />
+                    <div class="stack tight grow">
+                      <a class="name" [routerLink]="['/build/environments', fit.labId]">{{ fit.labName }}</a>
+                      @if (fit.templates.length) {
+                        <span class="small muted mono">{{ templateLine(fit) }}</span>
+                      }
+                    </div>
+                  </div>
+                } @empty {
+                  <div class="small muted">{{ fits.online ? 'Nothing yet.' : 'Offline, so nothing can be checked.' }}</div>
+                }
+              </div>
+              <div class="env-col">
+                <div class="nav-label">Can't run here ({{ notReady.length }})</div>
+                @for (fit of notReady; track fit.labId) {
+                  <div class="env-row">
+                    <app-icon name="close" size="sm" class="bad-i" />
+                    <div class="stack tight grow">
+                      <a class="name" [routerLink]="['/build/environments', fit.labId]">{{ fit.labName }}</a>
+                      <span class="small muted">{{ cell(fit, fits).detail }}</span>
+                    </div>
+                  </div>
+                } @empty {
+                  <div class="small muted">Everything of this kind can start here.</div>
+                }
+              </div>
+            </div>
+          }
+        }
+      }
+      <div class="nav-label running-h">Running here now</div>
       @if (card.labs.length) {
         <div class="table-wrap">
           <table class="t">

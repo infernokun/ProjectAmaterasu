@@ -1,6 +1,7 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
+import { catchError, firstValueFrom, of } from 'rxjs';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabsStore } from '../../../core/stores/labs.store';
 import { relativeTime } from '../../../core/time';
@@ -12,6 +13,16 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { LabBuilderService } from './lab-builder.service';
+import { FitCell, ServerAvailability, fitCell } from '../../admin/servers/availability';
+import { ServersService } from '../../admin/servers/servers.service';
+
+/** One server an environment can or cannot start on, for the Runs on column. */
+interface RunsOn {
+  serverId: string;
+  serverName: string;
+  ready: boolean;
+  cell: FitCell;
+}
 
 @Component({
   selector: 'app-lab-list',
@@ -42,7 +53,7 @@ import { LabBuilderService } from './lab-builder.service';
       } @else {
         <div class="table-wrap">
           <table class="t">
-            <thead><tr><th>Environment</th><th>Type</th><th>Version</th><th class="r">Team copies</th><th>Status</th><th>Updated</th><th class="r">Actions</th></tr></thead>
+            <thead><tr><th>Environment</th><th>Type</th><th>Runs on</th><th>Version</th><th class="r">Team copies</th><th>Status</th><th>Updated</th><th class="r">Actions</th></tr></thead>
             <tbody>
               @for (lab of labs.labs(); track lab.id) {
                 <tr>
@@ -51,6 +62,20 @@ import { LabBuilderService } from './lab-builder.service';
                     @if (lab.description) { <div class="small muted clamp">{{ lab.description }}</div> }
                   </td>
                   <td><span class="tag">{{ typeLabel(lab) }}</span></td>
+                  <td>
+                    @if (runsOn(); as byLab) {
+                      <div class="row runs">
+                        @for (server of byLab.get(lab.id!) ?? []; track server.serverId) {
+                          <span class="chip" [class]="'s-' + server.cell.tone" [title]="server.serverName + ': ' + server.cell.detail">
+                            <app-icon [name]="server.ready ? 'check' : 'close'" size="sm" />{{ server.serverName }}</span>
+                        } @empty {
+                          <span class="small muted">No {{ lab.labType === vm ? 'Proxmox node' : 'Docker host' }} yet</span>
+                        }
+                      </div>
+                    } @else {
+                      <span class="small dim">—</span>
+                    }
+                  </td>
                   <td class="mono small dim">{{ lab.version || 'none' }}</td>
                   <td class="r num">{{ lab.capacity ?? 'Any' }}</td>
                   <td>
@@ -87,6 +112,7 @@ import { LabBuilderService } from './lab-builder.service';
     .clamp { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .nowrap { flex-wrap: nowrap; }
     .nobreak { white-space: nowrap; }
+    .runs { gap: 6px; flex-wrap: wrap; }
     p { margin: 0; }
   `,
   host: { class: 'content' },
@@ -96,6 +122,31 @@ export class LabListPage {
   private readonly api = inject(LabBuilderService);
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
+  protected readonly vm = LabType.VIRTUAL_MACHINE;
+
+  /** What each server can run; null while loading or when it could not be read. */
+  private readonly availability = toSignal(inject(ServersService).availability().pipe(catchError(() => of(null))),
+    { initialValue: null as ServerAvailability[] | null });
+
+  /** Per environment, the servers of its kind with whether it can start there; ready ones first. */
+  protected readonly runsOn = computed(() => {
+    const servers = this.availability();
+    if (!servers) return null;
+    const byLab = new Map<string, RunsOn[]>();
+    for (const server of servers) {
+      for (const fit of server.environments) {
+        if (fit.fit === 'WRONG_TYPE') continue;
+        const list = byLab.get(fit.labId) ?? [];
+        list.push({ serverId: server.serverId, serverName: server.serverName, ready: fit.fit === 'READY' && !server.noNewLabs,
+          cell: fitCell(fit, server) });
+        byLab.set(fit.labId, list);
+      }
+    }
+    for (const list of byLab.values()) {
+      list.sort((a, b) => Number(b.ready) - Number(a.ready) || a.serverName.localeCompare(b.serverName));
+    }
+    return byLab;
+  });
 
   constructor() {
     this.labs.load(true);
