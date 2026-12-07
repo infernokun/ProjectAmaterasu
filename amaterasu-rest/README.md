@@ -44,10 +44,12 @@ The `local` profile in `src/main/resources/application-local.yml` reads its sett
 
 Tests run against H2 with the settings in `src/test/resources/application.yml`; no Postgres, Redis, Docker host or Proxmox node is needed.
 
+The wrapper runs Gradle 9 on any JDK 17 or later and compiles with a Java 25 toolchain (set `JAVA_TOOLCHAIN_VERSION` to use another). `test` also writes a JaCoCo report to `build/reports/jacoco/test`. `./gradlew dependencyUpdates` lists outdated dependencies.
+
 ## Docker image
 
 ```bash
 npm run docker:build
 ```
 
-Builds the jar in a Gradle stage and runs it on `eclipse-temurin:21-jre-alpine` as uid 1001 under `tini`. `/var/tmp/amaterasu` is a volume for the JWT keys. Pass `--build-arg GIT_SHA=<commit>` to label the image with its revision.
+Builds the jar in a Gradle stage and runs it on `eclipse-temurin:25-jre-alpine` as uid 1001 under `tini`. `/var/tmp/amaterasu` is a volume for the JWT keys. Pass `--build-arg GIT_SHA=<commit>` to label the image with its revision.

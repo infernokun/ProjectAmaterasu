@@ -1,5 +1,5 @@
 # Stage 1: Compile
-FROM gradle:9.9.3-jdk21 AS compile-stage
+FROM gradle:9.9.3-jdk25-corretto AS compile-stage
 
 WORKDIR /app/
 COPY --link gradlew /app/gradlew
@@ -11,7 +11,7 @@ RUN chmod +x gradlew
 RUN gradle bootJar --no-daemon
 
 # Stage 2: Runtime
-FROM eclipse-temurin:21-jre-alpine AS runtime-stage
+FROM eclipse-temurin:25-jre-alpine AS runtime-stage
 LABEL maintainer="infernokun@infernokun.com" \
       description="ProjectAmaterasu REST API" \
       org.opencontainers.image.source="https://github.com/infernokun/ProjectAmaterasu"

@@ -4,6 +4,8 @@ plugins {
 	id 'java'
 	id 'org.springframework.boot' version '3.5.16'
 	id 'io.spring.dependency-management' version '1.1.7'
+	id 'io.github.ben-manes.versions' version '0.67.0'
+	id 'jacoco'
 }
 
 group = 'com.infernokun'
@@ -25,17 +27,37 @@ bootRun {
 
 test {
 	systemProperty 'app.version', project.version
+	// Above Spring's default of 32: evicting a create-drop context drops the tables in the
+	// shared h2 testdb under the contexts still live, failing unrelated tests by class order
+	systemProperty 'spring.test.context.cache.maxSize', '256'
+	finalizedBy jacocoTestReport
+}
+
+jacoco {
+	toolVersion = '0.8.16'
+}
+
+jacocoTestReport {
+	reports {
+		xml.required = true
+	}
 }
 
 java {
 	toolchain {
-		languageVersion = JavaLanguageVersion.of(21)
+		languageVersion = JavaLanguageVersion.of(
+			(System.getenv('JAVA_TOOLCHAIN_VERSION') ?: '25').toInteger()
+		)
 	}
 }
 
+// Named once for every Boot task (bootJar and bootRun)
+springBoot {
+	mainClass = 'com.infernokun.amaterasu.AmaterasuRestApplication'
+}
+
 bootJar {
-    archiveFileName = 'amaterasu-rest.jar'
-	mainClass.set('com.infernokun.amaterasu.AmaterasuRestApplication')
+	archiveFileName = 'amaterasu-rest.jar'
 }
 
 configurations {
@@ -48,7 +70,7 @@ repositories {
 	mavenCentral()
 }
 
-ext['jackson-bom.version'] = '2.21.8'
+ext['jackson-bom.version'] = '2.21.9'
 
 dependencies {
 	// Spring Boot Starters
@@ -62,9 +84,9 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-web'
 	implementation 'org.springframework.boot:spring-boot-starter-websocket'
 	implementation 'org.apache.httpcomponents.client5:httpclient5'
-	implementation 'com.github.mwiede:jsch:2.28.8'
-	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.17'
-	implementation 'com.fasterxml.jackson.core:jackson-databind:2.21.8'
+	implementation 'com.github.mwiede:jsch:2.28.9'
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.10.1'
+	implementation 'com.fasterxml.jackson.core:jackson-databind:2.21.9'
 	implementation 'org.modelmapper:modelmapper:3.2.8'
 
 	compileOnly 'org.projectlombok:lombok'
