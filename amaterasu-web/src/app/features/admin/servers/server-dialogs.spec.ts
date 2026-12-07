@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
+import { provideRouter } from '@angular/router';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { ServerType } from '../../../enums/server-type.enum';
 import { AddServerData, AddServerDialogComponent } from './add-server-dialog';
@@ -171,7 +172,7 @@ describe('Proxmox connection tests', () => {
       };
       TestBed.configureTestingModule({
         imports: [AddServerDialogComponent],
-        providers: [{ provide: MAT_DIALOG_DATA, useValue: data }, { provide: MatDialogRef, useValue: jasmine.createSpyObj('ref', ['close']) }],
+        providers: [provideRouter([]), { provide: MAT_DIALOG_DATA, useValue: data }, { provide: MatDialogRef, useValue: jasmine.createSpyObj('ref', ['close']) }],
       });
       fixture = TestBed.createComponent(AddServerDialogComponent);
       fixture.detectChanges();
@@ -182,6 +183,14 @@ describe('Proxmox connection tests', () => {
       type(el(), 'Node name', 'proxmox2');
       type(el(), 'API token', 'amaterasu@pve!labs=secret');
       fixture.detectChanges();
+    });
+
+    it('links to the setup guide for the chosen type', () => {
+      const link = [...el().querySelectorAll('a')].find(a => a.textContent!.includes('How to set up'))!;
+      expect(link.getAttribute('href')).toBe('/admin/servers/guide/proxmox');
+      button(el(), 'Docker host').click();
+      fixture.detectChanges();
+      expect(link.getAttribute('href')).toBe('/admin/servers/guide/docker');
     });
 
     it('asks for the full token format', () => {

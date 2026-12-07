@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
+import { RouterLink } from '@angular/router';
 import { ServerType } from '../../../enums/server-type.enum';
 import { errorMessage } from '../../../core/http-error';
 import { IconComponent } from '../../../shared/ui/icon.component';
@@ -16,7 +17,7 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
 @Component({
   selector: 'app-add-server-dialog',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent],
+  imports: [IconComponent, RouterLink],
   template: `
     <form class="modal" role="dialog" aria-modal="true" aria-labelledby="add-h" (submit)="$event.preventDefault(); add()">
       <div class="row between">
@@ -27,6 +28,8 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
         <button type="button" [class.on]="docker()" (click)="pick(types.DOCKER_HOST)">Docker host over SSH</button>
         <button type="button" [class.on]="!docker()" (click)="pick(types.PROXMOX)">Proxmox node</button>
       </div>
+      <a class="small" [routerLink]="['/admin/servers/guide', docker() ? 'docker' : 'proxmox']" (click)="ref.close()">
+        How to set up a {{ docker() ? 'Docker server' : 'Proxmox node' }}</a>
       <div class="form-grid">
         <label class="field"><span class="label">Name</span>
           <input class="input mono" [value]="name()" (input)="edit(name, $event)" [placeholder]="docker() ? 'dock-03' : 'pve-c'" required>

@@ -3,7 +3,10 @@
     <h1 class="h1">Servers</h1>
     <p class="sub">{{ summary() }} · <span class="muted">{{ lastUpdate() }}</span></p>
   </div>
-  <button type="button" class="btn primary" (click)="addServer()"><app-icon name="plus" />Add server</button>
+  <div class="row">
+    <a class="btn ghost" routerLink="guide/docker"><app-icon name="file" />How to add a server</a>
+    <button type="button" class="btn primary" (click)="addServer()"><app-icon name="plus" />Add server</button>
+  </div>
 </div>
 
 @if (store.error()) {
