@@ -55,6 +55,10 @@ docker compose logs amaterasu-rest | grep "generated password"
 
 It also generates the RSA key pair it signs JWTs with into the `amaterasu-rest` volume.
 
+## Running at an event
+
+[`ops/event`](ops/event/README.md) installs and upgrades the app on a single laptop from the release images on ghcr.io, online or from an offline bundle, with opt-in compose profiles for HTTPS (`tls`) and event DNS (`dns`).
+
 ## Accounts and access
 
 Every API route except login, registration, token refresh and the health check needs a bearer token, and so does the live update socket. Access tokens last 15 minutes and the web app keeps them in memory only. The refresh token is an HttpOnly cookie scoped to `/api/auth`, so page scripts can't read it. It is rotated on every use, expires after 7 days idle or 30 days in total, and reusing an old one signs that user out everywhere.
@@ -155,6 +159,8 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 - `amaterasu-web`: install, production build and unit tests
 - `python`: lockfile check, Ruff, and a smoke run of the Proxmox helper
 - Docker builds of the rest, web and proxmox images, labelled with the commit
+
+`.github/workflows/release.yml` runs on a pushed `v*` tag (or by hand) and pushes the rest, web and mock images to `ghcr.io/infernokun/amaterasu-<image>:<tag>` for [`ops/event`](ops/event/README.md).
 
 `.gitlab-ci.yml` runs on the self-hosted GitLab, which mirrors `main`, so every merge deploys to the LAN server. Each job runs only when its module, `docker-compose.yml` or the CI file changed (or with the `force_run` input):
 

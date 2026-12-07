@@ -1,0 +1,15 @@
+# HTTPS for the event laptop (docker compose profile tls). Certificates come from Caddy's own CA;
+# trust its root (ops/event/amaterasu.sh tls-root) to get rid of the browser warning.
+{
+	admin off
+	local_certs
+	skip_install_trust
+	http_port {$TLS_HTTP_PORT}
+	https_port {$TLS_HTTPS_PORT}
+}
+
+{$TLS_SITES} {
+	tls internal
+	# Sets X-Forwarded-For/-Proto/-Host and keeps Host; nginx passes the scheme on to the API
+	reverse_proxy 127.0.0.1:{$WEB_PORT}
+}

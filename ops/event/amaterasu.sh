@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# Installs, upgrades and checks Amaterasu on an event laptop, from a release bundle
+# (make-bundle.sh) or a repo checkout. See ops/event/README.md.
+#
+#   amaterasu.sh install [TAG] [--dir DIR] [--address IP] [--admin-address IP] [--hostname NAME] [--tls] [--dns]
+#   amaterasu.sh upgrade [TAG] [--dir DIR]
+#   amaterasu.sh status|backup-now|tls-root [--dir DIR]
+#
+# DIR (default ~/amaterasu, or AMATERASU_DIR) holds .env, backups/ and deploys.log. TAG defaults to
+# the bundle's VERSION. Never prints .env or the secrets it generates.
+set -euo pipefail
+umask 027
+
+SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+DIR=${AMATERASU_DIR:-$HOME/amaterasu}
+IMAGE_REGISTRY=${AMATERASU_REGISTRY:-ghcr.io}
+IMAGE_NAMESPACE=${AMATERASU_NAMESPACE:-infernokun}
+LAB_WAIT_SECONDS=${LAB_WAIT_SECONDS:-900}
+SKIP_LAB_CHECK=${SKIP_LAB_CHECK:-false}
+
+die() { echo "amaterasu: $*" >&2; exit 1; }
+usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+CMD=${1:-}
+[ -n "$CMD" ] || usage 1
+shift
+TAG='' ADDRESS='' ADMIN_ADDRESS='' HOSTNAME_='' PROFILES=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dir) DIR=${2:?--dir needs a path}; shift ;;
+    --address) ADDRESS=${2:?}; shift ;;
+    --admin-address) ADMIN_ADDRESS=${2:?}; shift ;;
+    --hostname) HOSTNAME_=${2:?}; shift ;;
+    --tls) PROFILES+=(tls) ;;
+    --dns) PROFILES+=(dns) ;;
+    -h|--help) usage ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$TAG" ] || die "one tag only"; TAG=$1 ;;
+  esac
+  shift
+done
+[ "$CMD" != install ] || mkdir -p "$DIR"
+[ ! -d "$DIR" ] || DIR=$(cd "$DIR" && pwd)
+
+compose() { docker compose --project-directory "$DIR" "$@"; }
+# Non-secret keys only
+get_env() { sed -n "s/^$1=//p" "$DIR/.env" | tail -n 1; }
+# Rewrites .env in place (keeps owner and mode); the value goes through the environment, not argv
+set_env() {
+  local tmp
+  tmp=$(mktemp "$DIR/.env.XXXXXX")
+  K=$1 V=$2 awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+    index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next }
+    { print }
+    END { if (!done) print k "=" v }' "$DIR/.env" > "$tmp"
+  cat "$tmp" > "$DIR/.env"
+  rm -f "$tmp"
+}
+
+need_tag() {
+  if [ -z "$TAG" ] && [ -f "$SRC/VERSION" ]; then TAG=$(cat "$SRC/VERSION"); fi
+  [ -n "$TAG" ] || die "which version? e.g. $0 $CMD v1.0.0"
+  [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "bad tag '$TAG'"
+}
+
+need_tools() {
+  docker compose version >/dev/null 2>&1 || die "needs Docker with the compose plugin"
+  docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon (are you in the docker group?)"
+  command -v openssl >/dev/null || die "needs openssl"
+}
+
+# Compose file, .env.example and ops/ from this bundle or checkout, so they match the images
+copy_files() {
+  [ "$SRC" = "$DIR" ] && return
+  cp "$SRC/docker-compose.yml" "$SRC/.env.example" "$DIR/"
+  mkdir -p "$DIR/ops"
+  cp -R "$SRC/ops/." "$DIR/ops/"
+  [ ! -f "$SRC/VERSION" ] || cp "$SRC/VERSION" "$DIR/"
+}
+
+new_env() {
+  [ -f "$DIR/docker-compose.yml" ] || die "$DIR has no docker-compose.yml"
+  (umask 077 && cp "$DIR/.env.example" "$DIR/.env")
+  chmod 600 "$DIR/.env"
+  set_env REGISTRY "$IMAGE_REGISTRY"
+  set_env NAMESPACE "$IMAGE_NAMESPACE"
+  set_env TAG "$TAG"
+  set_env POSTGRES_PASSWORD "$(openssl rand -hex 24)"
+  set_env REDIS_PASSWORD "$(openssl rand -hex 24)"
+  set_env ENCRYPTION_KEY "$(openssl rand -hex 32)"
+  set_env ADMIN_PASSWORD ""
+  local sites=()
+  [ -z "$ADDRESS" ] || { set_env EVENT_ADDRESS "$ADDRESS"; sites+=("$ADDRESS"); }
+  [ -z "$ADMIN_ADDRESS" ] || sites+=("$ADMIN_ADDRESS")
+  [ -z "$HOSTNAME_" ] || { set_env EVENT_HOSTNAME "$HOSTNAME_"; sites+=("$HOSTNAME_"); }
+  if [ ${#sites[@]} -gt 0 ]; then
+    local joined
+    joined=$(IFS=,; echo "${sites[*]}")
+    set_env TLS_SITES "${joined//,/, }"
+  fi
+  if [ ${#PROFILES[@]} -gt 0 ]; then
+    set_env COMPOSE_PROFILES "$(IFS=,; echo "${PROFILES[*]}")"
+  fi
+  # Without tls, players use plain http on port 80
+  if [[ " ${PROFILES[*]} " != *" tls "* ]]; then set_env WEB_PORT 80; fi
+  if [[ " ${PROFILES[*]} " == *" dns "* ]]; then
+    [ -n "$ADDRESS" ] || die "--dns needs --address (the player address port 53 binds to)"
+    set_env DNS_BIND "$ADDRESS"
+  fi
+  echo "created $DIR/.env (mode 600) with generated database, Redis and encryption secrets"
+}
+
+# Bundle images if this is a bundle, else pull. TAG in the shell beats .env.
+get_images() {
+  if [ -f "$SRC/images.tar" ]; then
+    echo "loading images from $SRC/images.tar"
+    docker load -i "$SRC/images.tar" | sed 's/^/  /'
+  else
+    echo "pulling images for $TAG"
+    TAG=$TAG docker compose --project-directory "$DIR" -f "$SRC/docker-compose.yml" pull --quiet \
+      || die "pull failed; offline, use a bundle made with ops/event/make-bundle.sh"
+  fi
+}
+
+db_running() { [ -n "$(compose ps -q --status running amaterasu-db 2>/dev/null)" ]; }
+psql_() { compose exec -T amaterasu-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAtq -v ON_ERROR_STOP=1'; }
+
+# Same check as ci/deploy.sh: an open lab action, or a VM whose guest agent has not answered
+busy() {
+  psql_ <<'SQL'
+select 'a transaction open for ' || date_trunc('second', now() - xact_start)
+  from pg_stat_activity
+ where datname = current_database() and backend_type = 'client backend'
+   and pid <> pg_backend_pid() and state <> 'idle' and xact_start < now() - interval '10 seconds'
+union all
+select 'lab tracker ' || t.id || ': VM ' || (vm->>'vmid') || ' is waiting for its guest agent'
+  from lab_tracker t
+ cross join json_array_elements(coalesce(nullif(t.vms, ''), '[]')::json) vm
+ where t.lab_status in ('ACTIVE', 'DEGRADED', 'ACTIVE_FAILED', 'FAILED_ACTIVE')
+   and vm->>'status' = 'running' and vm->>'guestAgent' = 'true' and vm->>'ready' = 'false';
+SQL
+}
+
+wait_for_labs() {
+  if [ "$SKIP_LAB_CHECK" = true ]; then echo "SKIP_LAB_CHECK=true: not waiting for starting labs"; return; fi
+  local deadline=$((SECONDS + LAB_WAIT_SECONDS)) clean=0 found
+  while :; do
+    found=$(busy) || die "could not ask the database whether a lab is starting; not upgrading"
+    if [ -z "$found" ]; then
+      clean=$((clean + 1))
+      [ $clean -ge 2 ] && break
+    else
+      clean=0
+      echo "waiting, a lab is busy: $found"
+    fi
+    [ $SECONDS -lt $deadline ] || die "a lab was still busy after ${LAB_WAIT_SECONDS}s; not upgrading"
+    sleep 15
+  done
+  echo "no lab is starting"
+}
+
+# pg_dump -Fc into backups/, checked with pg_restore -l; prints the path. No dump, non-zero.
+dump_db() {
+  local name=$1 dump
+  mkdir -p "$DIR/backups"
+  dump=$DIR/backups/$name.dump
+  [ ! -e "$dump" ] || dump=$DIR/backups/$name-$(date -u +%Y%m%dT%H%M%SZ).dump
+  if ! compose exec -T amaterasu-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$dump.part" \
+    || [ ! -s "$dump.part" ] \
+    || ! compose exec -T amaterasu-db pg_restore -l < "$dump.part" > /dev/null; then
+    rm -f "$dump.part"
+    return 1
+  fi
+  mv "$dump.part" "$dump"
+  echo "$dump"
+}
+
+wait_healthy() {
+  local status=0 s cid h
+  for s in "$@"; do
+    cid=$(compose ps -q "$s")
+    h=missing
+    for _ in $(seq 1 60); do
+      [ -n "$cid" ] || break
+      h=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid")
+      { [ "$h" = healthy ] || [ "$h" = running ]; } && break
+      sleep 5
+    done
+    echo "$s: $h"
+    { [ "$h" = healthy ] || [ "$h" = running ]; } || status=1
+  done
+  return $status
+}
+
+app_services() { compose config --services | grep -vx -e amaterasu-db -e amaterasu-redis; }
+
+where() {
+  local port sites
+  if [[ ",$(get_env COMPOSE_PROFILES)," == *,tls,* ]]; then
+    sites=$(get_env TLS_SITES); port=$(get_env TLS_HTTPS_PORT)
+    [ "$port" != 443 ] || port=''
+    echo "web: https://${sites//, / https://}${port:+ (port $port)}"
+  else
+    echo "web: http://<this laptop's address>:$(get_env WEB_PORT)"
+  fi
+}
+
+case $CMD in
+  install)
+    need_tag; need_tools
+    if [ -f "$DIR/.env" ]; then
+      cur=$(get_env TAG)
+      [ "$cur" = "$TAG" ] || die "$DIR is already installed at $cur; use: $0 upgrade $TAG --dir $DIR"
+      echo "keeping the existing $DIR/.env"
+      copy_files
+    else
+      copy_files
+      new_env
+    fi
+    get_images
+    compose up -d
+    wait_healthy amaterasu-rest amaterasu-web || die "not healthy; see: docker compose --project-directory $DIR logs amaterasu-rest"
+    echo "$(date -u +%FT%TZ) install $TAG" >> "$DIR/deploys.log"
+    where
+    cat <<EOF
+Admin login: amaterasu_admin. Unless ADMIN_PASSWORD was set, its password was generated on the
+first start and is in the API log once:
+  docker compose --project-directory $DIR logs amaterasu-rest | grep "generated password"
+EOF
+    ;;
+
+  upgrade)
+    need_tag; need_tools
+    [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
+    [ "$(grep -c '^TAG=' "$DIR/.env")" = 1 ] || die ".env needs exactly one TAG= line"
+    db_running || die "amaterasu-db is not running in $DIR; start it (docker compose --project-directory $DIR up -d) so it can be dumped"
+    PREV=$(get_env TAG)
+    echo "upgrading $DIR from $PREV to $TAG"
+    get_images
+    wait_for_labs
+    # Rollback needs the dump, so no dump, no upgrade
+    dump=$(dump_db "amaterasu-before-$TAG") || die "pg_dump failed; not upgrading"
+    echo "dump: $dump ($(stat -c %s "$dump") bytes)"
+    copy_files
+    set_env TAG "$TAG"
+    grep -qx "TAG=$TAG" "$DIR/.env" || die "TAG was not set"
+    compose up -d
+    echo "$(date -u +%FT%TZ) $PREV -> $TAG (event upgrade)" >> "$DIR/deploys.log"
+    mapfile -t roll < <(app_services)
+    if ! wait_healthy "${roll[@]}"; then
+      die "unhealthy after upgrade. Roll back: set TAG=$PREV in $DIR/.env, docker compose --project-directory $DIR up -d, and restore $dump if the API changed the schema"
+    fi
+    where
+    ;;
+
+  status)
+    [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
+    echo "dir: $DIR  tag: $(get_env TAG)  profiles: $(get_env COMPOSE_PROFILES)"
+    compose ps --format 'table {{.Service}}\t{{.Image}}\t{{.Status}}'
+    where
+    echo "newest dumps:"
+    find "$DIR/backups" -maxdepth 1 -name '*.dump' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 3 | cut -d' ' -f2- | sed 's/^/  /' || true
+    [ ! -f "$DIR/deploys.log" ] || { echo "last deploys:"; tail -n 3 "$DIR/deploys.log" | sed 's/^/  /'; }
+    ;;
+
+  backup-now)
+    [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
+    db_running || die "amaterasu-db is not running"
+    dump=$(dump_db "amaterasu-manual-$(date -u +%Y%m%dT%H%M%SZ)") || die "pg_dump failed"
+    echo "dump: $dump ($(stat -c %s "$dump") bytes)"
+    ;;
+
+  tls-root)
+    [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
+    out=$DIR/amaterasu-root.crt
+    compose cp amaterasu-tls:/data/caddy/pki/authorities/local/root.crt "$out" >/dev/null 2>&1 \
+      || die "no root certificate yet; is the tls profile running? (COMPOSE_PROFILES=tls in .env)"
+    chmod 644 "$out"
+    echo "Caddy root certificate: $out"
+    openssl x509 -in "$out" -noout -subject -enddate -fingerprint -sha256
+    ;;
+
+  -h|--help|help) usage ;;
+  *) usage 1 ;;
+esac

@@ -95,6 +95,46 @@ services:
     volumes:
       - amaterasu-proxmox-mock:/data
 
+  # Event laptop extras (ops/event/README.md), off unless COMPOSE_PROFILES names them.
+  # tls: HTTPS on 443 for every address in TLS_SITES, 80 redirects. Host network, so a client that
+  # connects by IP gets the certificate for the address it used.
+  amaterasu-tls:
+    image: caddy:2.11.9-alpine
+    profiles: ["tls"]
+    restart: always
+    network_mode: host
+    environment:
+      TLS_SITES: "${TLS_SITES:-localhost}"
+      TLS_HTTP_PORT: "${TLS_HTTP_PORT:-80}"
+      TLS_HTTPS_PORT: "${TLS_HTTPS_PORT:-443}"
+      WEB_PORT: "${WEB_PORT:-8764}"
+    volumes:
+      - ./ops/event/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Internal CA: caddy/pki/authorities/local/root.crt
+      - amaterasu-tls:/data
+    depends_on:
+      - amaterasu-web
+
+  # dns: answers EVENT_HOSTNAME with EVENT_ADDRESS, forwards the rest to DNS_UPSTREAM. Binds only
+  # DNS_BIND, so it leaves systemd-resolved (127.0.0.53) alone.
+  amaterasu-dns:
+    image: dockurr/dnsmasq:2.93
+    profiles: ["dns"]
+    restart: always
+    entrypoint: ["/usr/sbin/dnsmasq", "--keep-in-foreground"]
+    command:
+      - --no-hosts
+      - --no-resolv
+      - --log-facility=-
+      - --cache-size=1000
+      - --server=${DNS_UPSTREAM:-192.168.20.1}
+      - --address=/${EVENT_HOSTNAME:-ctf.internal}/${EVENT_ADDRESS:-127.0.0.1}
+      # NXDOMAIN here turns off Firefox's automatic DNS over HTTPS
+      - --address=/use-application-dns.net/
+    ports:
+      - "${DNS_BIND:-127.0.0.1}:${DNS_PORT:-53}:53/udp"
+      - "${DNS_BIND:-127.0.0.1}:${DNS_PORT:-53}:53/tcp"
+
 volumes:
   amaterasu-db:
     driver: local
@@ -102,3 +142,4 @@ volumes:
   amaterasu-redis:
   amaterasu-rest:
   amaterasu-proxmox-mock:
+  amaterasu-tls:
