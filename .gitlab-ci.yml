@@ -103,17 +103,19 @@ test-python:
     - pip install -q uv==0.13.7
     - |
       set -eu
-      for r in amaterasu-proxmox/requirements amaterasu-proxmox/mock/requirements amaterasu-populate/requirements requirements-dev; do
+      for r in amaterasu-proxmox/requirements amaterasu-proxmox/mock/requirements amaterasu-populate/requirements amaterasu-docker-agent/requirements requirements-dev; do
         cp $r.txt /tmp/committed.txt
         uv pip compile --quiet --universal --generate-hashes --python-version 3.14 $r.in -o $r.txt
         cmp -s /tmp/committed.txt $r.txt || { echo "$r.txt does not match $r.in; run npm run deps:lock"; exit 1; }
       done
     - uv venv -q /tmp/venv
-    - VIRTUAL_ENV=/tmp/venv uv pip install -q --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt -r amaterasu-populate/requirements.txt
+    - VIRTUAL_ENV=/tmp/venv uv pip install -q --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt -r amaterasu-populate/requirements.txt -r amaterasu-docker-agent/requirements.txt
     - export PATH="/tmp/venv/bin:$PATH"
     - ruff check .
     - python amaterasu-proxmox/main.py
     - python amaterasu-proxmox/mock/selftest.py
+    # No Docker daemon here, so the agent's integration test skips itself
+    - (cd amaterasu-docker-agent && python -m unittest discover -s tests -t .)
   tags:
     - docker
   rules:
@@ -123,6 +125,7 @@ test-python:
       changes:
         - amaterasu-proxmox/**/*
         - amaterasu-populate/**/*
+        - amaterasu-docker-agent/**/*
         - requirements-dev.*
         - ruff.toml
         - .gitlab-ci.yml
@@ -211,6 +214,29 @@ build-mock:
       changes:
         - amaterasu-proxmox/mock/**/*
         - docker-compose.yml
+        - .gitlab-ci.yml
+
+# Built and pushed for the lab hosts, which load it offline; never deployed to the LAN server
+build-agent:
+  extends: .build
+  needs:
+    - job: test-python
+      optional: true
+  variables:
+    SERVICE: amaterasu-docker-agent
+  # Not in build.env: deploy has nothing to roll for it
+  artifacts: null
+  script:
+    - cd amaterasu-docker-agent
+    - docker buildx build --pull --load --build-arg GIT_SHA=$TAG -t "$IMAGE" .
+    - docker run --rm "$IMAGE" python -c "import agent.server"
+    - docker push "$IMAGE"
+  rules:
+    - !reference [.no-schedule, rules]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $FORCE_RUN == "true"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes:
+        - amaterasu-docker-agent/**/*
         - .gitlab-ci.yml
 
 # Rolls only what was rebuilt, through ci/deploy.sh on the server: waits out a starting lab,

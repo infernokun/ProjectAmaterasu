@@ -1,0 +1,25 @@
+# One agent per Docker lab host. Copy next to a .env holding at least AGENT_LISTEN, then:
+#   docker load -i amaterasu-docker-agent.tar   (offline hosts)
+#   docker compose -f docker-compose.example.yml up -d
+#   docker compose -f docker-compose.example.yml exec agent cat /config/token
+services:
+  agent:
+    image: amaterasu-docker-agent:${AGENT_TAG:-latest}
+    pull_policy: never
+    restart: unless-stopped
+    # Host networking: the agent listens on the management address itself
+    network_mode: host
+    environment:
+      AGENT_LISTEN: ${AGENT_LISTEN:?set the host's management IP}
+      AGENT_PORT: ${AGENT_PORT:-8443}
+      AGENT_PLAYER_ADDRESS: ${AGENT_PLAYER_ADDRESS:-}
+      AGENT_BASTION_PORTS: ${AGENT_BASTION_PORTS:-22000-22999}
+      AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path on both sides: bind sources are host paths the daemon resolves
+      - /var/lib/amaterasu-agent:/var/lib/amaterasu-agent
+      - agent-config:/config
+
+volumes:
+  agent-config:
