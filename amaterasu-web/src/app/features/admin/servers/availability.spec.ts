@@ -28,6 +28,16 @@ describe('availability', () => {
     expect(fitCell(compose, pve).label).toBe('—');
   });
 
+  it('names the images a Docker host lacks', () => {
+    const docker = server('lab-1', [], { serverType: 'DOCKER_HOST' });
+    const shop = fit('l3', 'Web shop', { labType: 'DOCKER_COMPOSE', fit: 'MISSING_IMAGES', images: ['nginx:1.27'], missingImages: ['postgres:17'] });
+    expect(fitCell(shop, docker).label).toBe('Missing postgres:17');
+    expect(fitCell(shop, docker).detail).toBe('lab-1 does not have postgres:17. Hosts never pull; load it on the host. It has nginx:1.27');
+    expect(fitCell({ ...shop, missingImages: ['a:1', 'b:2'] }, docker).label).toBe('Missing 2 images');
+    expect(fitCell({ ...shop, fit: 'READY', missingImages: [] }, docker).detail).toBe('Has nginx:1.27');
+    expect(fitCell({ ...shop, fit: 'UNKNOWN', note: null }, docker).detail).toBe("lab-1's images could not be read");
+  });
+
   it('counts what a server can start, only among environments of its kind', () => {
     expect(capacityLine(server('proxmox2', [hunt, git, compose]))).toBe('Can start 1 of 2 environments');
     expect(capacityLine(server('proxmox2', [hunt, git], { online: false }))).toBe("Offline · 2 environments can't be checked");

@@ -71,7 +71,8 @@ export function analyzeCompose(source: string): ComposeAnalysis {
       });
     }
     if (!service['image'] && service['build']) {
-      results.push({ tone: 'warn', title: `${name} is built on the host`, body: 'Every team copy builds it at start, which is slow. Push an image instead.' });
+      results.push({ tone: 'warn', title: `${name} is built on the host`,
+        body: 'Agent hosts refuse build, and SSH hosts build it for every team copy. Load an image on the hosts instead.' });
     } else if (!service['image']) {
       results.push({ tone: 'bad', title: `${name} has no image`, body: 'Set image so the host knows what to run.' });
     }

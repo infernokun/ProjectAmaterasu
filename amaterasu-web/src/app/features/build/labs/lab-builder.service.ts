@@ -46,6 +46,25 @@ export interface NodeNetwork {
 }
 
 /** Lab catalog authoring: labs, their compose files and the Proxmox templates they clone. */
+/** A Docker host's verdict on a saved compose file (GET /labs/check). */
+export interface ComposeCheck {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  images: string[];
+  /** Images this host does not have; they do not make the file invalid. */
+  missingImages: string[];
+}
+
+/** Older APIs answered a bare boolean. */
+export function toComposeCheck(data: ComposeCheck | boolean | null | undefined): ComposeCheck {
+  if (typeof data === 'boolean' || data == null) {
+    return { valid: !!data, errors: [], warnings: [], images: [], missingImages: [] };
+  }
+  return { valid: !!data.valid, errors: data.errors ?? [], warnings: data.warnings ?? [], images: data.images ?? [],
+    missingImages: data.missingImages ?? [] };
+}
+
 @Injectable({ providedIn: 'root' })
 export class LabBuilderService {
   private readonly http = inject(HttpClient);
@@ -93,9 +112,10 @@ export class LabBuilderService {
       .pipe(map(r => !!r.data));
   }
 
-  /** Runs docker compose config against the saved file on the server. */
-  checkOnServer(labId: string, serverId: string): Observable<boolean> {
-    return this.http.get<ApiResponse<boolean>>(this.url(`/labs/check/${labId}/${serverId}`)).pipe(map(r => !!r.data));
+  /** Checks the saved file on a Docker host: docker compose config, the agent's policy, and its images there. */
+  checkOnServer(labId: string, serverId: string): Observable<ComposeCheck> {
+    return this.http.get<ApiResponse<ComposeCheck | boolean>>(this.url(`/labs/check/${labId}/${serverId}`))
+      .pipe(map(r => toComposeCheck(r.data)));
   }
 
   composeFile(labId: string, serverId: string): Observable<string> {

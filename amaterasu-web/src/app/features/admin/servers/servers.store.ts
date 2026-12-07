@@ -8,7 +8,7 @@ import { RequestState, initialRequestState } from '../../../core/stores/request-
 import { toDate } from '../../../core/time';
 import { ServerHealth, serverHealth } from './server-health';
 import { LabStatus } from '../../../enums/lab-status.enum';
-import { Deployment, NewServer, Server, ServerCheck, ServerEdit, ServerSettings, ServersService } from './servers.service';
+import { Deployment, DockerImage, NewServer, Server, ServerCheck, ServerEdit, ServerSettings, ServersService } from './servers.service';
 import { MatrixRow, ServerAvailability, matrix } from './availability';
 
 interface ServersState extends RequestState {
@@ -20,6 +20,10 @@ interface ServersState extends RequestState {
   /** What each server can run; null until loaded. */
   availability: ServerAvailability[] | null;
   availabilityError: string | null;
+  /** The images on one Docker host, the selected one; null while loading. */
+  imagesFor: string | null;
+  images: DockerImage[] | null;
+  imagesError: string | null;
 }
 
 export interface ServerCard {
@@ -36,7 +40,7 @@ export interface ServerCard {
 /** Every server with its health, capacity and the team labs deployed on it. */
 export const ServersStore = signalStore(
   withState<ServersState>({ servers: [], deployments: [], selectedId: null, loadedAt: null, checking: null,
-    availability: null, availabilityError: null, ...initialRequestState }),
+    availability: null, availabilityError: null, imagesFor: null, images: null, imagesError: null, ...initialRequestState }),
   withComputed(({ servers, deployments, selectedId, status, availability }) => {
     const cards = computed<ServerCard[]>(() => servers()
       .map(server => ({
@@ -90,6 +94,20 @@ export const ServersStore = signalStore(
     )),
     select(serverId: string): void {
       patchState(store, { selectedId: serverId });
+    },
+    /** The images loaded on a Docker host; a newer request for another host wins. */
+    async loadImages(serverId: string): Promise<void> {
+      patchState(store, { imagesFor: serverId, images: null, imagesError: null });
+      try {
+        const images = await firstValueFrom(api.images(serverId));
+        if (store.imagesFor() === serverId) {
+          patchState(store, { images });
+        }
+      } catch (error) {
+        if (store.imagesFor() === serverId) {
+          patchState(store, { imagesError: errorMessage(error) ?? 'The images could not be listed.' });
+        }
+      }
     },
     validate(server: NewServer): Promise<ServerCheck> {
       return firstValueFrom(api.validate(server));

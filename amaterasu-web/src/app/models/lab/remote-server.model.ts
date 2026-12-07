@@ -8,6 +8,8 @@ export class RemoteServer extends StoredObject {
   ipAddress?: string;
   port?: number;
   serverType?: ServerType;
+  /** Docker hosts: through the Amaterasu agent or over SSH. */
+  dockerConnection?: 'SSH' | 'AGENT' | null;
   remoteServerStats?: RemoteServerStats;
   nodeName?: string;
   /** An admin stopped new labs here; labs already on it keep running. */
@@ -20,6 +22,7 @@ export class RemoteServer extends StoredObject {
       this.ipAddress = serverResult.ipAddress;
       this.port = serverResult.port;
       this.serverType = serverResult.serverType;
+      this.dockerConnection = serverResult.dockerConnection ?? null;
       this.remoteServerStats = serverResult.remoteServerStats ? new RemoteServerStats(serverResult.remoteServerStats) : undefined;
       this.nodeName = serverResult.nodeName;
       this.noNewLabs = !!serverResult.noNewLabs;

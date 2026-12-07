@@ -83,6 +83,33 @@ export function serverTypeLabel(type: ServerType): string {
   return type === ServerType.PROXMOX ? 'Proxmox node' : 'Docker host';
 }
 
+/** "Docker host · agent", "Docker host · SSH" or "Proxmox node". */
+export function serverKindLabel(server: Pick<Server, 'serverType' | 'dockerConnection'>): string {
+  if (server.serverType !== ServerType.DOCKER_HOST) {
+    return serverTypeLabel(server.serverType);
+  }
+  return server.dockerConnection === 'AGENT' ? 'Docker host · agent' : 'Docker host · SSH';
+}
+
+/** "Agent 0.1.0 · Docker 29.9.2 · Compose 5.7.1", from an agent host's last check; empty otherwise. */
+export function agentLine(server: Server): string {
+  const stats = server.stats;
+  if (server.dockerConnection !== 'AGENT' || !stats) {
+    return '';
+  }
+  return [stats.agentVersion && `Agent ${stats.agentVersion}`, stats.dockerVersion && `Docker ${stats.dockerVersion}`,
+    stats.composeVersion && `Compose ${stats.composeVersion}`].filter(Boolean).join(' · ');
+}
+
+/** "1.2 GB", "340 MB" from bytes. */
+export function imageSize(bytes: number | null): string {
+  if (bytes == null) {
+    return '';
+  }
+  const mb = bytes / 1_000_000;
+  return mb >= 1000 ? `${Math.round(mb / 100) / 10} GB` : `${Math.max(1, Math.round(mb))} MB`;
+}
+
 export function address(server: Server): string {
   return server.port ? `${server.ipAddress}:${server.port}` : server.ipAddress;
 }
