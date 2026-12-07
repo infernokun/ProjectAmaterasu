@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import pty
+import re
 import signal
 import struct
 import termios
@@ -16,7 +17,7 @@ from . import docker
 from .auth import SUBPROTOCOL_PREFIX, presented_token
 
 LOGGER = logging.getLogger(__name__)
-USER = __import__("re").compile(r"^[A-Za-z0-9_.-]{0,64}(:[A-Za-z0-9_.-]{1,64})?$")
+USER = re.compile(r"^[A-Za-z0-9_.-]{0,64}(:[A-Za-z0-9_.-]{1,64})?$")
 
 
 def set_size(fd, cols, rows):

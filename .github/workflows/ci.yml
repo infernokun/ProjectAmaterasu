@@ -70,14 +70,14 @@ jobs:
           python-version: "3.14"
       - name: Lockfiles match requirements.in
         run: |
-          for r in amaterasu-proxmox/requirements amaterasu-proxmox/mock/requirements amaterasu-populate/requirements requirements-dev; do
+          for r in amaterasu-proxmox/requirements amaterasu-proxmox/mock/requirements amaterasu-populate/requirements amaterasu-docker-agent/requirements requirements-dev; do
             uv pip compile --quiet --universal --generate-hashes --python-version 3.14 $r.in -o $r.txt
           done
           git diff --exit-code -- '*requirements*.txt'
       - name: Install
         run: |
           uv venv
-          uv pip install --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt -r amaterasu-populate/requirements.txt
+          uv pip install --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt -r amaterasu-populate/requirements.txt -r amaterasu-docker-agent/requirements.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Lint
         run: ruff check .
@@ -85,6 +85,12 @@ jobs:
         run: python amaterasu-proxmox/main.py
       - name: Proxmox mock self-test
         run: python amaterasu-proxmox/mock/selftest.py
+      # The integration test runs against the runner's Docker daemon with this image
+      - name: Docker agent tests
+        working-directory: amaterasu-docker-agent
+        run: |
+          docker pull -q alpine:3.22
+          python -m unittest discover -s tests -t . -v
 
   docker:
     name: docker images
@@ -93,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [amaterasu-rest, amaterasu-web, amaterasu-proxmox, amaterasu-proxmox/mock]
+        image: [amaterasu-rest, amaterasu-web, amaterasu-proxmox, amaterasu-proxmox/mock, amaterasu-docker-agent]
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4

@@ -2,10 +2,11 @@
 
 import logging
 
+from aiohttp import web
+
 from agent import __version__, auth, tls
 from agent.config import Config
 from agent.server import create_app
-from aiohttp import web
 
 
 def main():

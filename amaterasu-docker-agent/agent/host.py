@@ -34,12 +34,9 @@ def cpu_times(path="/proc/stat"):
 
 
 def os_name(info):
-    """'Debian GNU/Linux 13 (trixie)' and '13' to 'Debian GNU/Linux'."""
-    name = re.sub(r"\s*\(.*\)$", "", info.get("OperatingSystem") or "")
-    version = info.get("OSVersion") or ""
-    if version and name.endswith(" " + version):
-        name = name[: -len(version) - 1]
-    return name
+    """'Debian GNU/Linux 13 (trixie)' to 'Debian GNU/Linux', 'Ubuntu 24.04.5 LTS' to 'Ubuntu'."""
+    name = info.get("OperatingSystem") or ""
+    return re.sub(r"\s+\d[\d.]*\b.*$", "", name) or name
 
 
 async def docker_info(timeout):

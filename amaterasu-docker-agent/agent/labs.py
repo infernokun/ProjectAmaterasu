@@ -48,7 +48,9 @@ def parse_inspect(containers):
 
 def lab_state(meta, services):
     if not services:
-        return "missing" if meta and meta.get("started") else ("created" if meta else "absent")
+        if meta is None:
+            return "absent"
+        return "missing" if meta.get("started") else "created"
     running = sum(1 for s in services if s["state"] == "running")
     if running == len(services):
         return "running"
