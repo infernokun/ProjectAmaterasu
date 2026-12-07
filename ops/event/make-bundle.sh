@@ -3,25 +3,29 @@
 # file uses, all profiles but mock, saved into images.tar, plus the compose file, .env.example,
 # ops/ and VERSION), its .sha256, and a copy of amaterasu.sh to install it with.
 #
-#   ops/event/make-bundle.sh SHA [--build] [--dry-run] [--out DIR]
+#   ops/event/make-bundle.sh SHA [--build] [--lab-server] [--dry-run] [--out DIR]
 #
 # SHA is a 7-character commit of main that GitLab CI built and deployed: rest and web come from
 # registry.local.infernokun.com/infernokun/project-amaterasu/amaterasu-<service>:<sha> (docker login
 # there first). --build builds them from this checkout instead (SHA defaults to HEAD).
+# --lab-server also packs what Docker lab servers need into lab-server/: the Docker packages for
+# Debian 13 (ops/docker-host/fetch-packages.sh), the agent image built from amaterasu-docker-agent and
+# the lab images from amaterasu-labs/make-images.sh; ops/docker-host/setup-host.sh installs them.
 set -euo pipefail
 
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 REGISTRY=${REGISTRY:-registry.local.infernokun.com}
 NAMESPACE=${NAMESPACE:-infernokun/project-amaterasu}
-TAG='' BUILD=false DRY=false OUT=$PWD
+TAG='' BUILD=false LAB_SERVER=false DRY=false OUT=$PWD
 
 die() { echo "make-bundle: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case $1 in
     --build) BUILD=true ;;
+    --lab-server) LAB_SERVER=true ;;
     --dry-run) DRY=true ;;
     --out) OUT=${2:?--out needs a directory}; shift ;;
-    -h|--help) sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$TAG" ] || die "one sha only"; TAG=$1 ;;
   esac
@@ -34,7 +38,7 @@ if $BUILD; then
   [ -z "$(git -C "$SRC" status --porcelain -- amaterasu-rest amaterasu-web)" ] \
     || echo "make-bundle: warning, amaterasu-rest or amaterasu-web has uncommitted changes; they go in as $TAG" >&2
 fi
-[ -n "$TAG" ] || die "usage: $0 SHA [--build] [--dry-run] [--out DIR]"
+[ -n "$TAG" ] || die "usage: $0 SHA [--build] [--lab-server] [--dry-run] [--out DIR]"
 [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "bad tag '$TAG'"
 
 # An empty env file, so a developer's .env (profiles, tags) cannot change the list
@@ -53,11 +57,21 @@ built() { $BUILD && [[ " ${ours[*]} " == *" $1 "* ]]; }
 
 name=amaterasu-$TAG
 files=(docker-compose.yml .env.example ops)
-echo "bundle: $OUT/$name.tar.gz (+ .sha256 and amaterasu.sh)"
+agent_image=amaterasu-docker-agent:$TAG
+if $LAB_SERVER; then
+  [ -f "$SRC/amaterasu-docker-agent/Dockerfile" ] || die "--lab-server needs amaterasu-docker-agent/ in this checkout"
+  [ -x "$SRC/amaterasu-labs/make-images.sh" ] || die "--lab-server needs amaterasu-labs/ in this checkout"
+fi
+echo "bundle: $OUT/$name.tar.gz (+ .sha256 and amaterasu.sh$($LAB_SERVER && echo ", setup-host.sh"))"
 for i in "${images[@]}"; do
   if built "$i"; then echo "image: $i (built here)"; else echo "image: $i"; fi
 done
 printf 'file:  %s\n' "${files[@]}"
+if $LAB_SERVER; then
+  echo "lab server: $agent_image (built here from amaterasu-docker-agent)"
+  "$SRC/amaterasu-labs/make-images.sh" --list | sed 's/^/lab server: /'
+  "$SRC/ops/docker-host/fetch-packages.sh" --dry-run --out lab-server/debs | sed 's/^/lab server: /'
+fi
 $DRY && exit 0
 
 if $BUILD; then
@@ -83,8 +97,18 @@ find "$work/$name/ops" \( -name '.env' -o -name '.env.*' -o -name '*.dump' \) -e
 printf 'REGISTRY=%s\nNAMESPACE=%s\nTAG=%s\n' "$REGISTRY" "$NAMESPACE" "$TAG" > "$work/$name/VERSION"
 echo "saving ${#images[@]} images"
 docker save -o "$work/$name/images.tar" "${images[@]}"
+if $LAB_SERVER; then
+  lab=$work/$name/lab-server
+  mkdir -p "$lab"
+  docker buildx build --load --build-arg GIT_SHA="$TAG" -t "$agent_image" "$SRC/amaterasu-docker-agent"
+  docker save -o "$lab/agent-image.tar" "$agent_image"
+  echo "$agent_image" > "$lab/agent-image.txt"
+  "$SRC/amaterasu-labs/make-images.sh" --save "$lab/lab-images.tar"
+  "$SRC/ops/docker-host/fetch-packages.sh" --out "$lab/debs"
+fi
 tar -C "$work" -czf "$OUT/$name.tar.gz.part" "$name"
 mv "$OUT/$name.tar.gz.part" "$OUT/$name.tar.gz"
 (cd "$OUT" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 cp "$SRC/ops/event/amaterasu.sh" "$OUT/amaterasu.sh"
-echo "done: $OUT/$name.tar.gz ($(du -h "$OUT/$name.tar.gz" | cut -f1)), $name.tar.gz.sha256, amaterasu.sh"
+$LAB_SERVER && cp "$SRC/ops/docker-host/setup-host.sh" "$OUT/setup-host.sh"
+echo "done: $OUT/$name.tar.gz ($(du -h "$OUT/$name.tar.gz" | cut -f1)), $name.tar.gz.sha256, amaterasu.sh$($LAB_SERVER && echo ", setup-host.sh")"
