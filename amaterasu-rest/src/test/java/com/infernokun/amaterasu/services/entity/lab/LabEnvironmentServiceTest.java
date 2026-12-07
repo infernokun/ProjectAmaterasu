@@ -14,8 +14,10 @@ import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
+import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Placement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -97,17 +99,58 @@ class LabEnvironmentServiceTest {
 
     @Test
     void aFreshStartLeavesTheOfflineCopyAndStartsOnAnotherServer() {
+        Placement placement = new Placement(mockNode, null, null);
+        when(availability.reserve(room.getEnvironment(), null)).thenReturn(placement);
         when(labs.moveLab("t1", mockNode, true, true)).thenReturn(new LabActionResult(true, shared, "started"));
         assertThat(service.start(room, "shared", null, true).isSuccessful()).isTrue();
         verify(labs).moveLab("t1", mockNode, true, true);
+        verify(availability).release(placement, true, List.of());
     }
 
     @Test
     void withNowhereElseToGoItSaysToBringTheServerBack() {
         when(availability.placement(room.getEnvironment())).thenReturn(Optional.empty());
+        when(availability.reserve(room.getEnvironment(), null)).thenReturn(new Placement(null, null, null));
         LabActionResult result = service.start(room, "shared", null, true);
         assertThat(result.isSuccessful()).isFalse();
         assertThat(result.getOutput()).contains("Bring proxmox2 back");
         verify(labs, never()).moveLab(anyString(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void aNewCopyHoldsItsServerUntilTheStartIsDone() {
+        shared.setLabStatus(LabStatus.STOPPED);
+        Placement placement = new Placement(mockNode, null, null);
+        when(availability.reserve(room.getEnvironment(), null)).thenReturn(placement);
+        LabTracker started = LabTracker.builder().vms(List.of(ProxmoxVM.builder().vmid(200).build(),
+                ProxmoxVM.builder().vmid(201).build())).build();
+        when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, started, "started"));
+
+        assertThat(service.start(room, "shared", null, false).isSuccessful()).isTrue();
+        verify(labs).startLab("l1", null, "t1", mockNode);
+        verify(availability).release(placement, true, List.of(200, 201));
+    }
+
+    @Test
+    void aFailedStartGivesItsHoldBack() {
+        shared.setLabStatus(LabStatus.STOPPED);
+        Placement placement = new Placement(mockNode, null, null);
+        when(availability.reserve(room.getEnvironment(), null)).thenReturn(placement);
+        when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(false, shared, "clone failed"));
+
+        assertThat(service.start(room, "shared", null, false).isSuccessful()).isFalse();
+        verify(availability).release(placement, false, List.of());
+    }
+
+    @Test
+    void withNoRoomItSaysWhyAndStartsNothing() {
+        shared.setLabStatus(LabStatus.STOPPED);
+        String why = "No Proxmox node has room for Linux Box Hunt: it needs 3 GB, the most free is 1.4 GB on proxmox-mock.";
+        when(availability.reserve(room.getEnvironment(), null)).thenReturn(new Placement(null, why, null));
+
+        LabActionResult result = service.start(room, "shared", null, false);
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).isEqualTo(why);
+        verify(labs, never()).startLab(any(), any(), any(), any());
     }
 }

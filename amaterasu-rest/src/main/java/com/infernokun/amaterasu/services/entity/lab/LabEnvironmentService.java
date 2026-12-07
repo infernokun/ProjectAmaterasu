@@ -18,6 +18,7 @@ import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Placement;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -171,12 +172,25 @@ public class LabEnvironmentService {
         if (stranded != null && !EnvironmentAvailabilityService.online(stranded)) {
             return startElsewhere(environment, copy, tracker, stranded, remoteServerId, fresh);
         }
-        RemoteServer server = serverFor(tracker, environment, remoteServerId);
+        // A deployed copy resumes where it is; a new one gets a server with room, held until the start is done
+        RemoteServer deployed = deployedOn(tracker);
+        Placement placement = deployed != null ? null : availability.reserve(environment, requested(remoteServerId));
+        RemoteServer server = deployed != null ? deployed : placement.server();
         if (server == null) {
-            String why = availability.whyNoServer(environment);
+            String why = placement.problem();
             return new LabActionResult(false, tracker, why != null ? why : "No " + serverKind(environment)
                     + " is online and taking new labs for " + environment.getName() + ". Check the servers.");
         }
+        LabActionResult result = null;
+        try {
+            result = startOn(environment, copy, tracker, room, server);
+            return result;
+        } finally {
+            availability.release(placement, result != null && result.isSuccessful(), vmIds(result));
+        }
+    }
+
+    private LabActionResult startOn(Lab environment, Copy copy, LabTracker tracker, Room room, RemoteServer server) {
         if (tracker == null) {
             tracker = labTrackerService.createLabTracker(LabTracker.builder()
                     .labStarted(environment)
@@ -241,37 +255,50 @@ public class LabEnvironmentService {
         return room.getEnvironment();
     }
 
-    /**
-     * The server it is deployed on, the one asked for, or the online one with the most free memory that can run
-     * it (never one missing a template).
-     */
-    private RemoteServer serverFor(LabTracker tracker, Lab environment, String requested) {
-        if (deployedOn(tracker) != null) {
-            return tracker.getRemoteServer();
-        }
-        if (requested != null && !requested.isBlank()) {
-            return remoteServerService.findServerById(requested);
-        }
-        return availability.placement(environment).orElse(null);
+    private static List<Integer> vmIds(LabActionResult result) {
+        LabTracker started = result != null ? result.getLabTracker() : null;
+        return started != null && started.getVms() != null ? started.getVms().stream().map(vm -> vm.getVmid()).toList() : List.of();
+    }
+
+    /** The server an admin asked for, or null to let placement pick. */
+    private RemoteServer requested(String remoteServerId) {
+        return remoteServerId != null && !remoteServerId.isBlank() ? remoteServerService.findServerById(remoteServerId) : null;
     }
 
     private LabActionResult startElsewhere(Lab environment, Copy copy, LabTracker tracker, RemoteServer offline,
                                            String remoteServerId, boolean fresh) {
         String label = copy.team() != null ? copy.team().getName() + "'s copy"
                 : copy.solo() ? "The solo copy" : "The shared copy";
-        RemoteServer elsewhere = remoteServerId != null && !remoteServerId.isBlank()
-                ? remoteServerService.findServerById(remoteServerId)
-                : availability.placement(environment).orElse(null);
-        if (elsewhere == null || elsewhere.getId().equals(offline.getId())) {
-            return new LabActionResult(false, tracker, label + " is on " + offline.getName()
-                    + ", which is offline, and no other " + serverKind(environment) + " can run " + environment.getName()
-                    + ". Bring " + offline.getName() + " back, then start it again.");
-        }
+        RemoteServer requested = requested(remoteServerId);
         if (!fresh) {
+            RemoteServer elsewhere = requested != null ? requested : availability.placement(environment).orElse(null);
+            if (elsewhere == null || elsewhere.getId().equals(offline.getId())) {
+                return nowhereElse(environment, label, offline, tracker);
+            }
             return new LabActionResult(false, tracker, label + " is on " + offline.getName() + ", which is offline. Bring "
                     + offline.getName() + " back, or start a fresh copy on " + elsewhere.getName() + ".");
         }
-        return labService.moveLab(tracker.getId(), elsewhere, true, true);
+        Placement placement = requested != null && requested.getId().equals(offline.getId()) ? null
+                : availability.reserve(environment, requested);
+        LabActionResult result = null;
+        try {
+            if (placement == null || placement.server() == null) {
+                String why = placement != null ? placement.problem() : null;
+                return why == null ? nowhereElse(environment, label, offline, tracker)
+                        : new LabActionResult(false, tracker, label + " is on " + offline.getName()
+                        + ", which is offline, and a fresh copy cannot start elsewhere. " + why);
+            }
+            result = labService.moveLab(tracker.getId(), placement.server(), true, true);
+            return result;
+        } finally {
+            availability.release(placement, result != null && result.isSuccessful(), vmIds(result));
+        }
+    }
+
+    private LabActionResult nowhereElse(Lab environment, String label, RemoteServer offline, LabTracker tracker) {
+        return new LabActionResult(false, tracker, label + " is on " + offline.getName()
+                + ", which is offline, and no other " + serverKind(environment) + " can run " + environment.getName()
+                + ". Bring " + offline.getName() + " back, then start it again.");
     }
 
     /** The server a copy is deployed on: where it resumes. Null when it has nothing deployed. */

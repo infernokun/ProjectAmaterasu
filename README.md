@@ -57,6 +57,10 @@ docker compose logs amaterasu-rest | grep "generated password"
 
 It also generates the RSA key pair it signs JWTs with into the `amaterasu-rest` volume.
 
+## Running at an event
+
+[`ops/event`](ops/event/README.md) runs the app on one laptop with no internet: a bundle of `docker save`d images built at home from the LAN registry (or from source), carried in on USB, installed and upgraded with one script, with opt-in compose profiles for HTTPS (`tls`) and event DNS (`dns`).
+
 ## Accounts and access
 
 Every API route except login, registration, token refresh and the health check needs a bearer token, and so does the live update socket. Access tokens last 15 minutes and the web app keeps them in memory only. The refresh token is an HttpOnly cookie scoped to `/api/auth`, so page scripts can't read it. It is rotated on every use, expires after 7 days idle or 30 days in total, and reusing an old one signs that user out everywhere.
@@ -106,9 +110,9 @@ A scenario can use `{{address}}`, `{{username}}`, `{{subnet}}` and `{{password}}
 | Stop   | `down -v`: removes containers, volumes and uploaded files | Destroys the clones and removes the lab's bridges |
 | Delete (admins) | Stop, then removes the lab from the team | Stop, then removes the lab from the team |
 
-Each deployment is its own Compose project, so published ports and fixed container, volume and network names are dropped to let several teams run the same lab on one host.
+Each deployment is its own Compose project, so published ports and fixed container, volume and network names are dropped to let several teams run the same lab on one host. Each VM lab gets its own `abrN` bridges with no host address, so labs cannot reach each other or the Proxmox host's networks. Students reach VMs through the Proxmox console.
 
-A compose lab's file is kept in the database and sent to whichever Docker host starts a copy. Labs saved before that kept it only on the SSH host they were uploaded to; it is copied in from the SSH Docker hosts the first time it is needed and by a minute job, so save it again in the builder if no host has it. Docker hosts never pull: a compose environment only starts on a host that has every image it uses (Admin, Servers lists each host's images and shows *Missing images* where one lacks them). A Docker host is reached either through the [Docker agent](amaterasu-docker-agent/README.md) (HTTPS with an API token; the agent also refuses privileged containers, host namespaces, devices and host mounts) or over SSH. Each VM lab gets its own `abrN` bridges with no host address, so labs cannot reach each other or the Proxmox host's networks. Students reach VMs through the Proxmox console.
+A compose lab's file is kept in the database and sent to whichever Docker host starts a copy. Labs saved before that kept it only on the SSH host they were uploaded to; it is copied in from the SSH Docker hosts the first time it is needed and by a minute job, so save it again in the builder if no host has it. Docker hosts never pull: a compose environment only starts on a host that has every image it uses (Admin, Servers lists each host's images and shows *Missing images* where one lacks them). A Docker host is reached either through the [Docker agent](amaterasu-docker-agent/README.md) (HTTPS with an API token; the agent also refuses privileged containers, host namespaces, devices and host mounts) or over SSH.
 
 A template tagged `bastion` in Proxmox is a lab's way in over SSH: its `net0` stays on the bridge the template has (the uplink, e.g. `vmbr0`) and its other NICs join the lab bridge. Every clone NIC gets a fresh MAC. Each copy gets its own password for the templates' cloud-init user (`ciuser`), set before the first boot and shown only to the owning team and admins. The bastion's LAN address is read from its guest agent and shown with the password on the lab card and page.
 
