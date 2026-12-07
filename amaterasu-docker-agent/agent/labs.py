@@ -308,6 +308,20 @@ class Labs:
             pass
         return None
 
+    def compose_files(self, project):
+        """The submitted and the rewritten file; the bastion password is masked."""
+        self.require_project(project)
+        self._require_files(project)
+        with open(os.path.join(self.dir(project), "compose.yaml"), encoding="utf-8") as file:
+            submitted = file.read()
+        with open(os.path.join(self.dir(project), "run.yaml"), encoding="utf-8") as file:
+            run = compose.yaml.safe_load(file)
+        for service in run["services"].values():
+            env = service.get("environment")
+            if isinstance(env, dict) and "AMATERASU_PASSWORD" in env:
+                env["AMATERASU_PASSWORD"] = "********"
+        return {"compose": submitted, "run": compose.yaml.safe_dump(run, default_flow_style=False, sort_keys=False)}
+
     def _require_files(self, project):
         if self.meta(project) is None or not os.path.exists(os.path.join(self.dir(project), "run.yaml")):
             raise NotFound(f"No lab copy {project} on this host; PUT it first")

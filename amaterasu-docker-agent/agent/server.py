@@ -155,6 +155,10 @@ async def restart(request):
     return web.json_response(await labs_of(request).restart(request.match_info["project"], services))
 
 
+async def compose_files(request):
+    return web.json_response(labs_of(request).compose_files(request.match_info["project"]))
+
+
 async def put_files(request):
     data = await body(request)
     return web.json_response(await labs_of(request).write_files(
@@ -194,6 +198,7 @@ def create_app(config, token, fingerprint=""):
         web.post(lab + "/restart", restart),
         web.get(lab + "/logs", logs),
         web.put(lab + "/files", put_files),
+        web.get(lab + "/compose", compose_files),
         web.get(lab + "/exec", exec_ws),
     ])
     return app

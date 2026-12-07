@@ -135,6 +135,11 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"hello-from-bastion", await asyncio.wait_for(reader.readline(), 10))
         writer.close()
 
+        files = await self.call("GET", base + "/compose")
+        self.assertIn("fixed-name", files["compose"])
+        self.assertNotIn("pw-not-real", files["run"])
+        self.assertIn("********", files["run"])
+
         output = await self.exec("entry", "printenv AMATERASU_USER")
         self.assertIn("red", output)
 

@@ -246,6 +246,15 @@ Writes files into a copy, for example a config a team changed, and optionally re
 `path` is relative to `filesDir`, or absolute inside it (as a status `hostVolume` reports it). The agent
 refuses to write through symlinks. `200` with status.
 
+### `GET /v1/labs/{project}/compose`
+
+The copy's files: `compose` as submitted and `run` as the agent runs it, with the bastion password
+replaced by `********`. `404` before the first `PUT`.
+
+```json
+{"compose": "services:\n  web: …", "run": "services:\n  web: …"}
+```
+
 ### `GET /v1/labs/{project}/exec?service=web&cmd=/bin/sh&user=` (websocket)
 
 A terminal into the first running container of `service`, via `docker exec -it` on a pseudo-terminal.
