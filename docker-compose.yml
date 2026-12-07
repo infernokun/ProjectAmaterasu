@@ -62,6 +62,8 @@ services:
       # Used once, when the admin account is created; blank generates one and logs it
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+      PLACEMENT_HEADROOM_GB: "${PLACEMENT_HEADROOM_GB:-1}"
+      PLACEMENT_CHECK_MEMORY: "${PLACEMENT_CHECK_MEMORY:-true}"
       RSA_PRIVATE_KEY_PATH: "${RSA_PRIVATE_KEY_PATH:-/var/tmp/amaterasu/private.pem}"
       RSA_PUBLIC_KEY_PATH: "${RSA_PUBLIC_KEY_PATH:-/var/tmp/amaterasu/public.pem}"
     volumes:
@@ -117,6 +119,49 @@ services:
       - amaterasu-docker-mock:/var/lib/docker
       - ./amaterasu-docker-agent/mock/images:/images:ro
 
+  # Event laptop extras (ops/event/README.md), off unless COMPOSE_PROFILES names them.
+  # tls: HTTPS on 443 for every address in TLS_SITES, 80 redirects. Host network, so a client that
+  # connects by IP gets the certificate for the address it used.
+  amaterasu-tls:
+    image: caddy:2.11.9-alpine
+    profiles: ["tls"]
+    restart: always
+    network_mode: host
+    environment:
+      TLS_SITES: "${TLS_SITES:-localhost}"
+      TLS_HTTP_PORT: "${TLS_HTTP_PORT:-80}"
+      TLS_HTTPS_PORT: "${TLS_HTTPS_PORT:-443}"
+      WEB_PORT: "${WEB_PORT:-8764}"
+    volumes:
+      - ./ops/event/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Internal CA: caddy/pki/authorities/local/root.crt
+      - amaterasu-tls:/data
+    depends_on:
+      - amaterasu-web
+
+  # dns: answers EVENT_HOSTNAME with EVENT_ADDRESS and ADMIN_HOSTNAME with ADMIN_ADDRESS. Everything
+  # else is NXDOMAIN (no internet), or forwarded to DNS_UPSTREAM if set. Binds only DNS_BIND, so it
+  # leaves systemd-resolved (127.0.0.53) alone.
+  amaterasu-dns:
+    image: dockurr/dnsmasq:2.93
+    profiles: ["dns"]
+    restart: always
+    entrypoint: ["/usr/sbin/dnsmasq", "--keep-in-foreground"]
+    command:
+      - --no-hosts
+      - --no-resolv
+      - --log-facility=-
+      - --cache-size=1000
+      # /#/ alone: no upstream, every other name is local only
+      - --server=${DNS_UPSTREAM:-/#/}
+      - --address=/${EVENT_HOSTNAME:-ctf.internal}/${EVENT_ADDRESS:-127.0.0.1}
+      - --address=/${ADMIN_HOSTNAME:-admin.ctf.internal}/${ADMIN_ADDRESS:-${EVENT_ADDRESS:-127.0.0.1}}
+      # NXDOMAIN here turns off Firefox's automatic DNS over HTTPS
+      - --address=/use-application-dns.net/
+    ports:
+      - "${DNS_BIND:-127.0.0.1}:${DNS_PORT:-53}:53/udp"
+      - "${DNS_BIND:-127.0.0.1}:${DNS_PORT:-53}:53/tcp"
+
 volumes:
   amaterasu-db:
     driver: local
@@ -124,4 +169,5 @@ volumes:
   amaterasu-redis:
   amaterasu-rest:
   amaterasu-proxmox-mock:
+  amaterasu-tls:
   amaterasu-docker-mock:

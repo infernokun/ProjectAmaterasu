@@ -39,6 +39,7 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -57,8 +58,8 @@ public class ProxmoxService extends BaseService {
     private static final SecureRandom RANDOM = new SecureRandom();
     // No l, o, 0 or 1: easy to read off the screen and type
     private static final String PASSWORD_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789";
-    // Bridge numbers are picked from what exists on the node, so two deploys must not pick at once
-    private static final Object BRIDGE_LOCK = new Object();
+    // Bridge numbers are picked from what exists on the node, so two deploys on one node must not pick at once
+    private static final Map<String, Object> BRIDGE_LOCKS = new ConcurrentHashMap<>();
 
     private final RestTemplate restTemplate;
     private final AESUtil aesUtil;
@@ -753,7 +754,7 @@ public class ProxmoxService extends BaseService {
         if (sourceBridges.isEmpty()) {
             return bridgeMap;
         }
-        synchronized (BRIDGE_LOCK) {
+        synchronized (bridgeLock(remoteServer)) {
             NodeNetwork network = readNetwork(remoteServer);
             requireNoOtherNetworkChanges(remoteServer, network.changes(), labTracker.getBridges());
             int next = network.interfaces().stream()
@@ -810,7 +811,7 @@ public class ProxmoxService extends BaseService {
         if (bridges.isEmpty()) {
             return true;
         }
-        synchronized (BRIDGE_LOCK) {
+        synchronized (bridgeLock(remoteServer)) {
             NodeNetwork network = readNetwork(remoteServer);
             Set<String> existing = network.interfaces().stream()
                     .map(ProxmoxNetwork::getIface)
@@ -840,6 +841,12 @@ public class ProxmoxService extends BaseService {
             }
             return applyNetworkChanges(remoteServer, responses) && ok;
         }
+    }
+
+    /** One lock per server: nodes are separate hosts, so bridge work on one never waits for another. */
+    static Object bridgeLock(RemoteServer remoteServer) {
+        String key = remoteServer.getId() != null ? remoteServer.getId() : remoteServer.getIpAddress();
+        return BRIDGE_LOCKS.computeIfAbsent(String.valueOf(key), k -> new Object());
     }
 
     private boolean applyNetworkChanges(RemoteServer remoteServer, List<String> responses) {
