@@ -8,7 +8,13 @@ The event has no internet. Everything is built at home, carried in on a USB stic
 | `amaterasu.sh` | Run on the laptop: `install`, `upgrade`, `status`, `backup-now`, `tls-root` |
 | `Caddyfile` | The HTTPS proxy of the `tls` profile |
 
-Before going offline, the laptop needs Docker Engine with the compose plugin, and `openssl`. The app lives in `~/amaterasu` (`--dir` to change it): `.env`, `backups/`, `deploys.log`, and the compose file, `VERSION` and these scripts copied from the bundle.
+Lab servers that run Docker instead of Proxmox are set up from the same bundle, built with `--lab-server`. See [Docker lab servers](../docker-host/README.md).
+
+Before going offline, the laptop needs Docker Engine with the compose plugin, and `openssl`. Keep Docker's own networks out of the event's management and player ranges, or a container network can take `192.168.10.0/24` or `192.168.20.0/24` and cut the laptop off from them. Put this in `/etc/docker/daemon.json` before the first `install`, then run `sudo systemctl restart docker`:
+
+```json
+{"default-address-pools": [{"base": "10.200.0.0/16", "size": 24}]}
+``` The app lives in `~/amaterasu` (`--dir` to change it): `.env`, `backups/`, `deploys.log`, and the compose file, `VERSION` and these scripts copied from the bundle.
 
 ## Before the event: set the clocks
 
@@ -31,7 +37,7 @@ It pulls `registry.local.infernokun.com/infernokun/project-amaterasu/amaterasu-r
 amaterasu-1a2b3c4.tar.gz  amaterasu-1a2b3c4.tar.gz.sha256  amaterasu.sh
 ```
 
-`--dry-run` lists what would go in. If the registry is out of reach, check out the commit and use `--build`, which builds rest and web from the checkout, the way CI does. The bundle holds every image of every profile except the Proxmox mock, so `tls` and `dns` can be turned on later at the event.
+`--dry-run` lists what would go in. `--lab-server` adds what Docker lab servers need: the Docker packages for Debian 13, the agent image and the lab images (see [Docker lab servers](../docker-host/README.md)). If the registry is out of reach, check out the commit and use `--build`, which builds rest and web from the checkout, the way CI does. The bundle holds every image of every profile except the Proxmox mock, so `tls` and `dns` can be turned on later at the event.
 
 ## Install
 
