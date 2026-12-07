@@ -43,7 +43,6 @@ class RemoteStatsServiceProxmoxTest {
                 .serverType(ServerType.PROXMOX).build();
         server.setId("server-1");
         when(statsService.createStats(any())).thenAnswer(call -> call.getArgument(0));
-        when(servers.modifyStatus(any())).thenAnswer(call -> call.getArgument(0));
     }
 
     private static RemoteServerStats reported() {

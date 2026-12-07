@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.dto.RemoteServerRequest;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
+import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.alt.DockerService;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
@@ -30,6 +31,7 @@ public class RemoteServerService extends BaseService {
     private final RemoteServerRepository remoteServerRepository;
     private final AESUtil aesUtil;
     private final LabTrackerRepository labTrackerRepository;
+    private final RemoteServerStatsRepository remoteServerStatsRepository;
 
     private static final Set<LabStatus> NOT_DEPLOYED = Set.of(LabStatus.STOPPED, LabStatus.DELETED, LabStatus.NONE);
     // A host name, IPv4 or bracketed IPv6 address
@@ -37,12 +39,14 @@ public class RemoteServerService extends BaseService {
 
     public RemoteServerService(ProxmoxService proxmoxService, DockerService dockerService,
                                RemoteServerRepository remoteServerRepository, AESUtil aesUtil,
-                               LabTrackerRepository labTrackerRepository) {
+                               LabTrackerRepository labTrackerRepository,
+                               RemoteServerStatsRepository remoteServerStatsRepository) {
         this.proxmoxService = proxmoxService;
         this.dockerService = dockerService;
         this.remoteServerRepository = remoteServerRepository;
         this.aesUtil = aesUtil;
         this.labTrackerRepository = labTrackerRepository;
+        this.remoteServerStatsRepository = remoteServerStatsRepository;
     }
 
     public List<RemoteServer> findAllServers() {
@@ -94,11 +98,6 @@ public class RemoteServerService extends BaseService {
         };
     }
 
-    public RemoteServer modifyStatus(RemoteServer remoteServer) {
-        remoteServer.setUpdatedAt(LocalDateTime.now());
-        return remoteServerRepository.save(remoteServer);
-    }
-
     /**
      * Deletes a server that has no labs deployed on it. Stopped labs that last ran there forget the
      * server and start fresh wherever the team starts them next.
@@ -115,7 +114,8 @@ public class RemoteServerService extends BaseService {
         }
         trackers.forEach(tracker -> tracker.setRemoteServer(null));
         labTrackerRepository.saveAll(trackers);
-        remoteServerRepository.delete(server);
+        remoteServerStatsRepository.deleteByRemoteServerId(id);
+        remoteServerRepository.deleteById(id);
         return server;
     }
 
