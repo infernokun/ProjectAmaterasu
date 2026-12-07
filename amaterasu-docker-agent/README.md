@@ -50,3 +50,7 @@ AGENT_LISTEN=127.0.0.1 AGENT_CONFIG_DIR=/tmp/agent-config AGENT_DATA_DIR=/tmp/ag
 
 Dependencies are pinned in `requirements.in` and hash-locked in `requirements.txt`; run
 `npm run deps:lock` from the repo root after changing the `.in` file.
+
+## Mock lab server
+
+[`mock/`](mock/README.md) runs the agent on its own Docker-in-Docker daemon with the demo labs preloaded, under the root compose file's `mock` profile. It is for tests and demos only.
