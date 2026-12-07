@@ -55,6 +55,10 @@ docker compose logs amaterasu-rest | grep "generated password"
 
 It also generates the RSA key pair it signs JWTs with into the `amaterasu-rest` volume.
 
+## Running at an event
+
+[`ops/event`](ops/event/README.md) runs the app on one laptop with no internet: a bundle of `docker save`d images built at home from the LAN registry (or from source), carried in on USB, installed and upgraded with one script, with opt-in compose profiles for HTTPS (`tls`) and event DNS (`dns`).
+
 ## Accounts and access
 
 Every API route except login, registration, token refresh and the health check needs a bearer token, and so does the live update socket. Access tokens last 15 minutes and the web app keeps them in memory only. The refresh token is an HttpOnly cookie scoped to `/api/auth`, so page scripts can't read it. It is rotated on every use, expires after 7 days idle or 30 days in total, and reusing an old one signs that user out everywhere.
