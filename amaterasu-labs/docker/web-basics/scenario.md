@@ -6,12 +6,12 @@ Hoshizora Tea runs a staff portal on an internal server called `shop`. It was wr
 - Four flags of the form `AMATERASU{...}`.
 
 ## Getting in
-`shop` is not reachable from your laptop, only from the lab's bastion. Log in to the bastion with the SSH command on the lab card (it includes the port), as `{{username}}` on `{{address}}`; the password is {{password}}.
+`shop` is not reachable from your laptop, only from the lab's bastion. Log in to the bastion with the SSH command on the lab card, as `{{username}}` on `{{address}}`; the password is {{password}}.
 
 Then either work from the bastion with `curl`, or forward the portal to your own browser:
 
 ```bash
-ssh -p <port> -L 8080:shop:80 {{username}}@{{address}}
+ssh -p {{port}} -L 8080:shop:80 {{username}}@{{address}}
 # then open http://localhost:8080
 ```
 

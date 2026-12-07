@@ -6,7 +6,7 @@ Demo labs that run on a Docker lab server (a Debian laptop with Docker and the A
 | ---- | ---------- |
 | `compose.yml` | The environment. Saved as the lab's compose file |
 | `*/Dockerfile` | The images it uses, built by `make-images.sh` |
-| `scenario.md` | The scenario players read; `{{address}}`, `{{username}}` and `{{password}}` fill in from the running copy |
+| `scenario.md` | The scenario players read; `{{address}}`, `{{port}}`, `{{username}}`, `{{subnet}}` and `{{password}}` fill in from the running copy |
 | `lab.json` | Name, environment mode, questions with flags, hints and points, and the files to upload |
 | `files/` | Files players download from the lab |
 

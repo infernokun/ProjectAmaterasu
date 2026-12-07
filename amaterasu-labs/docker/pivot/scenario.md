@@ -7,10 +7,10 @@ You are in the DMZ of a small company. From the bastion you can see one other ma
 - Five answers along the way.
 
 ## Getting in
-Log in to the bastion with the SSH command on the lab card (it includes the port), as `{{username}}` on `{{address}}`; the password is {{password}}.
+Log in to the bastion with the SSH command on the lab card, as `{{username}}` on `{{address}}`; the password is {{password}}.
 
 ```bash
-ssh -p <port> {{username}}@{{address}}
+ssh -p {{port}} {{username}}@{{address}}
 curl http://jump/
 ```
 
@@ -18,9 +18,9 @@ Useful from your laptop once you have a key or a password for the next machine:
 
 ```bash
 # Hop through the bastion to jump
-ssh -i key -J {{username}}@{{address}}:<port> ops@jump
+ssh -i key -J {{username}}@{{address}}:{{port}} ops@jump
 # Forward a web server from the network behind jump
-ssh -i key -J {{username}}@{{address}}:<port> -L 8080:<host>:<port> ops@jump
+ssh -i key -J {{username}}@{{address}}:{{port}} -L 8080:<host>:<port> ops@jump
 ```
 
 ## Rules
