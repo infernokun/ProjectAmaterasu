@@ -83,13 +83,14 @@ dependencies {
 
 // Inject version into application.yml
 tasks.register('injectVersionIntoProperties') {
+	// Resolved at configuration time: Task.project is deprecated at execution time
+	def appVersion = project.version.toString()
+	def propsFile = file("src/main/resources/application.yml")
 	doLast {
-		def propsFile = file("src/main/resources/application.yml")
-
 		if (!propsFile.exists()) {
 			propsFile.createNewFile()
-			propsFile.text = "app:\n  version: ${project.version}\n"
-			println "application.yml created with version ${project.version}"
+			propsFile.text = "app:\n  version: ${appVersion}\n"
+			println "application.yml created with version ${appVersion}"
 			return
 		}
 
@@ -107,14 +108,14 @@ tasks.register('injectVersionIntoProperties') {
 
 				// Check next line to see if version is already there
 				if (i + 1 < lines.size() && lines[i + 1].trim().startsWith('version:')) {
-					newLines << "  version: ${project.version}"
+					newLines << "  version: ${appVersion}"
 					i++ // skip the old version line
 					versionInjected = true
 					inAppSection = false
 					continue
 				}
 			} else if (inAppSection && line.trim().startsWith('version:')) {
-				newLines << "  version: ${project.version}"
+				newLines << "  version: ${appVersion}"
 				versionInjected = true
 				inAppSection = false
 				continue
@@ -129,17 +130,17 @@ tasks.register('injectVersionIntoProperties') {
 			if (appIndex != -1) {
 				newLines = []
 				newLines.addAll(lines[0..appIndex])
-				newLines << "  version: ${project.version}"
+				newLines << "  version: ${appVersion}"
 				newLines.addAll(lines[(appIndex + 1)..<lines.size()])
 			} else {
 				// app: section doesn't exist, add it at the end
 				newLines << "app:"
-				newLines << "  version: ${project.version}"
+				newLines << "  version: ${appVersion}"
 			}
 		}
 
 		propsFile.text = newLines.join('\n')
-		println "Injected version ${project.version} into application.yml"
+		println "Injected version ${appVersion} into application.yml"
 	}
 }
 
