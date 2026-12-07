@@ -6,7 +6,7 @@ import logging
 import os
 import signal
 
-from .errors import DockerError, Timeout
+from .errors import DockerError, DockerUnavailable, Timeout
 
 LOGGER = logging.getLogger(__name__)
 PASS_ENV = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "TZ")
@@ -33,6 +33,15 @@ class Result:
         return [line for line in text.strip().splitlines()[-lines:] if line.strip()]
 
 
+async def _spawn(args, **kwargs):
+    """Starts docker; a missing CLI or any failure to start it is a structured 503, not a crash."""
+    try:
+        return await asyncio.create_subprocess_exec(
+            "docker", *args, env=child_env(), start_new_session=True, **kwargs)
+    except OSError as e:
+        raise DockerUnavailable("The docker CLI could not be started", [f"{type(e).__name__}: {e.strerror or e}"])
+
+
 async def _kill(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -46,11 +55,9 @@ async def _kill(process):
 
 async def run(args, timeout, stdin_data=None, cwd=None):
     """docker <args>; raises Timeout after killing the process group."""
-    process = await asyncio.create_subprocess_exec(
-        "docker", *args,
-        stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        env=child_env(), cwd=cwd, start_new_session=True)
+    process = await _spawn(
+        args, stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=cwd)
     try:
         out, err = await asyncio.wait_for(process.communicate(stdin_data), timeout)
     except asyncio.TimeoutError:
@@ -71,9 +78,8 @@ async def check(args, timeout, message, **kwargs):
 
 async def stream_into(args, chunks, timeout):
     """docker <args> with stdin fed from an async iterator of bytes (image load)."""
-    process = await asyncio.create_subprocess_exec(
-        "docker", *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE, env=child_env(), start_new_session=True)
+    process = await _spawn(args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                           stderr=asyncio.subprocess.PIPE)
 
     async def feed():
         try:

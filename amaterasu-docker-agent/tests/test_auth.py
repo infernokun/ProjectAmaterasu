@@ -3,10 +3,11 @@ import ssl
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from agent import auth, tls
+from agent import auth, docker, tls
 from agent.config import Config
 from agent.server import create_app
 
@@ -93,10 +94,26 @@ class AuthMiddlewareTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("not_found", (await response.json())["error"]["code"])
         response = await self.client.put("/v1/labs/p1", data="{not json", headers=headers)
         self.assertEqual(400, response.status)
-        response = await self.client.put("/v1/labs/p1", json={"compose": "services:\n  a:\n    image: x\n    privileged: true\n"},
-                                         headers=headers)
-        # Ownership is checked with docker first when there is a daemon; without one it is a docker_error
-        self.assertIn(response.status, (422, 502))
+        # No docker needed: the ownership check sees an empty host, then the policy refuses
+        with mock.patch.object(docker, "run", mock.AsyncMock(return_value=docker.Result(0, "", ""))):
+            response = await self.client.put("/v1/labs/p1", headers=headers,
+                                             json={"compose": "services:\n  a:\n    image: x\n    privileged: true\n"})
+        self.assertEqual(422, response.status)
+        body = await response.json()
+        self.assertEqual("policy_violation", body["error"]["code"])
+        self.assertIn("service a: privileged is not allowed", body["error"]["details"])
+
+    async def test_a_missing_docker_cli_is_a_structured_error(self):
+        headers = {"Authorization": f"Bearer {TOKEN}"}
+        with mock.patch.dict("os.environ", {"PATH": "/nonexistent"}):
+            response = await self.client.get("/v1/labs", headers=headers)
+            health = await self.client.get("/v1/health", headers=headers)
+        self.assertEqual(503, response.status)
+        body = await response.json()
+        self.assertEqual("docker_unavailable", body["error"]["code"])
+        self.assertTrue(body["error"]["details"])
+        self.assertEqual(200, health.status)
+        self.assertEqual("degraded", (await health.json())["status"])
 
 
 if __name__ == "__main__":

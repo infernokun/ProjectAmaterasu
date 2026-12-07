@@ -32,6 +32,7 @@ Every error has the same body:
 | 422 | `policy_violation` | The compose file breaks the [policy](#compose-policy); `details` lists each problem |
 | 422 | `invalid_compose` | Not YAML, or `docker compose config` rejects it; `details` has its output |
 | 502 | `docker_error` | A docker command failed; `details` has the last lines of its output |
+| 503 | `docker_unavailable` | The docker CLI could not be started (not installed, or not executable) |
 | 504 | `timeout` | A docker command ran past its timeout and was killed. Safe to retry |
 
 Calls on one project are serialized: a second call waits for the first rather than failing. Every lab
