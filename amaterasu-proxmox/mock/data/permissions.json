@@ -279,6 +279,9 @@
       "VM.GuestAgent.Unrestricted": 1,
       "VM.Config.Cloudinit": 1,
       "VM.GuestAgent.FileWrite": 1
+    },
+    "/sdn/zones/localnetwork": {
+      "SDN.Use": 1
     }
   }
 }

@@ -14,9 +14,9 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Console tickets the API handed out and the browser has not used yet. Each one is good for one
- * websocket, by the user it was issued to, within a short time. Proxmox stops waiting for the
- * connection soon after the ticket is issued anyway.
+ * Console tickets the API handed out and the browser has not used yet: VM consoles and container
+ * terminals. Each one is good for one websocket, by the user it was issued to, within a short time.
+ * Proxmox stops waiting for the connection soon after the ticket is issued anyway.
  */
 @Component
 public class ConsoleSessions {
@@ -34,17 +34,30 @@ public class ConsoleSessions {
         this.clock = clock;
     }
 
-    /** A console waiting for its websocket. */
-    public record Pending(String userId, String serverId, int vmid, ProxmoxVncTicket ticket, Instant expiresAt) {
+    /** A console waiting for its websocket: a VM's (vmid and ticket) or a container terminal's. */
+    public record Pending(String userId, String serverId, int vmid, ProxmoxVncTicket ticket, Instant expiresAt,
+                          Terminal terminal) {
+    }
+
+    /** A terminal into one service of a Docker copy, run as {@code user} ("" for the image's own) with {@code command}. */
+    public record Terminal(String trackerId, String service, String user, String command) {
     }
 
     public String issue(String userId, String serverId, int vmid, ProxmoxVncTicket ticket) {
+        return put(userId, serverId, vmid, ticket, null);
+    }
+
+    public String issueTerminal(String userId, String serverId, Terminal terminal) {
+        return put(userId, serverId, 0, null, terminal);
+    }
+
+    private String put(String userId, String serverId, int vmid, ProxmoxVncTicket ticket, Terminal terminal) {
         Instant now = clock.instant();
         pending.values().removeIf(entry -> entry.expiresAt().isBefore(now));
         byte[] bytes = new byte[24];
         random.nextBytes(bytes);
         String id = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        pending.put(id, new Pending(userId, serverId, vmid, ticket, now.plus(TTL)));
+        pending.put(id, new Pending(userId, serverId, vmid, ticket, now.plus(TTL), terminal));
         return id;
     }
 

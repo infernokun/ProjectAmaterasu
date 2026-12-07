@@ -322,6 +322,49 @@ class EnvironmentAvailabilityServiceTest {
     }
 
     @Test
+    void composeCopiesAreSizedByTheirMemoryLimitsAndRefusedWithoutRoom() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 6);
+        when(servers.findAllServers()).thenReturn(List.of(docker2));
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\n    mem_limit: 2g\n"
+                + "  bastion:\n    image: amaterasu-labs/bastion:1.0\n");
+        hostHas(docker2, "nginx:1.27", "amaterasu-labs/bastion:1.0");
+
+        assertThat(availability.composeNeed(compose)).isEqualTo(2.25);
+        // 6 free, 1 kept: two copies of 2.25 fit, the third does not
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+        EnvironmentAvailabilityService.Placement third = availability.reserve(compose, null);
+        assertThat(third.server()).isNull();
+        assertThat(third.problem()).startsWith("No Docker host has room for Web shop: it needs 2.3 GB, the most free is 0.5 GB"
+                + " on docker-02 (keeping 1 GB free on each).");
+    }
+
+    @Test
+    void sizedComposeCopiesGoWhereMostMemoryIsFree() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 10);
+        when(servers.findAllServers()).thenReturn(List.of(docker, docker2));
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\n    deploy: {resources: {limits: {memory: 4g}}}\n");
+        hostHas(docker, "nginx:1.27");
+        hostHas(docker2, "nginx:1.27");
+        List<String> placed = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            placed.add(availability.reserve(compose, null).server().getName());
+        }
+        // 16 and 10 free; each copy holds 4 GB: 12/10, 8/10, 8/6
+        assertThat(placed).containsExactly("docker-01", "docker-01", "docker-02");
+    }
+
+    @Test
+    void servicesWithoutALimitCountTheConfiguredDefault() {
+        compose.setComposeContent("services:\n  a:\n    image: x\n  b:\n    image: y\n    scale: 2\n");
+        assertThat(availability.composeNeed(compose)).isEqualTo(0.75);
+        availability.dockerServiceDefault(1024);
+        assertThat(availability.composeNeed(compose)).isEqualTo(3.0);
+        compose.setComposeContent(null);
+        assertThat(availability.composeNeed(compose)).isNull();
+    }
+
+    @Test
     void memoryIsShownInGb() {
         assertThat(EnvironmentAvailabilityService.gb(3)).isEqualTo("3 GB");
         assertThat(EnvironmentAvailabilityService.gb(1.44)).isEqualTo("1.4 GB");

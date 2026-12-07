@@ -15,6 +15,7 @@ import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.DockerService;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
+import com.infernokun.amaterasu.utils.ComposeFacts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,8 +51,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * Not transactional: it talks to the servers.
  * <p>
  * New copies go where there is room. Memory is in GiB, as {@link RemoteServerStats} holds it. A copy of a VM
- * environment needs the configured memory of its templates (PVE's maxmem, in bytes). A node's free memory is its
- * available memory, less what its running lab VMs may still claim (maxmem - mem), less what starts in progress hold.
+ * environment needs the configured memory of its templates (PVE's maxmem, in bytes); a copy of a Compose environment
+ * the memory limits of its services (amaterasu.placement.docker-service-default-mb for one without). A node's free
+ * memory is its available memory, less what its running lab VMs may still claim (maxmem - mem), less what starts in
+ * progress hold; a Docker host's is its available memory less what starts in progress hold.
  * Those holds live here, in memory: the app runs as one instance. A Docker host missing one of a Compose
  * environment's images is never picked or held, whatever its free memory.
  */
@@ -79,6 +82,8 @@ public class EnvironmentAvailabilityService {
     private final double headroomGb;
     /** Off: copies still spread by free memory but nothing is refused for lack of it. */
     private final boolean checkMemory;
+    /** What a Compose service without a memory limit counts for, in bytes. */
+    private long dockerServiceDefaultBytes = 256L * 1024 * 1024;
     /** Starts in progress, by server id. Guarded by itself. */
     private final Map<String, List<Reservation>> reservations = new HashMap<>();
 
@@ -129,9 +134,15 @@ public class EnvironmentAvailabilityService {
                                           LabTrackerService labTrackerService, ProxmoxService proxmoxService,
                                           DockerHosts dockerHosts, PlatformTransactionManager transactionManager,
                                           @Value("${amaterasu.placement.headroom-gb:1}") double headroomGb,
-                                          @Value("${amaterasu.placement.check-memory:true}") boolean checkMemory) {
+                                          @Value("${amaterasu.placement.check-memory:true}") boolean checkMemory,
+                                          @Value("${amaterasu.placement.docker-service-default-mb:256}") long dockerServiceDefaultMb) {
         this(remoteServerService, labService, labTrackerService, proxmoxService, dockerHosts, Clock.systemUTC(),
                 notSupported(transactionManager), headroomGb, checkMemory);
+        dockerServiceDefault(dockerServiceDefaultMb);
+    }
+
+    void dockerServiceDefault(long megabytes) {
+        this.dockerServiceDefaultBytes = Math.max(0, megabytes) * 1024 * 1024;
     }
 
     EnvironmentAvailabilityService(RemoteServerService remoteServerService, LabService labService,
@@ -322,7 +333,7 @@ public class EnvironmentAvailabilityService {
                 + server.getName() + " is missing " + ids(closest.missing()) + ".");
     }
 
-    /** Most free memory first; when the need is unknown (Compose), fewest starts in progress first. */
+    /** Most free memory first; when the need is unknown, fewest starts in progress first. */
     private static Comparator<RemoteServer> order(List<RemoteServer> servers, Map<RemoteServer, FreeMemory> rooms) {
         Comparator<RemoteServer> byFree = Comparator.comparingDouble(server -> -rooms.get(server).free());
         boolean sized = servers.stream().allMatch(server -> rooms.get(server).need() != null);
@@ -364,9 +375,25 @@ public class EnvironmentAvailabilityService {
                 need = sizes.stream().mapToLong(Long::longValue).sum() / GIB;
             }
         }
+        if (environment.getLabType() == LabType.DOCKER_COMPOSE) {
+            need = composeNeed(environment);
+        }
         List<Reservation> held = reservations.getOrDefault(server.getId(), List.of());
         free -= held.stream().mapToDouble(reservation -> holding(reservation, found)).sum();
         return new FreeMemory(need, free, held.size());
+    }
+
+    /**
+     * A Compose copy's memory: its services' limits, a service without one at the configured default. Null without
+     * a stored file. Running copies are not counted again: the host's available memory shows what they use.
+     */
+    Double composeNeed(Lab environment) {
+        String compose = environment.getComposeContent();
+        if (compose == null || compose.isBlank()) {
+            return null;
+        }
+        ComposeFacts.Memory memory = ComposeFacts.memory(compose, dockerServiceDefaultBytes);
+        return memory.perService().isEmpty() ? null : memory.totalBytes() / GIB;
     }
 
     /** GiB a hold still counts: all of it, until the node's VM list shows the started copy's VMs. */

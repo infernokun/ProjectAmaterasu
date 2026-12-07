@@ -23,6 +23,7 @@ import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.repositories.lab.LabFileChangeLogRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
 import com.infernokun.amaterasu.services.alt.DockerHostClient.ComposeCheck;
+import com.infernokun.amaterasu.utils.ComposeFacts;
 import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.LabComposeService;
 import com.infernokun.amaterasu.services.alt.LabFileUploadService;
@@ -36,6 +37,7 @@ import com.infernokun.amaterasu.websocket.LabTrackerBusyEvent;
 import jakarta.transaction.Transactional;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -65,6 +67,9 @@ public class LabService extends BaseService {
     private final CTFEntityService ctfEntityService;
     private final ApplicationEventPublisher events;
     private final RoomRepository roomRepository;
+    /** What placement counts for a Compose service without a memory limit. */
+    @Value("${amaterasu.placement.docker-service-default-mb:256}")
+    private long dockerServiceDefaultMb = 256;
 
     public LabService(
             LabRepository labRepository, UserService userService,
@@ -627,6 +632,7 @@ public class LabService extends BaseService {
                 labTracker.setVms(new ArrayList<>());
                 labTracker.setBridges(new ArrayList<>());
                 labTracker.setServices(new ArrayList<>());
+                labTracker.setDockerBastion(null);
                 labTracker.setAccessPassword(null);
                 teardown = new LabActionResult(true, labTracker, "Left on " + from);
             } else {
@@ -788,12 +794,28 @@ public class LabService extends BaseService {
                 check = ComposeCheck.failed("Could not check it on " + remoteServer.getName() + ": " + e.getMessage());
             }
         }
+        if (compose.isPresent() && check.valid()) {
+            check = withNotes(check, compose.get(), remoteServer);
+        }
         if (lab.isReady() != check.valid()) {
             lab.setReady(check.valid());
             lab.setUpdatedAt(LocalDateTime.now());
             labRepository.save(lab);
         }
         return check;
+    }
+
+    /** The host's warnings plus what placement and the bastion make of the file. */
+    private ComposeCheck withNotes(ComposeCheck check, String compose, RemoteServer server) {
+        List<String> warnings = new ArrayList<>(check.warnings());
+        ComposeFacts.memory(compose, dockerServiceDefaultMb * 1024 * 1024).unlimited().forEach(service ->
+                warnings.add("service " + service + ": no memory limit; placement counts it as " + dockerServiceDefaultMb
+                        + " MB. Set mem_limit or deploy.resources.limits.memory"));
+        if (ComposeFacts.bastionService(compose).isPresent() && !RemoteServer.usesAgent(server)) {
+            warnings.add("The amaterasu.bastion service is only published by the Docker agent; over SSH, "
+                    + server.getName() + " gives it no port and no login");
+        }
+        return new ComposeCheck(check.valid(), check.errors(), warnings, check.images(), check.missingImages());
     }
 
     /** A compose lab's stored file: "yml" and its parsed "json". */

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infernokun.amaterasu.controllers.BaseController;
 import com.infernokun.amaterasu.models.ApiResponse;
+import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.RemoteCommandResponse;
 import com.infernokun.amaterasu.models.entities.alt.VolumeChangeRequest;
@@ -106,26 +107,37 @@ public class LabTrackerController extends BaseController {
                 : createNotFoundResponse(LabTracker.class, labTrackerId);
     }
 
-    /** How to log in to a copy's VMs: the bastion's SSH address and the copy's password. */
-    public record LabAccess(String username, String password, String address, String labSubnet, String bastion) {
+    /** How to log in to a copy: the bastion's SSH address and port, and the copy's password. */
+    public record LabAccess(String username, String password, String address, Integer port, String labSubnet,
+                            String bastion) {
     }
 
-    /** Only the owning team and admins may read the password; it is decrypted here and never logged. */
+    /**
+     * Only those who work in the copy (its team, or everyone in a shared copy's lab), facilitators and admins
+     * may read the password; it is decrypted here and never logged. VM copies log in to their bastion VM,
+     * Docker copies to the service the agent published.
+     */
     @GetMapping("{labTrackerId}/access")
     public ResponseEntity<ApiResponse<LabAccess>> getLabAccess(@PathVariable String labTrackerId) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
         currentUser.requireTrackerAccess(labTracker);
+        String password = labTracker.getAccessPassword() != null ? aesUtil.decrypt(labTracker.getAccessPassword()) : null;
+        DockerBastion docker = labTracker.getDockerBastion();
+        if (docker != null) {
+            return createSuccessResponse(new LabAccess(docker.username(), password, docker.accessAddress(),
+                    docker.accessPort(), docker.labSubnet(), docker.name()), "Lab access");
+        }
         List<ProxmoxVM> vms = labTracker.getVms() != null ? labTracker.getVms() : List.of();
         ProxmoxVM bastion = vms.stream().filter(ProxmoxVM::isBastion).findFirst().orElse(null);
         if (bastion == null && labTracker.getAccessPassword() == null) {
-            throw new ResourceNotFoundException("This lab has no VM login");
+            throw new ResourceNotFoundException("This lab has no login");
         }
         String username = bastion != null && bastion.getCiuser() != null ? bastion.getCiuser()
                 : vms.stream().map(ProxmoxVM::getCiuser).filter(Objects::nonNull).findFirst().orElse(null);
-        String password = labTracker.getAccessPassword() != null ? aesUtil.decrypt(labTracker.getAccessPassword()) : null;
         return createSuccessResponse(new LabAccess(username, password,
                 bastion != null ? bastion.getAccessAddress() : null,
+                bastion != null ? (bastion.getAccessPort() != null ? bastion.getAccessPort() : 22) : null,
                 bastion != null ? bastion.getLabSubnet() : null,
                 bastion != null ? bastion.getName() : null), "Lab access");
     }

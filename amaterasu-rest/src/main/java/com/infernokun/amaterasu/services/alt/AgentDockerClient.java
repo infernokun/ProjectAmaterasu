@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.services.alt;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
 import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.RemoteCommandResponse;
@@ -14,6 +15,7 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.utils.AESUtil;
+import com.infernokun.amaterasu.utils.ComposeFacts;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
@@ -194,6 +196,20 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
         return new AgentException("unreachable", message, List.of());
     }
 
+    /** The bearer header the agent wants, for its exec websocket. */
+    public String authorization(RemoteServer server) {
+        return "Bearer " + token(server);
+    }
+
+    /** The agent's terminal websocket for one service of a copy (API.md, exec). An empty user is the image's own. */
+    public static java.net.URI execUri(RemoteServer server, String trackerId, String service, String user, String command) {
+        java.util.function.Function<String, String> q = value -> java.net.URLEncoder.encode(value,
+                java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20");
+        return java.net.URI.create(baseUrl(server).replaceFirst("^https", "wss") + "/v1/labs/" + q.apply(trackerId)
+                + "/exec?service=" + q.apply(service) + "&cmd=" + q.apply(command)
+                + (user == null || user.isEmpty() ? "" : "&user=" + q.apply(user)));
+    }
+
     private static String labPath(LabTracker labTracker) {
         return "/v1/labs/" + labTracker.getId();
     }
@@ -247,6 +263,12 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
             stats.setUsedDiskSpace((float) values.path("usedDiskSpace").asDouble());
             stats.setUptime(values.path("uptime").asLong());
             stats.setStatus(LabStatus.ACTIVE);
+            JsonNode isolation = health.path("isolation");
+            if (isolation.path("enabled").asBoolean(false) && !isolation.path("enforced").asBoolean(true)) {
+                stats.setWarning("Lab containers are not kept off this host's own services: "
+                        + String.join("; ", strings(isolation.path("problems")))
+                        + ". Give the agent NET_ADMIN, or rely on the host firewall rules (ops/docker-host)");
+            }
         } catch (AgentException e) {
             stats.setStatus(LabStatus.OFFLINE);
             stats.setWarning(e.full());
@@ -298,13 +320,59 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
 
     // --- copies ---------------------------------------------------------------------------------------
 
+    /**
+     * Per-copy bastion credentials, made like a Proxmox copy's cloud-init password and stored the same way. A
+     * paused copy keeps its password; a fresh copy (after a teardown cleared it) gets a new one.
+     */
+    private Map<String, String> bastionCredentials(LabTracker labTracker, String compose) {
+        if (ComposeFacts.bastionService(compose).isEmpty()) {
+            labTracker.setAccessPassword(null);
+            return null;
+        }
+        if (labTracker.getAccessPassword() == null) {
+            labTracker.setAccessPassword(aesUtil.encrypt(ProxmoxService.newPassword()));
+        }
+        return Map.of("user", ComposeFacts.bastionUser(compose), "password", aesUtil.decrypt(labTracker.getAccessPassword()));
+    }
+
+    /** The bastion the agent published, or null when it publishes none (no AGENT_PLAYER_ADDRESS). */
+    static DockerBastion bastion(JsonNode status, String username) {
+        JsonNode bastion = status.path("bastion");
+        if (!bastion.isObject() || bastion.path("port").asInt() <= 0) {
+            return null;
+        }
+        List<String> subnets = strings(bastion.path("labSubnets"));
+        return new DockerBastion(bastion.path("service").asText(null), bastion.path("address").asText(null),
+                bastion.path("port").asInt(), subnets.isEmpty() ? null : String.join(", ", subnets), username);
+    }
+
+    /** The login stays what the copy was started with; older copies read it from the lab's file. */
+    private static String username(LabTracker labTracker) {
+        if (labTracker.getDockerBastion() != null && labTracker.getDockerBastion().username() != null) {
+            return labTracker.getDockerBastion().username();
+        }
+        return ComposeFacts.bastionUser(labTracker.getLabStarted() != null ? labTracker.getLabStarted().getComposeContent() : null);
+    }
+
+    private void record(LabTracker labTracker, JsonNode status) {
+        labTracker.setServices(services(status));
+        labTracker.setDockerBastion(bastion(status, username(labTracker)));
+    }
+
     @Override
     public LabActionResult start(LabTracker labTracker, RemoteServer server, String compose) {
         String path = labPath(labTracker);
         try {
-            call(server, HttpMethod.PUT, path, Map.of("compose", compose), true);
+            Map<String, Object> body = new HashMap<>();
+            body.put("compose", compose);
+            Map<String, String> credentials = bastionCredentials(labTracker, compose);
+            if (credentials != null) {
+                body.put("bastion", credentials);
+            }
+            call(server, HttpMethod.PUT, path, body, true);
             JsonNode status = call(server, HttpMethod.POST, path + "/up", null, true);
             labTracker.setServices(services(status));
+            labTracker.setDockerBastion(bastion(status, credentials != null ? credentials.get("user") : null));
             return new LabActionResult(true, labTracker, labTracker.getServices().toString());
         } catch (AgentException e) {
             String logs = "";
@@ -326,6 +394,8 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
                         + ") " + teardown.full());
             }
             labTracker.setServices(new ArrayList<>());
+            labTracker.setDockerBastion(null);
+            labTracker.setAccessPassword(null);
             return new LabActionResult(false, labTracker, "Start failure: " + reason + (logs.isBlank() ? "" : "\n" + logs));
         }
     }
@@ -333,7 +403,7 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
     @Override
     public LabActionResult pause(LabTracker labTracker, RemoteServer server) {
         try {
-            labTracker.setServices(services(call(server, HttpMethod.POST, labPath(labTracker) + "/stop", null, true)));
+            record(labTracker, call(server, HttpMethod.POST, labPath(labTracker) + "/stop", null, true));
             return new LabActionResult(true, labTracker, "Lab paused");
         } catch (AgentException e) {
             return new LabActionResult(false, labTracker, "Failed to pause the lab: " + e.full());
@@ -345,6 +415,8 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
         try {
             JsonNode result = call(server, HttpMethod.DELETE, labPath(labTracker), null, true);
             labTracker.setServices(new ArrayList<>());
+            labTracker.setDockerBastion(null);
+            labTracker.setAccessPassword(null);
             return new LabActionResult(true, labTracker, result.path("removed").asBoolean() ? "Removed" : "Nothing to remove");
         } catch (AgentException e) {
             return new LabActionResult(false, labTracker, "Failed to tear down the lab: " + e.full());
@@ -354,9 +426,12 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
     @Override
     public Optional<List<DockerServiceInfo>> inspect(LabTracker labTracker, RemoteServer server) {
         try {
-            return Optional.of(services(call(server, HttpMethod.GET, labPath(labTracker), null, false)));
+            JsonNode status = call(server, HttpMethod.GET, labPath(labTracker), null, false);
+            record(labTracker, status);
+            return Optional.of(labTracker.getServices());
         } catch (AgentException e) {
             if ("not_found".equals(e.code())) {
+                labTracker.setDockerBastion(null);
                 return Optional.of(new ArrayList<>());
             }
             LOGGER.warn("Could not inspect {} on {}: {}", labTracker.getId(), server.getName(), e.full());
@@ -388,7 +463,7 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
         try {
             JsonNode status = call(server, HttpMethod.POST, labPath(labTracker) + "/restart",
                     Map.of("services", List.copyOf(services)), true);
-            labTracker.setServices(services(status));
+            record(labTracker, status);
             return new RemoteCommandResponse("Restarted " + String.join(", ", services), "", 0);
         } catch (AgentException e) {
             return new RemoteCommandResponse("", e.full(), 1);

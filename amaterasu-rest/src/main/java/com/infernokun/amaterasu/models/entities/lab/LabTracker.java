@@ -1,11 +1,13 @@
 package com.infernokun.amaterasu.models.entities.lab;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.helper.DockerBastionConverter;
 import com.infernokun.amaterasu.models.helper.DockerServiceInfoConverter;
 import com.infernokun.amaterasu.models.helper.ProxmoxVMListConverter;
 import com.infernokun.amaterasu.models.helper.StringListConverter;
@@ -34,6 +36,10 @@ public class LabTracker extends StoredObject {
     @Column(columnDefinition = "TEXT")
     @Builder.Default
     private List<DockerServiceInfo> services = new ArrayList<>();
+    /** A Docker copy's bastion as the agent published it; null without one. */
+    @Convert(converter = DockerBastionConverter.class)
+    @Column(columnDefinition = "TEXT")
+    private DockerBastion dockerBastion;
     @Column(columnDefinition = "TEXT")
     @Convert(converter = ProxmoxVMListConverter.class)
     @Builder.Default
@@ -45,7 +51,7 @@ public class LabTracker extends StoredObject {
     @ManyToOne
     @JoinColumn(name = "remote_server_id")
     private RemoteServer remoteServer;
-    /** The copy's VM login password, AES encrypted. Only GET /api/lab-tracker/{id}/access reveals it. */
+    /** The copy's login password (VMs, or a Docker bastion), AES encrypted. Only GET /api/lab-tracker/{id}/access reveals it. */
     @JsonIgnore
     @Column(columnDefinition = "TEXT")
     private String accessPassword;

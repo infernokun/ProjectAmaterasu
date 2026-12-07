@@ -101,14 +101,35 @@ public class ProxmoxService extends BaseService {
         return needed;
     }
 
-    /** Privileges to clone, network, start, open and destroy lab VMs and add their bridges. */
+    /** Where PVE 8+ checks SDN.Use for a NIC on a plain Linux bridge: /sdn/zones/localnetwork/{bridge}. */
+    static final String LOCAL_BRIDGES = "/sdn/zones/localnetwork";
+
+    /** For the current Proxmox VE. */
     static Map<String, List<String>> deployPrivileges(String node) {
+        return deployPrivileges(node, null);
+    }
+
+    /**
+     * Privileges to clone, network, set the copy's cloud-init password, start, open and destroy lab VMs and add
+     * their bridges. From PVE 8, putting a NIC on a bridge also needs SDN.Use on it; the lab bridges are made per
+     * copy, so it is checked where they all inherit it. An unknown version is taken as current.
+     */
+    static Map<String, List<String>> deployPrivileges(String node, String version) {
         Map<String, List<String>> needed = new LinkedHashMap<>();
         needed.put("/vms", List.of("VM.Clone", "VM.Allocate", "VM.Config.Network", "VM.Config.Options",
-                "VM.PowerMgmt", "VM.Console"));
+                "VM.Config.Cloudinit", "VM.PowerMgmt", "VM.Console"));
         needed.put("/storage", List.of("Datastore.AllocateSpace"));
         needed.put("/nodes/" + node, List.of("Sys.Modify"));
+        if (majorVersion(version) >= 8) {
+            needed.put(LOCAL_BRIDGES, List.of("SDN.Use"));
+        }
         return needed;
+    }
+
+    /** 8 for "8.2.4"; MAX_VALUE when unknown. */
+    static int majorVersion(String version) {
+        Matcher major = Pattern.compile("^(\\d+)").matcher(version != null ? version.trim() : "");
+        return major.find() ? Integer.parseInt(major.group(1)) : Integer.MAX_VALUE;
     }
 
     /** A check of a Proxmox server, with the node status and version it read on the way. */
@@ -155,7 +176,7 @@ public class ProxmoxService extends BaseService {
         }
 
         Map<String, List<String>> read = readPrivileges(remoteServer.getNodeName());
-        Map<String, List<String>> deploy = deployPrivileges(remoteServer.getNodeName());
+        Map<String, List<String>> deploy = deployPrivileges(remoteServer.getNodeName(), version);
         Map<String, Set<String>> privileges;
         try {
             Set<String> paths = new LinkedHashSet<>(read.keySet());
@@ -1041,7 +1062,7 @@ public class ProxmoxService extends BaseService {
     }
 
     /** Four groups of four from an alphabet without look-alikes: about 80 bits. */
-    static String newPassword() {
+    public static String newPassword() {
         StringBuilder password = new StringBuilder();
         for (int i = 0; i < 16; i++) {
             if (i > 0 && i % 4 == 0) {

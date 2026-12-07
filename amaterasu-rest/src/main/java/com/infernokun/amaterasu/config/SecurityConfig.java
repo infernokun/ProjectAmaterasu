@@ -165,6 +165,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/notifications", "/api/notifications/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/vms/*/console").authenticated()
                         .requestMatchers("/socket-handler/console/**").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/services/*/terminal").authenticated()
+                        .requestMatchers("/socket-handler/terminal/**").authenticated()
 
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
