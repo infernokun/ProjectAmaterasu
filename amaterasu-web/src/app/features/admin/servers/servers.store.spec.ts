@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { ServerType } from '../../../enums/server-type.enum';
-import { osLine, sentence, serverHealth, uptime, usage } from './server-health';
+import { agentLine, imageSize, osLine, sentence, serverHealth, serverKindLabel, uptime, usage } from './server-health';
 import { Server, ServerStats, ServersService, toCheck, toServer } from './servers.service';
 import { ServersStore } from './servers.store';
 
@@ -12,7 +12,7 @@ const stats = (patch: Partial<ServerStats> = {}): ServerStats => ({
 });
 
 const server = (id: string, patch: Partial<Server> = {}): Server => ({
-  id, name: id, ipAddress: '10.20.0.11', port: 22, serverType: ServerType.DOCKER_HOST, noNewLabs: false, stats: stats(), ...patch,
+  id, name: id, ipAddress: '10.20.0.11', port: 22, serverType: ServerType.DOCKER_HOST, noNewLabs: false, dockerConnection: 'SSH', stats: stats(), ...patch,
 });
 
 describe('serverHealth', () => {
@@ -71,6 +71,25 @@ describe('serverHealth', () => {
       .toEqual({ connected: false, reason: 'Proxmox rejected the token. Use the full USER@REALM!TOKENID=SECRET', warning: null });
   });
 
+  it('reads an agent host and what its agent reported', () => {
+    const raw = { id: 'a1', name: 'lab-1', serverType: ServerType.DOCKER_HOST, dockerConnection: 'AGENT', port: 8443,
+      remoteServerStats: { status: LabStatus.ACTIVE, totalRam: 31.2, agentVersion: '0.1.0', dockerVersion: '29.9.2',
+        composeVersion: '5.7.1', tlsFingerprint: 'AB:CD' } };
+    const agent = toServer(raw);
+    expect(agent.dockerConnection).toBe('AGENT');
+    expect(serverKindLabel(agent)).toBe('Docker host · agent');
+    expect(agentLine(agent)).toBe('Agent 0.1.0 · Docker 29.9.2 · Compose 5.7.1');
+    expect(agent.stats?.tlsFingerprint).toBe('AB:CD');
+    const ssh = toServer({ id: 'd1', name: 'dock-01', serverType: ServerType.DOCKER_HOST });
+    expect(ssh.dockerConnection).toBe('SSH');
+    expect(serverKindLabel(ssh)).toBe('Docker host · SSH');
+    expect(agentLine(ssh)).toBe('');
+    expect(toServer({ id: 'p1', name: 'pve', serverType: ServerType.PROXMOX }).dockerConnection).toBeNull();
+    expect(imageSize(52_300_000)).toBe('52 MB');
+    expect(imageSize(1_234_000_000)).toBe('1.2 GB');
+    expect(imageSize(null)).toBe('');
+  });
+
   it('formats sizes and uptime', () => {
     expect(usage(1100, 4000)).toBe('1.1 of 4 TB');
     expect(usage(29.4, 32)).toBe('29 of 32 GB');
@@ -84,7 +103,7 @@ describe('ServersStore', () => {
   let api: jasmine.SpyObj<ServersService>;
 
   beforeEach(() => {
-    api = jasmine.createSpyObj<ServersService>('ServersService', ['servers', 'deployments', 'validate', 'add', 'check', 'delete',
+    api = jasmine.createSpyObj<ServersService>('ServersService', ['servers', 'deployments', 'validate', 'add', 'check', 'delete', 'images',
       'settings', 'validateEdit', 'update', 'moveLab', 'setNewLabs']);
     api.servers.and.returnValue(of([server('dock-02'), server('dock-01')]));
     api.deployments.and.returnValue(of([
@@ -93,6 +112,19 @@ describe('ServersStore', () => {
       { id: 'c', labName: 'Logs', labType: null, teamId: 't2', teamName: 'Night Owls', status: LabStatus.PAUSED, serverId: 'dock-02', units: '', updatedAt: null },
     ]));
     TestBed.configureTestingModule({ providers: [ServersStore, { provide: ServersService, useValue: api }] });
+  });
+
+  it('lists the images on a Docker host, and says why when it cannot', async () => {
+    api.images.and.returnValue(of([{ id: 'sha256:1', repoTags: ['nginx:1.27'], size: 52_300_000, created: null }]));
+    const store = TestBed.inject(ServersStore);
+    await store.loadImages('dock-01');
+    expect(store.imagesFor()).toBe('dock-01');
+    expect(store.images()?.map(image => image.repoTags[0])).toEqual(['nginx:1.27']);
+
+    api.images.and.returnValue(throwError(() => new Error('Nothing answered at https://10.20.0.11:8443')));
+    await store.loadImages('dock-02');
+    expect(store.images()).toBeNull();
+    expect(store.imagesError()).toBeTruthy();
   });
 
   it('lists servers by name with the labs still deployed on each', () => {

@@ -15,8 +15,8 @@ import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.services.BaseService;
-import com.infernokun.amaterasu.services.alt.DockerService;
-import com.infernokun.amaterasu.services.alt.RemoteCommandService;
+import com.infernokun.amaterasu.services.alt.DockerHostClient;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.entity.TeamService;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
 import org.springframework.context.ApplicationEventPublisher;
@@ -37,17 +37,14 @@ import java.util.Set;
 public class LabTrackerService extends BaseService {
     private final TeamService teamService;
     private final LabTrackerRepository labTrackerRepository;
-    private final RemoteCommandService remoteCommandService;
-    private final DockerService dockerService;
+    private final DockerHosts dockerHosts;
     private final ApplicationEventPublisher events;
 
     public LabTrackerService(TeamService teamService, LabTrackerRepository labTrackerRepository,
-                             RemoteCommandService remoteCommandService, DockerService dockerService,
-                             ApplicationEventPublisher events) {
+                             DockerHosts dockerHosts, ApplicationEventPublisher events) {
         this.teamService = teamService;
         this.labTrackerRepository = labTrackerRepository;
-        this.remoteCommandService = remoteCommandService;
-        this.dockerService = dockerService;
+        this.dockerHosts = dockerHosts;
         this.events = events;
     }
 
@@ -162,7 +159,8 @@ public class LabTrackerService extends BaseService {
         switch (labTracker.getLabStarted().getLabType()) {
             case DOCKER_COMPOSE -> {
                 try {
-                    return dockerService.getLogs(labTracker, serverFor(labTracker, remoteServer), service);
+                    RemoteServer server = serverFor(labTracker, remoteServer);
+                    return dockerHosts.client(server).logs(labTracker, server, service);
                 } catch (RemoteCommandException e) {
                     throw new LabReadinessException(e.getMessage());
                 }
@@ -183,9 +181,9 @@ public class LabTrackerService extends BaseService {
             throw new IllegalArgumentException("Expected " + volumeChanges.size() + " files but got " + files.size());
         }
         RemoteServer server = serverFor(labTracker, remoteServer);
-        Path volumeRoot = Path.of(dockerService.trackerVolumeDir(labTracker)).normalize();
+        DockerHostClient client = dockerHosts.client(server);
 
-        List<RemoteCommandResponse> result = new ArrayList<>();
+        List<DockerHostClient.VolumeFile> writes = new ArrayList<>();
         Set<String> touchedServices = new LinkedHashSet<>();
 
         for (int i = 0; i < volumeChanges.size(); i++) {
@@ -195,27 +193,20 @@ public class LabTrackerService extends BaseService {
                 String fileName = Path.of(volumeChange.getFileName()).getFileName().toString();
                 target = target.resolve(fileName).normalize();
             }
-            if (!target.startsWith(volumeRoot) || target.equals(volumeRoot)) {
+            if (!client.inVolumes(labTracker, target.toString())) {
                 throw new IllegalArgumentException("Upload path is outside this lab's volumes: " + volumeChange.getTargetPath());
             }
 
-            byte[] content;
             try {
-                content = files.get(i).getBytes();
+                writes.add(new DockerHostClient.VolumeFile(target.toString(), files.get(i).getBytes()));
             } catch (IOException e) {
                 throw new IllegalStateException("Could not read uploaded file " + volumeChange.getFileName(), e);
             }
-
-            result.add(remoteCommandService.writeRemoteFile(target.toString(), content, server));
             if (volumeChange.getServiceName() != null) {
                 touchedServices.add(volumeChange.getServiceName());
             }
         }
-
-        if (!touchedServices.isEmpty() && result.stream().allMatch(RemoteCommandResponse::isSuccess)) {
-            result.add(dockerService.restartServices(labTracker, server, touchedServices));
-        }
-        return result;
+        return client.writeFiles(labTracker, server, writes, touchedServices);
     }
 
     public LabTracker refreshLabTracker(LabTracker labTracker) {
@@ -224,7 +215,8 @@ public class LabTrackerService extends BaseService {
             return labTracker;
         }
 
-        Optional<List<DockerServiceInfo>> services = dockerService.inspectServices(labTracker, labTracker.getRemoteServer());
+        RemoteServer server = labTracker.getRemoteServer();
+        Optional<List<DockerServiceInfo>> services = dockerHosts.client(server).inspect(labTracker, server);
         if (services.isEmpty()) {
             return labTracker;
         }

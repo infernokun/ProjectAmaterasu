@@ -12,6 +12,8 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
+import com.infernokun.amaterasu.services.alt.DockerService;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +35,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -42,13 +45,15 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Which environments each server can start. A VM environment fits a Proxmox node that has every one of its
- * templates; a Compose environment fits any Docker host once its file has been validated. Template lists are
- * read from the nodes and kept for a minute. Not transactional: it talks to Proxmox.
+ * templates; a Compose environment fits a Docker host once its file has been validated and the host has every
+ * image it uses (hosts never pull). Template and image lists are read from the servers and kept for a minute.
+ * Not transactional: it talks to the servers.
  * <p>
  * New copies go where there is room. Memory is in GiB, as {@link RemoteServerStats} holds it. A copy of a VM
  * environment needs the configured memory of its templates (PVE's maxmem, in bytes). A node's free memory is its
  * available memory, less what its running lab VMs may still claim (maxmem - mem), less what starts in progress hold.
- * Those holds live here, in memory: the app runs as one instance.
+ * Those holds live here, in memory: the app runs as one instance. A Docker host missing one of a Compose
+ * environment's images is never picked or held, whatever its free memory.
  */
 @Service
 public class EnvironmentAvailabilityService {
@@ -64,10 +69,12 @@ public class EnvironmentAvailabilityService {
     private final LabService labService;
     private final LabTrackerService labTrackerService;
     private final ProxmoxService proxmoxService;
+    private final DockerHosts dockerHosts;
     private final Clock clock;
     /** Reads templates outside the caller's transaction: a node that fails must not mark it rollback-only. */
     private final TransactionTemplate outside;
     private final Map<String, Templates> templates = new ConcurrentHashMap<>();
+    private final Map<String, Images> images = new ConcurrentHashMap<>();
     /** Memory kept free on every server. */
     private final double headroomGb;
     /** Off: copies still spread by free memory but nothing is refused for lack of it. */
@@ -84,6 +91,10 @@ public class EnvironmentAvailabilityService {
         Templates(Map<Integer, String> byId, String problem, Instant readAt) {
             this(byId, Map.of(), Map.of(), Map.of(), problem, readAt);
         }
+    }
+
+    /** Whether a host has each image reference asked about so far, or why they could not be read. */
+    record Images(Map<String, Boolean> present, String problem, Instant readAt) {
     }
 
     /** Memory held on a server for a copy that is starting there. */
@@ -116,20 +127,22 @@ public class EnvironmentAvailabilityService {
     @Autowired
     public EnvironmentAvailabilityService(RemoteServerService remoteServerService, LabService labService,
                                           LabTrackerService labTrackerService, ProxmoxService proxmoxService,
-                                          PlatformTransactionManager transactionManager,
+                                          DockerHosts dockerHosts, PlatformTransactionManager transactionManager,
                                           @Value("${amaterasu.placement.headroom-gb:1}") double headroomGb,
                                           @Value("${amaterasu.placement.check-memory:true}") boolean checkMemory) {
-        this(remoteServerService, labService, labTrackerService, proxmoxService, Clock.systemUTC(),
+        this(remoteServerService, labService, labTrackerService, proxmoxService, dockerHosts, Clock.systemUTC(),
                 notSupported(transactionManager), headroomGb, checkMemory);
     }
 
     EnvironmentAvailabilityService(RemoteServerService remoteServerService, LabService labService,
-                                   LabTrackerService labTrackerService, ProxmoxService proxmoxService, Clock clock,
-                                   TransactionTemplate outside, double headroomGb, boolean checkMemory) {
+                                   LabTrackerService labTrackerService, ProxmoxService proxmoxService,
+                                   DockerHosts dockerHosts, Clock clock, TransactionTemplate outside,
+                                   double headroomGb, boolean checkMemory) {
         this.remoteServerService = remoteServerService;
         this.labService = labService;
         this.labTrackerService = labTrackerService;
         this.proxmoxService = proxmoxService;
+        this.dockerHosts = dockerHosts;
         this.clock = clock;
         this.outside = outside;
         this.headroomGb = headroomGb;
@@ -152,9 +165,13 @@ public class EnvironmentAvailabilityService {
                 .sorted(Comparator.comparing(server -> String.valueOf(server.getName()), String.CASE_INSENSITIVE_ORDER))
                 .map(server -> {
                     Templates found = online(server) && server.getServerType() == ServerType.PROXMOX ? templates(server) : null;
+                    Images loaded = online(server) && server.getServerType() == ServerType.DOCKER_HOST
+                            ? images(server, environments.stream().filter(lab -> lab.getLabType() == LabType.DOCKER_COMPOSE)
+                            .flatMap(lab -> composeImages(lab).stream()).toList()) : null;
+                    String problem = found != null ? found.problem() : loaded != null ? loaded.problem() : null;
                     return new ServerAvailability(server.getId(), server.getName(), server.getServerType(), online(server),
-                            RemoteServerService.takesNoNewLabs(server), found != null ? found.problem() : null,
-                            environments.stream().map(lab -> fit(lab, server, found)).toList());
+                            RemoteServerService.takesNoNewLabs(server), problem,
+                            environments.stream().map(lab -> fit(lab, server, found, loaded)).toList());
                 })
                 .toList();
     }
@@ -173,12 +190,19 @@ public class EnvironmentAvailabilityService {
 
     /** One environment on one server. */
     public Fit fit(Lab environment, RemoteServer server) {
-        return fit(environment, server, needsTemplates(environment, server) ? templates(server) : null);
+        return fit(environment, server, needsTemplates(environment, server) ? templates(server) : null,
+                needsImages(environment, server) ? images(server, composeImages(environment)) : null);
     }
 
     private static boolean needsTemplates(Lab environment, RemoteServer server) {
         return server.getServerType() == ServerType.PROXMOX && environment.getLabType() == LabType.VIRTUAL_MACHINE
                 && online(server);
+    }
+
+    /** A validated Compose environment on an online Docker host: its images are checked there. */
+    private static boolean needsImages(Lab environment, RemoteServer server) {
+        return server.getServerType() == ServerType.DOCKER_HOST && environment.getLabType() == LabType.DOCKER_COMPOSE
+                && online(server) && environment.isReady();
     }
 
     /** Where a new copy would start now, counting copies still starting. Holds nothing. */
@@ -220,7 +244,8 @@ public class EnvironmentAvailabilityService {
     /**
      * Among the servers of the right type that are online and take new labs: one known to fit with room for a
      * copy, most free memory first; else, when none is known to fit, one that could not be checked. Never one
-     * missing a template, and never one known to fit but short of memory.
+     * missing a template or an image, and never one known to fit but short of memory. A server asked for by name
+     * is refused when it lacks an image or room.
      */
     private Placement place(Lab environment, RemoteServer requested, boolean hold) {
         ServerType wanted = serverTypeFor(environment);
@@ -240,7 +265,13 @@ public class EnvironmentAvailabilityService {
             if (read != null) {
                 found.put(server, read);
             }
-            fits.put(server, fit(environment, server, read));
+            Images loaded = needsImages(environment, server) ? images(server, composeImages(environment)) : null;
+            fits.put(server, fit(environment, server, read, loaded));
+        }
+        if (requested != null && fits.get(requested).fit() == EnvironmentFit.MISSING_IMAGES) {
+            return Placement.refused(requested.getName() + " does not have " + String.join(", ",
+                    fits.get(requested).missingImages()) + ", which " + environment.getName() + " needs. Load "
+                    + (fits.get(requested).missingImages().size() == 1 ? "it" : "them") + " on the host; hosts never pull.");
         }
         Map<String, Set<Integer>> labVms = found.isEmpty() ? Map.of() : labVmsByServer();
 
@@ -278,9 +309,15 @@ public class EnvironmentAvailabilityService {
                 return held(best, rooms.get(best), hold);
             }
         }
-        Fit closest = fits.values().stream().min(Comparator.comparingInt(fit -> fit.missing().size())).orElseThrow();
+        Fit closest = fits.values().stream()
+                .min(Comparator.comparingInt(fit -> fit.missing().size() + fit.missingImages().size())).orElseThrow();
         RemoteServer server = fits.entrySet().stream().filter(entry -> entry.getValue() == closest)
                 .map(Map.Entry::getKey).findFirst().orElseThrow();
+        if (closest.fit() == EnvironmentFit.MISSING_IMAGES) {
+            return Placement.refused("No online Docker host has every image " + environment.getName() + " needs: "
+                    + server.getName() + " is missing " + String.join(", ", closest.missingImages())
+                    + ". Load them on a host; hosts never pull.");
+        }
         return Placement.refused("No online " + kind + " has every template " + environment.getName() + " needs: "
                 + server.getName() + " is missing " + ids(closest.missing()) + ".");
     }
@@ -397,12 +434,23 @@ public class EnvironmentAvailabilityService {
         return (text.endsWith(".0") ? text.substring(0, text.length() - 2) : text) + " GB";
     }
 
-    /** Drops a node's cached templates, after a check or an edit. */
+    /** Drops a server's cached templates and images, after a check or an edit. */
     public void forget(String serverId) {
         templates.remove(serverId);
+        images.remove(serverId);
+    }
+
+    /** The images a Compose environment's stored file uses. */
+    static List<String> composeImages(Lab environment) {
+        String compose = environment.getComposeContent();
+        return compose == null || compose.isBlank() ? List.of() : DockerService.composeImages(compose);
     }
 
     Fit fit(Lab environment, RemoteServer server, Templates found) {
+        return fit(environment, server, found, null);
+    }
+
+    Fit fit(Lab environment, RemoteServer server, Templates found, Images loaded) {
         boolean vm = environment.getLabType() == LabType.VIRTUAL_MACHINE;
         boolean compose = environment.getLabType() == LabType.DOCKER_COMPOSE;
         List<Integer> vmIds = environment.getVmIds() != null ? environment.getVmIds() : List.of();
@@ -420,10 +468,7 @@ public class EnvironmentAvailabilityService {
             return fit(environment, EnvironmentFit.OFFLINE, List.of(), List.of(), server.getName() + " is offline");
         }
         if (compose) {
-            return environment.isReady()
-                    ? fit(environment, EnvironmentFit.READY, List.of(), List.of(), null)
-                    : fit(environment, EnvironmentFit.NOT_READY, List.of(), List.of(),
-                    "Its compose file has not passed docker compose config yet");
+            return composeFit(environment, loaded);
         }
         if (found == null || found.problem() != null) {
             return fit(environment, EnvironmentFit.UNKNOWN, List.of(), List.of(),
@@ -440,6 +485,59 @@ public class EnvironmentAvailabilityService {
     private static Fit fit(Lab environment, EnvironmentFit fit, List<Template> templates, List<Integer> missing, String note) {
         return new Fit(environment.getId(), environment.getName(), environment.getLabType(),
                 LabService.isPublished(environment), fit, templates, missing, note);
+    }
+
+    private static Fit composeFit(Lab environment, Images loaded) {
+        if (!environment.isReady()) {
+            return fit(environment, EnvironmentFit.NOT_READY, List.of(), List.of(),
+                    "Its compose file has not passed docker compose config yet");
+        }
+        List<String> wanted = composeImages(environment);
+        if (wanted.isEmpty()) {
+            return fit(environment, EnvironmentFit.READY, List.of(), List.of(), null);
+        }
+        if (loaded == null || loaded.problem() != null) {
+            return imageFit(environment, EnvironmentFit.UNKNOWN, List.of(), List.of(),
+                    "Images could not be read" + (loaded != null ? ": " + loaded.problem() : ""));
+        }
+        List<String> present = wanted.stream().filter(image -> Boolean.TRUE.equals(loaded.present().get(image))).toList();
+        List<String> missing = wanted.stream().filter(image -> !Boolean.TRUE.equals(loaded.present().get(image))).toList();
+        return missing.isEmpty()
+                ? imageFit(environment, EnvironmentFit.READY, present, missing, null)
+                : imageFit(environment, EnvironmentFit.MISSING_IMAGES, present, missing, "Missing " + String.join(", ", missing));
+    }
+
+    private static Fit imageFit(Lab environment, EnvironmentFit fit, List<String> images, List<String> missing, String note) {
+        return new Fit(environment.getId(), environment.getName(), environment.getLabType(),
+                LabService.isPublished(environment), fit, List.of(), List.of(), note, images, missing);
+    }
+
+    /** Whether the host has each image, from the cache when every one was asked about in the last minute. */
+    Images images(RemoteServer server, Collection<String> wanted) {
+        Instant now = clock.instant();
+        Images cached = images.get(server.getId());
+        boolean fresh = cached != null && cached.readAt().plus(TEMPLATE_TTL).isAfter(now);
+        if (fresh && (cached.problem() != null || cached.present().keySet().containsAll(wanted))) {
+            return cached;
+        }
+        Set<String> asked = new LinkedHashSet<>(wanted);
+        if (fresh) {
+            asked.addAll(cached.present().keySet());
+        }
+        Images read;
+        try {
+            var check = outside != null
+                    ? outside.execute(status -> dockerHosts.client(server).checkImages(server, asked))
+                    : dockerHosts.client(server).checkImages(server, asked);
+            Map<String, Boolean> present = new LinkedHashMap<>();
+            asked.forEach(image -> present.put(image, check != null && check.present().containsKey(image)));
+            read = new Images(present, null, now);
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not read the images on {}: {}", server.getName(), e.getMessage());
+            read = new Images(Map.of(), e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), now);
+        }
+        images.put(server.getId(), read);
+        return read;
     }
 
     Templates templates(RemoteServer server) {

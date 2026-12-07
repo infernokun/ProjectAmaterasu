@@ -6,11 +6,13 @@ public enum EnvironmentFit {
     READY,
     /** A Proxmox node without one or more of its VM templates. */
     MISSING_TEMPLATES,
+    /** A Docker host without one or more of its images; hosts never pull them. */
+    MISSING_IMAGES,
     /** The environment itself is not ready: no templates picked, or a compose file not yet validated. */
     NOT_READY,
     /** The server did not answer its last check. */
     OFFLINE,
-    /** The server answered, but its templates could not be read. */
+    /** The server answered, but its templates or images could not be read. */
     UNKNOWN,
     /** A Docker host for a VM environment, or the other way round. */
     WRONG_TYPE

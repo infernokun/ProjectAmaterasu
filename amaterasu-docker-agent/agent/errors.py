@@ -59,5 +59,9 @@ class DockerError(AgentError):
     status, code = 502, "docker_error"
 
 
+class DockerUnavailable(AgentError):
+    status, code = 503, "docker_unavailable"
+
+
 class Timeout(AgentError):
     status, code = 504, "timeout"

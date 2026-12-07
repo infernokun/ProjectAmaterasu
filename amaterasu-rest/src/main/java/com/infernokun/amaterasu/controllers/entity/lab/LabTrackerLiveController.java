@@ -7,7 +7,7 @@ import com.infernokun.amaterasu.models.ApiResponse;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
-import com.infernokun.amaterasu.services.alt.DockerService;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -28,7 +28,7 @@ import static com.infernokun.amaterasu.utils.AmaterasuConstants.buildSuccessResp
 @RequestMapping("/api/lab-tracker")
 public class LabTrackerLiveController {
     private final LabTrackerService labTrackerService;
-    private final DockerService dockerService;
+    private final DockerHosts dockerHosts;
     private final LabActionGuard labActionGuard;
     private final CurrentUser currentUser;
 
@@ -55,7 +55,8 @@ public class LabTrackerLiveController {
             throw new IllegalStateException("Another action is already running for this lab");
         }
         try {
-            var result = dockerService.restartServices(labTracker, labTracker.getRemoteServer(), List.of(service));
+            var server = labTracker.getRemoteServer();
+            var result = dockerHosts.client(server).restart(labTracker, server, List.of(service));
             if (!result.isSuccess()) {
                 throw new IllegalStateException("Could not restart " + service + ": " + result.getError());
             }

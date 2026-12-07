@@ -10,6 +10,7 @@ import { LabBuilderStore } from './lab-builder.store';
 
 const server = (id: string, type: ServerType, status: LabStatus | null = LabStatus.ACTIVE): Server => ({
   id, name: id, ipAddress: '10.0.0.1', port: 22, serverType: type, noNewLabs: false,
+  dockerConnection: type === ServerType.DOCKER_HOST ? 'SSH' : null,
   stats: status ? {
     status, totalRam: 32, usedRam: 8, availableRam: 24, cpu: 8, cpuUsagePercent: 10,
     totalDiskSpace: 500, usedDiskSpace: 100, availableDiskSpace: 400, uptime: 100,
@@ -84,7 +85,7 @@ describe('LabBuilderStore', () => {
     api.composeFile.and.returnValue(of('services:\n  web:\n    image: nginx\n'));
     api.update.and.returnValue(of(lab({ description: 'Changed' })));
     api.uploadCompose.and.returnValue(of({}));
-    api.checkOnServer.and.returnValue(of(true));
+    api.checkOnServer.and.returnValue(of({ valid: true, errors: [], warnings: [], images: ['nginx'], missingImages: [] }));
     const store = TestBed.inject(LabBuilderStore);
     await store.init('lab1');
     await flush();
@@ -92,7 +93,8 @@ describe('LabBuilderStore', () => {
     expect(api.composeFile).toHaveBeenCalledWith('lab1', 'dock-02');
     expect(store.composeChanged()).toBeFalse();
     await store.validate();
-    expect(store.results().map(r => r.title)).toContain('docker compose config passed on dock-02');
+    expect(store.results().map(r => r.title)).toContain('dock-02 accepts the file');
+    expect(store.results().map(r => r.title)).toContain('Every image is on dock-02');
 
     store.update({ description: 'Changed' });
     await store.save();
@@ -101,6 +103,23 @@ describe('LabBuilderStore', () => {
     store.setCompose('services:\n  web:\n    image: nginx:1.27\n');
     await store.save();
     expect(api.uploadCompose).toHaveBeenCalledWith('lab1', 'dock-02', 'services:\n  web:\n    image: nginx:1.27\n');
+  });
+
+  it('shows why a host refuses the file and which images it lacks', async () => {
+    api.lab.and.returnValue(of(lab()));
+    api.composeFile.and.returnValue(of('services:\n  web:\n    image: nginx\n'));
+    api.checkOnServer.and.returnValue(of({
+      valid: false, errors: ['service web: privileged is not allowed'], warnings: [], images: ['nginx'], missingImages: ['nginx'],
+    }));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init('lab1');
+    await flush();
+
+    await store.validate();
+
+    const results = store.results();
+    expect(results.find(r => r.title === 'dock-02 does not accept the file')?.body).toBe('service web: privileged is not allowed');
+    expect(results.find(r => r.title === 'dock-02 does not have nginx')?.tone).toBe('warn');
   });
 
   it('builds VM labs from Proxmox templates and checks their bridges', async () => {

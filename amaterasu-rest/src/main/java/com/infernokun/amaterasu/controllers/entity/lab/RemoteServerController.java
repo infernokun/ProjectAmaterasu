@@ -8,6 +8,8 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
+import com.infernokun.amaterasu.services.alt.DockerHostClient;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.cron.RemoteStatsService;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService;
@@ -30,6 +32,7 @@ public class RemoteServerController extends BaseController {
     private final RemoteStatsService remoteStatsService;
     private final AuditService auditService;
     private final EnvironmentAvailabilityService availability;
+    private final DockerHosts dockerHosts;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<RemoteServer>>> getAllRemoteServers(@RequestParam(required = false) HashMap<String, String> params) {
@@ -155,6 +158,17 @@ public class RemoteServerController extends BaseController {
                 .message(checked.getName() + (online ? " answered." : " did not answer."))
                 .data(checked)
                 .build());
+    }
+
+    /** The images loaded on a Docker host, which lab copies can use; hosts never pull. */
+    @GetMapping("/{id}/images")
+    public ResponseEntity<ApiResponse<List<DockerHostClient.DockerImage>>> getImages(@PathVariable String id) {
+        RemoteServer server = remoteServerService.findServerById(id);
+        if (server.getServerType() != ServerType.DOCKER_HOST) {
+            throw new IllegalArgumentException(server.getName() + " is not a Docker host");
+        }
+        List<DockerHostClient.DockerImage> images = dockerHosts.client(server).images(server);
+        return createSuccessResponse(images, images.size() + (images.size() == 1 ? " image" : " images") + " on " + server.getName() + ".");
     }
 
     @DeleteMapping("{id}")

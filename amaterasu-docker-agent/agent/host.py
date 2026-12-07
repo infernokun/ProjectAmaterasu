@@ -6,7 +6,7 @@ import os
 import re
 
 from . import __version__, docker
-from .errors import BadRequest, DockerError
+from .errors import BadRequest, DockerError, DockerUnavailable
 
 GIB = 1024 ** 3
 
@@ -99,7 +99,7 @@ async def health(config, fingerprint, labs):
         if not compose_version.ok:
             problems.append("docker compose is not available")
         body["managedProjects"] = len(await labs.list())
-    except DockerError as e:
+    except (DockerError, DockerUnavailable) as e:
         problems.append(f"{e.message}: {' '.join(e.details[-3:])}")
     if problems:
         body["status"] = "degraded"

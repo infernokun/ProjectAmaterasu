@@ -9,11 +9,12 @@ import { Deployment, Server, ServerSettings } from './servers.service';
 
 const settings: ServerSettings = {
   id: 's1', name: 'dock-01', serverType: ServerType.DOCKER_HOST, ipAddress: '10.20.0.11', port: 22,
-  username: 'amaterasu', nodeName: null, hasPassword: true, hasApiToken: false,
+  username: 'amaterasu', nodeName: null, hasPassword: true, hasApiToken: false, dockerConnection: 'SSH',
 };
 
 const server = (id: string, online = true, type = ServerType.DOCKER_HOST, noNewLabs = false): Server => ({
   id, name: id, ipAddress: '10.20.0.1', port: 22, serverType: type, noNewLabs,
+  dockerConnection: type === ServerType.DOCKER_HOST ? 'SSH' : null,
   stats: {
     status: online ? LabStatus.ACTIVE : LabStatus.OFFLINE, totalRam: 32, usedRam: 8, availableRam: 24, cpu: 8, cpuUsagePercent: 10,
     totalDiskSpace: 500, usedDiskSpace: 100, availableDiskSpace: 400, uptime: 100, updatedAt: null,
@@ -116,7 +117,7 @@ describe('EditServerDialogComponent', () => {
 describe('Proxmox connection tests', () => {
   const proxmox: ServerSettings = {
     id: 'p1', name: 'pve-a', serverType: ServerType.PROXMOX, ipAddress: '10.0.0.205', port: 8006,
-    username: null, nodeName: 'proxmox2', hasPassword: false, hasApiToken: true,
+    username: null, nodeName: 'proxmox2', hasPassword: false, hasApiToken: true, dockerConnection: null,
   };
 
   async function test(fixture: ComponentFixture<unknown>): Promise<void> {
@@ -213,6 +214,76 @@ describe('Proxmox connection tests', () => {
       await fixture.whenStable();
       expect(data.add).toHaveBeenCalled();
     });
+  });
+});
+
+describe('Docker agent hosts', () => {
+  const providers = (data: unknown) => [{ provide: MAT_DIALOG_DATA, useValue: data },
+    { provide: MatDialogRef, useValue: jasmine.createSpyObj('ref', ['close']) }];
+
+  it('adds a host by its agent address, port and token, and says when the token is wrong', async () => {
+    const data: AddServerData = {
+      validate: jasmine.createSpy('validate').and.resolveTo({ connected: false,
+        reason: 'The agent on lab-1 rejected the API token. Copy it again from /config/token in the agent\'s container' }),
+      add: jasmine.createSpy('add').and.resolveTo(undefined),
+    };
+    TestBed.configureTestingModule({ imports: [AddServerDialogComponent], providers: providers(data) });
+    const fixture = TestBed.createComponent(AddServerDialogComponent);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(button(el, 'Docker host (agent)').classList).toContain('on');
+    expect(el.textContent).not.toContain('Username');
+    type(el, 'Name', 'lab-1');
+    type(el, 'Address', '192.168.10.11');
+    type(el, 'API token', 'agent-token');
+    fixture.detectChanges();
+
+    button(el, 'Test connection').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(data.validate).toHaveBeenCalledWith({ serverType: ServerType.DOCKER_HOST, name: 'lab-1', ipAddress: '192.168.10.11',
+      port: 8443, dockerConnection: 'AGENT', apiToken: 'agent-token' });
+    expect(el.querySelector('[role=alert]')!.textContent).toContain('rejected the API token');
+    expect(button(el, 'Add server').disabled).toBeTrue();
+
+    (data.validate as jasmine.Spy).and.resolveTo({ connected: true });
+    button(el, 'Test connection').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('The agent accepted the token and Docker answers.');
+    button(el, 'Add server').click();
+    await fixture.whenStable();
+    expect(data.add).toHaveBeenCalledWith(jasmine.objectContaining({ dockerConnection: 'AGENT', apiToken: 'agent-token' }));
+  });
+
+  it('edits an agent host without a username and keeps the stored token unless a new one is typed', async () => {
+    const agent: ServerSettings = {
+      id: 'a1', name: 'lab-1', serverType: ServerType.DOCKER_HOST, ipAddress: '192.168.10.11', port: 8443,
+      username: null, nodeName: null, hasPassword: false, hasApiToken: true, dockerConnection: 'AGENT',
+    };
+    const data: EditServerData = {
+      settings: agent, otherNames: [],
+      validate: jasmine.createSpy('validate').and.resolveTo({ connected: true }),
+      save: jasmine.createSpy('save').and.resolveTo(undefined),
+    };
+    TestBed.configureTestingModule({ imports: [EditServerDialogComponent], providers: providers(data) });
+    const fixture = TestBed.createComponent(EditServerDialogComponent);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Docker host through the Amaterasu agent');
+    expect(el.textContent).toContain('Agent port');
+    expect(el.textContent).not.toContain('Username');
+    expect(el.querySelector<HTMLInputElement>('input[type=password]')!.placeholder).toBe('Leave empty to keep the stored token');
+
+    type(el, 'Address', '192.168.10.12');
+    fixture.detectChanges();
+    button(el, 'Test connection').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(data.validate).toHaveBeenCalledWith({ name: 'lab-1', ipAddress: '192.168.10.12', port: 8443, apiToken: undefined });
+    button(el, 'Save changes').click();
+    await fixture.whenStable();
+    expect(data.save).toHaveBeenCalled();
   });
 });
 

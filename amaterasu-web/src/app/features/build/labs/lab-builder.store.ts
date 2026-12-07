@@ -98,7 +98,7 @@ export const LabBuilderStore = signalStore(
         }
         if (compose() && (!store.labId() || store.dirty() || !store.original()?.ready)) {
           return store.labId() && !store.dirty()
-            ? 'Validate first. A Docker host has to accept the saved file; the check also runs every minute.'
+            ? 'Validate first. A Docker host has to accept the saved file; a check also runs every minute.'
             : 'Save the draft, then validate it on a Docker host';
         }
         return null;
@@ -191,15 +191,30 @@ export const LabBuilderStore = signalStore(
       if (!store.labId() || store.composeChanged()) {
         results.push({
           tone: 'work', title: `Save to check it on ${server.name}`,
-          body: 'docker compose config runs against the saved file on the host.',
+          body: 'The saved file is what Amaterasu sends to a host when a copy starts.',
         });
         return results;
       }
       try {
-        const passed = await firstValueFrom(api.checkOnServer(store.labId()!, server.id));
-        results.push(passed
-          ? { tone: 'active', title: `docker compose config passed on ${server.name}`, body: 'The host accepts every service and option in the saved file.' }
-          : { tone: 'bad', title: `docker compose config failed on ${server.name}`, body: 'Run it on the host to see the error, then fix the file.' });
+        const check = await firstValueFrom(api.checkOnServer(store.labId()!, server.id));
+        const agent = server.dockerConnection === 'AGENT';
+        if (check.valid) {
+          results.push({ tone: 'active', title: `${server.name} accepts the file`,
+            body: agent ? 'docker compose config and the agent\'s policy pass on the saved file.' : 'docker compose config passes on the saved file.' });
+        } else {
+          results.push({ tone: 'bad', title: `${server.name} does not accept the file`,
+            body: check.errors.length ? check.errors.join('; ') : 'Run docker compose config on the host to see the error, then fix the file.' });
+        }
+        if (check.missingImages.length) {
+          results.push({ tone: 'warn', title: `${server.name} does not have ${check.missingImages.join(', ')}`,
+            body: 'Hosts never pull images. Load them on every host that should run this lab; copies only start where every image is.' });
+        } else if (check.valid && check.images.length) {
+          results.push({ tone: 'active', title: `Every image is on ${server.name}`, body: check.images.join(', ') });
+        }
+        const original = store.original();
+        if (original && original.ready !== check.valid) {
+          patchState(store, { original: { ...original, ready: check.valid } });
+        }
       } catch (error) {
         results.push({ tone: 'bad', title: `Could not reach ${server.name}`, body: errorMessage(error) ?? 'The host did not answer.' });
       }

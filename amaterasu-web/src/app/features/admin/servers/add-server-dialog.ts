@@ -6,6 +6,9 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { sentence } from './server-health';
 import { NewServer, ServerCheck } from './servers.service';
 
+/** What is being added: a Docker host through its agent or over SSH, or a Proxmox node. */
+export type ServerKind = 'AGENT' | 'SSH' | 'PROXMOX';
+
 export interface AddServerData {
   validate: (server: NewServer) => Promise<ServerCheck>;
   add: (server: NewServer) => Promise<unknown>;
@@ -24,18 +27,29 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
         <button type="button" class="iconbtn" aria-label="Close" (click)="ref.close()"><app-icon name="close" /></button>
       </div>
       <div class="seg" role="group" aria-label="Server type">
-        <button type="button" [class.on]="docker()" (click)="pick(types.DOCKER_HOST)">Docker host over SSH</button>
-        <button type="button" [class.on]="!docker()" (click)="pick(types.PROXMOX)">Proxmox node</button>
+        <button type="button" [class.on]="kind() === 'AGENT'" (click)="pick('AGENT')">Docker host (agent)</button>
+        <button type="button" [class.on]="kind() === 'SSH'" (click)="pick('SSH')">Docker host over SSH</button>
+        <button type="button" [class.on]="kind() === 'PROXMOX'" (click)="pick('PROXMOX')">Proxmox node</button>
       </div>
       <div class="form-grid">
         <label class="field"><span class="label">Name</span>
-          <input class="input mono" [value]="name()" (input)="edit(name, $event)" [placeholder]="docker() ? 'dock-03' : 'pve-c'" required>
+          <input class="input mono" [value]="name()" (input)="edit(name, $event)" [placeholder]="kind() === 'PROXMOX' ? 'pve-c' : 'dock-03'" required>
         </label>
         <label class="field"><span class="label">Address</span>
           <input class="input mono" [value]="address()" (input)="edit(address, $event)" placeholder="10.20.0.13" required>
         </label>
       </div>
-      @if (docker()) {
+      @if (agent()) {
+        <div class="form-grid">
+          <label class="field"><span class="label">Agent port</span>
+            <input class="input num" type="number" min="1" max="65535" [value]="port()" (input)="edit(port, $event)">
+          </label>
+        </div>
+        <label class="field"><span class="label">API token</span>
+          <input class="input mono" type="password" autocomplete="off" [value]="apiToken()" (input)="edit(apiToken, $event)">
+          <span class="help">The agent writes it to /config/token on first start. Stored encrypted.</span>
+        </label>
+      } @else if (docker()) {
         <div class="form-grid">
           <label class="field"><span class="label">SSH port</span>
             <input class="input num" type="number" min="1" max="65535" [value]="port()" (input)="edit(port, $event)">
@@ -64,7 +78,7 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
       }
       @switch (test()) {
         @case ('ok') {
-          <div class="banner ok" role="status"><app-icon name="check" /><div>{{ docker() ? 'Connected over SSH and found Docker.' : 'Token accepted by the node.' }} You can add {{ name() }} now.</div></div>
+          <div class="banner ok" role="status"><app-icon name="check" /><div>{{ okText() }} You can add {{ name() }} now.</div></div>
           @if (warning()) {
             <div class="banner warn" role="status"><app-icon name="alert" /><div>{{ sentence(warning()) }}</div></div>
           }
@@ -91,14 +105,17 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
 export class AddServerDialogComponent {
   private readonly data = inject<AddServerData>(MAT_DIALOG_DATA);
   protected readonly ref = inject<MatDialogRef<AddServerDialogComponent>>(MatDialogRef);
-  protected readonly types = ServerType;
   protected readonly sentence = sentence;
 
-  protected readonly type = signal<ServerType>(ServerType.DOCKER_HOST);
-  protected readonly docker = computed(() => this.type() === ServerType.DOCKER_HOST);
+  protected readonly kind = signal<ServerKind>('AGENT');
+  protected readonly agent = computed(() => this.kind() === 'AGENT');
+  /** A Docker host over SSH. */
+  protected readonly docker = computed(() => this.kind() === 'SSH');
+  protected readonly okText = computed(() => this.agent() ? 'The agent accepted the token and Docker answers.'
+    : this.docker() ? 'Connected over SSH and found Docker.' : 'Token accepted by the node.');
   protected readonly name = signal('');
   protected readonly address = signal('');
-  protected readonly port = signal('22');
+  protected readonly port = signal('8443');
   protected readonly username = signal('amaterasu');
   protected readonly password = signal('');
   protected readonly apiToken = signal('');
@@ -110,18 +127,25 @@ export class AddServerDialogComponent {
   protected readonly adding = signal(false);
 
   protected readonly complete = computed(() => !!this.name().trim() && !!this.address().trim() && Number(this.port()) > 0
-    && (this.docker() ? !!this.username().trim() && !!this.password() : /^.+=.+$/.test(this.apiToken().trim()) && !!this.nodeName().trim()));
+    && (this.agent() ? !!this.apiToken().trim()
+      : this.docker() ? !!this.username().trim() && !!this.password()
+        : /^.+=.+$/.test(this.apiToken().trim()) && !!this.nodeName().trim()));
 
   private request(): NewServer {
-    const base = { serverType: this.type(), name: this.name().trim(), ipAddress: this.address().trim(), port: Number(this.port()) };
+    const serverType = this.kind() === 'PROXMOX' ? ServerType.PROXMOX : ServerType.DOCKER_HOST;
+    const base = { serverType, name: this.name().trim(), ipAddress: this.address().trim(), port: Number(this.port()) };
+    if (this.agent()) {
+      return { ...base, dockerConnection: 'AGENT', apiToken: this.apiToken().trim() };
+    }
     return this.docker()
-      ? { ...base, username: this.username().trim(), password: this.password() }
+      ? { ...base, dockerConnection: 'SSH', username: this.username().trim(), password: this.password() }
       : { ...base, apiToken: this.apiToken().trim(), nodeName: this.nodeName().trim() };
   }
 
-  protected pick(type: ServerType): void {
-    this.type.set(type);
-    this.port.set(type === ServerType.PROXMOX ? '8006' : '22');
+  protected pick(kind: ServerKind): void {
+    this.kind.set(kind);
+    this.port.set(kind === 'PROXMOX' ? '8006' : kind === 'AGENT' ? '8443' : '22');
+    this.apiToken.set('');
     this.test.set('idle');
   }
 

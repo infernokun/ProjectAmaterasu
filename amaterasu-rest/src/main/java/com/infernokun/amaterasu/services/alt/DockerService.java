@@ -7,6 +7,7 @@ import com.infernokun.amaterasu.config.AmaterasuConfig;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
 import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.RemoteCommandResponse;
+import com.infernokun.amaterasu.models.ServerCheck;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
@@ -15,14 +16,16 @@ import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
 
+import java.nio.file.Path;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static com.infernokun.amaterasu.services.alt.RemoteCommandService.shellQuote;
 
+/** Docker hosts over SSH: compose files written to the host and docker compose run there. */
 @Service
-public class DockerService extends BaseService {
+public class DockerService extends BaseService implements DockerHostClient {
     // Prefer the Compose v2 plugin and fall back to the standalone v1 binary
     static final String COMPOSE_FN =
             "dc() { if docker compose version >/dev/null 2>&1; then docker compose \"$@\"; else docker-compose \"$@\"; fi; }; ";
@@ -43,6 +46,163 @@ public class DockerService extends BaseService {
         return remoteCommandService.validateConnection(remoteServer);
     }
 
+    @Override
+    public ServerCheck check(RemoteServer server) {
+        return dockerHealthCheck(server) ? ServerCheck.ok()
+                : ServerCheck.failed("Could not sign in over SSH to " + server.getIpAddress() + ":" + server.getPort());
+    }
+
+    @Override
+    public LabActionResult start(LabTracker labTracker, RemoteServer server, String compose) {
+        return startDockerCompose(labTracker, server, compose);
+    }
+
+    @Override
+    public LabActionResult pause(LabTracker labTracker, RemoteServer server) {
+        return pauseDockerCompose(labTracker, server);
+    }
+
+    @Override
+    public LabActionResult teardown(LabTracker labTracker, RemoteServer server) {
+        return teardownDockerCompose(labTracker, server);
+    }
+
+    @Override
+    public Optional<List<DockerServiceInfo>> inspect(LabTracker labTracker, RemoteServer server) {
+        return inspectServices(labTracker, server);
+    }
+
+    @Override
+    public String logs(LabTracker labTracker, RemoteServer server, String service) {
+        return getLogs(labTracker, server, service);
+    }
+
+    @Override
+    public RemoteCommandResponse restart(LabTracker labTracker, RemoteServer server, Collection<String> services) {
+        return restartServices(labTracker, server, services);
+    }
+
+    @Override
+    public List<RemoteCommandResponse> writeFiles(LabTracker labTracker, RemoteServer server, List<VolumeFile> files,
+                                                  Collection<String> restart) {
+        List<RemoteCommandResponse> result = new ArrayList<>();
+        for (VolumeFile file : files) {
+            result.add(remoteCommandService.writeRemoteFile(file.path(), file.content(), server));
+        }
+        if (!restart.isEmpty() && result.stream().allMatch(RemoteCommandResponse::isSuccess)) {
+            result.add(restartServices(labTracker, server, restart));
+        }
+        return result;
+    }
+
+    @Override
+    public boolean inVolumes(LabTracker labTracker, String path) {
+        Path root = Path.of(trackerVolumeDir(labTracker)).normalize();
+        Path target = Path.of(path).normalize();
+        return target.startsWith(root) && !target.equals(root);
+    }
+
+    @Override
+    public Map<String, Object> copyCompose(LabTracker labTracker, RemoteServer server) {
+        RemoteCommandResponse response = remoteCommandService.handleRemoteCommand(
+                "cat " + shellQuote(trackerFilePath(labTracker)), server);
+        if (!response.isSuccess()) {
+            throw new IllegalStateException("Could not read the copy's compose file: " + response.getError());
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("yml", response.getOutput());
+        result.put("json", new Yaml().load(response.getOutput()));
+        return result;
+    }
+
+    /** Writes the file where the SSH path keeps it, runs docker compose config there and checks its images. */
+    @Override
+    public ComposeCheck validate(Lab lab, String compose, RemoteServer server) {
+        RemoteCommandResponse write = remoteCommandService.writeRemoteFile(labFilePath(lab), compose, server);
+        if (!write.isSuccess()) {
+            return ComposeCheck.failed("Could not write the compose file on " + server.getName() + ": " + write.getError());
+        }
+        RemoteCommandResponse config = remoteCommandService.handleRemoteCommand(
+                COMPOSE_FN + "dc -f " + shellQuote(labFilePath(lab)) + " config -q", server);
+        List<String> images = composeImages(compose);
+        List<String> missing = config.isSuccess() ? checkImages(server, images).missing() : List.of();
+        List<String> errors = config.isSuccess() ? List.of()
+                : Arrays.stream(config.getBoth().split("\n")).filter(line -> !line.isBlank()).toList();
+        return new ComposeCheck(config.isSuccess(), errors, List.of(), images, missing);
+    }
+
+    @Override
+    public ImageCheck checkImages(RemoteServer server, Collection<String> images) {
+        if (images.isEmpty()) {
+            return new ImageCheck(Map.of(), List.of());
+        }
+        String list = images.stream().map(RemoteCommandService::shellQuote).collect(Collectors.joining(" "));
+        RemoteCommandResponse response = remoteCommandService.handleRemoteCommand("for i in " + list
+                + "; do id=$(docker image inspect --format '{{.Id}}' \"$i\" 2>/dev/null) && echo \"+$id $i\" || echo \"- $i\"; done",
+                server);
+        if (!response.isSuccess()) {
+            throw new IllegalStateException("Could not list images on " + server.getName() + ": " + response.getError());
+        }
+        return parseImageCheck(response.getOutput());
+    }
+
+    public static ImageCheck parseImageCheck(String output) {
+        Map<String, String> present = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        for (String line : output.split("\n")) {
+            if (line.startsWith("+")) {
+                String[] parts = line.substring(1).split(" ", 2);
+                if (parts.length == 2) {
+                    present.put(parts[1].trim(), parts[0]);
+                }
+            } else if (line.startsWith("- ")) {
+                missing.add(line.substring(2).trim());
+            }
+        }
+        return new ImageCheck(present, missing);
+    }
+
+    @Override
+    public List<DockerImage> images(RemoteServer server) {
+        RemoteCommandResponse response = remoteCommandService.handleRemoteCommand(
+                "ids=$(docker image ls -aq --no-trunc | sort -u); if [ -z \"$ids\" ]; then echo '[]'; else docker image inspect $ids; fi",
+                server);
+        if (!response.isSuccess()) {
+            throw new IllegalStateException("Could not list images on " + server.getName() + ": " + response.getError());
+        }
+        List<DockerImage> images = new ArrayList<>();
+        try {
+            for (JsonNode image : new ObjectMapper().readTree(response.getOutput())) {
+                List<String> tags = new ArrayList<>();
+                image.path("RepoTags").forEach(tag -> tags.add(tag.asText()));
+                images.add(new DockerImage(image.path("Id").asText(), tags,
+                        image.path("Size").isNumber() ? image.path("Size").asLong() : null, image.path("Created").asText(null)));
+            }
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unreadable image list from " + server.getName(), e);
+        }
+        return images;
+    }
+
+    /** The images a compose file's services use, in order, without repeats. */
+    @SuppressWarnings("unchecked")
+    public static List<String> composeImages(String compose) {
+        Set<String> images = new LinkedHashSet<>();
+        try {
+            Object data = new Yaml().load(compose);
+            if (data instanceof Map<?, ?> map && map.get("services") instanceof Map<?, ?> services) {
+                for (Object service : services.values()) {
+                    if (service instanceof Map<?, ?> config && config.get("image") != null) {
+                        images.add(String.valueOf(config.get("image")).trim());
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+        return new ArrayList<>(images);
+    }
+
     public String labFilePath(Lab lab) {
         return amaterasuConfig.getUploadDir() + "/" + lab.getId() + "/" + lab.getDockerFile();
     }
@@ -61,17 +221,10 @@ public class DockerService extends BaseService {
                 + shellQuote(trackerFilePath(labTracker)) + " " + args;
     }
 
-    public LabActionResult startDockerCompose(LabTracker labTracker, RemoteServer remoteServer) {
+    public LabActionResult startDockerCompose(LabTracker labTracker, RemoteServer remoteServer, String compose) {
         try {
-            RemoteCommandResponse labFile = remoteCommandService.handleRemoteCommand(
-                    "cat " + shellQuote(labFilePath(labTracker.getLabStarted())), remoteServer);
-            if (!labFile.isSuccess()) {
-                return stopDockerComposeOnFail(labTracker, remoteServer,
-                        "Failed to fetch Docker Compose file: " + labFile.getError());
-            }
-
-            ComposeRewrite rewrite = rewriteCompose(labFile.getOutput(), labTracker);
-            LOGGER.info("Modified Docker Compose YAML for LabTracker {}: {}", labTracker.getId(), rewrite.yaml());
+            ComposeRewrite rewrite = rewriteCompose(compose, labTracker);
+            LOGGER.debug("Modified Docker Compose YAML for LabTracker {}: {}", labTracker.getId(), rewrite.yaml());
 
             RemoteCommandResponse writeResponse = remoteCommandService.writeRemoteFile(
                     trackerFilePath(labTracker), rewrite.yaml(), remoteServer);
@@ -348,6 +501,7 @@ public class DockerService extends BaseService {
                 // Extract Name (remove leading "/")
                 info.setName(containerNode.path("Name").asText("").replaceFirst("^/", ""));
                 info.setState(containerNode.path("State").path("Status").asText("unknown"));
+                info.setHealth(containerNode.path("State").path("Health").path("Status").asText(null));
 
                 containerNode.path("NetworkSettings").path("Networks").fields().forEachRemaining(
                         entry -> {

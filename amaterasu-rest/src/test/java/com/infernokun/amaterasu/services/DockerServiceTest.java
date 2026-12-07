@@ -102,4 +102,18 @@ class DockerServiceTest {
     void shellQuoteSurvivesQuotes() {
         assertThat(RemoteCommandService.shellQuote("Bob's lab")).isEqualTo("'Bob'\\''s lab'");
     }
+
+    @Test
+    void composeImagesAreListedOnce() {
+        String yaml = "services:\n  a:\n    image: nginx:1.27\n  b:\n    image: postgres:17\n  c:\n    image: nginx:1.27\n  d:\n    build: .\n";
+        assertThat(DockerService.composeImages(yaml)).containsExactly("nginx:1.27", "postgres:17");
+        assertThat(DockerService.composeImages("not: [yaml")).isEmpty();
+    }
+
+    @Test
+    void imageChecksOverSshAreParsed() {
+        var check = DockerService.parseImageCheck("+sha256:abc nginx:1.27\n- postgres:17\n");
+        assertThat(check.present()).containsEntry("nginx:1.27", "sha256:abc");
+        assertThat(check.missing()).containsExactly("postgres:17");
+    }
 }
