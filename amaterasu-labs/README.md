@@ -21,7 +21,8 @@ The flags in this repository are stand-ins (`AMATERASU{mock_...}`).
 ## How a lab is built
 
 - One service carries the label `amaterasu.bastion: "true"` and runs sshd on port 22. The agent publishes only that port, on the server's player address; the lab file has no `ports`.
-- The bastion's login comes from `AMATERASU_USER` (default `player`) and `AMATERASU_PASSWORD`, which the agent sets per copy. The entrypoint creates the user, or renames an image's built-in `player`, and sets the password; without a password the account stays locked.
+- The bastion's login comes from `AMATERASU_USER` (default `player`) and `AMATERASU_PASSWORD`, which the agent sets per copy. The entrypoint creates the user, or renames an image's built-in `player` with its home and crontab, and sets the password; without a password the account stays locked. Names may use letters, digits, `.`, `_` and `-`; system accounts such as `root` are refused. sshd answers about a second after the container starts.
+- The agent ([API](../amaterasu-docker-agent/API.md)) adds the access network, publishes the bastion on the server's player address from `AGENT_BASTION_PORTS` (22000-22999), and makes every network internal even if a lab forgets.
 - Every lab network is `internal: true`, so nothing in a lab reaches the internet, the event networks or another copy. The bastion also joins the access network the agent adds.
 - No `privileged`, host networking, devices, extra capabilities or host bind mounts.
 - Images are never pulled at the event: every image is built here, from base images pinned by exact tag (`debian:trixie-20261123-slim`, `alpine:3.23.8`).

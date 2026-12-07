@@ -4,8 +4,12 @@ set -eu
 
 user="${AMATERASU_USER:-player}"
 case "$user" in
-  "" | -* | *[!a-z0-9_-]*) echo "AMATERASU_USER must be lower-case letters, digits, _ or -" >&2; exit 1 ;;
+  "" | -* | *[!A-Za-z0-9._-]*) echo "AMATERASU_USER may only hold letters, digits, '.', '_' and '-'" >&2; exit 1 ;;
 esac
+if id "$user" >/dev/null 2>&1 && [ "$(id -u "$user")" -lt 1000 ]; then
+  echo "AMATERASU_USER $user is a system account" >&2
+  exit 1
+fi
 
 if ! id "$user" >/dev/null 2>&1; then
   if id player >/dev/null 2>&1; then
@@ -17,6 +21,10 @@ if ! id "$user" >/dev/null 2>&1; then
   fi
 fi
 
+case "${AMATERASU_PASSWORD:-}" in
+  *"
+"*) echo "AMATERASU_PASSWORD may not hold a line break" >&2; exit 1 ;;
+esac
 if [ -n "${AMATERASU_PASSWORD:-}" ]; then
   printf '%s:%s\n' "$user" "$AMATERASU_PASSWORD" | chpasswd
 else
