@@ -1,0 +1,12 @@
+services:
+  bastion:
+    image: amaterasu-labs/linux-box-hunt:1.0
+    hostname: hunt
+    labels:
+      amaterasu.bastion: "true"
+    networks:
+      - lab
+
+networks:
+  lab:
+    internal: true

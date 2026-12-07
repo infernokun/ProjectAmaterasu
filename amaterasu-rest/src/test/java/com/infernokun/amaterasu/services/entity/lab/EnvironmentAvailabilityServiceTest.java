@@ -10,6 +10,8 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.alt.DockerHostClient;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,10 +23,16 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -36,6 +44,8 @@ class EnvironmentAvailabilityServiceTest {
     private final LabService labs = mock(LabService.class);
     private final LabTrackerService trackers = mock(LabTrackerService.class);
     private final ProxmoxService proxmox = mock(ProxmoxService.class);
+    private final DockerHosts dockerHosts = mock(DockerHosts.class);
+    private final DockerHostClient dockerClient = mock(DockerHostClient.class);
     private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-04T10:00:00Z"));
     private EnvironmentAvailabilityService availability;
 
@@ -53,7 +63,7 @@ class EnvironmentAvailabilityServiceTest {
             public Clock withZone(java.time.ZoneId zone) { return this; }
             public Instant instant() { return now.get(); }
         };
-        availability = new EnvironmentAvailabilityService(servers, labs, trackers, proxmox, clock, null, 1, true);
+        availability = new EnvironmentAvailabilityService(servers, labs, trackers, proxmox, dockerHosts, clock, null, 1, true);
         mock = server("s1", "proxmox-mock", ServerType.PROXMOX, LabStatus.ACTIVE, 8);
         proxmox2 = server("s2", "proxmox2", ServerType.PROXMOX, LabStatus.ACTIVE, 30);
         docker = server("s3", "docker-01", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 16);
@@ -66,6 +76,7 @@ class EnvironmentAvailabilityServiceTest {
         when(proxmox.getVMs(mock)).thenReturn(List.of(template(9003, "tpl-bastion"), template(9004, "tpl-linux-hunt"),
                 template(9006, "tpl-git-01")));
         when(proxmox.getVMs(proxmox2)).thenReturn(List.of(template(9003, "tpl-bastion"), template(9004, "tpl-linux-hunt")));
+        when(dockerHosts.client(any())).thenReturn(dockerClient);
     }
 
     private RemoteServer server(String id, String name, ServerType type, LabStatus status, float freeGb) {
@@ -292,7 +303,7 @@ class EnvironmentAvailabilityServiceTest {
     void withTheCheckOffCopiesStillSpreadButNothingIsRefused() {
         Clock clock = Clock.fixed(now.get(), ZoneOffset.UTC);
         EnvironmentAvailabilityService unchecked = new EnvironmentAvailabilityService(servers, labs, trackers, proxmox,
-                clock, null, 1, false);
+                dockerHosts, clock, null, 1, false);
         sizedTemplates();
         free(mock, 2);
         free(proxmox2, 3);
@@ -315,5 +326,109 @@ class EnvironmentAvailabilityServiceTest {
         assertThat(EnvironmentAvailabilityService.gb(3)).isEqualTo("3 GB");
         assertThat(EnvironmentAvailabilityService.gb(1.44)).isEqualTo("1.4 GB");
         assertThat(EnvironmentAvailabilityService.gb(0.25)).isEqualTo("0.3 GB");
+    }
+
+    private void composeUses(String... images) {
+        StringBuilder yaml = new StringBuilder("services:\n");
+        for (int i = 0; i < images.length; i++) {
+            yaml.append("  s").append(i).append(":\n    image: ").append(images[i]).append("\n");
+        }
+        compose.setComposeContent(yaml.toString());
+    }
+
+    private void hostHas(RemoteServer host, String... images) {
+        Map<String, String> present = new LinkedHashMap<>();
+        for (String image : images) {
+            present.put(image, "sha256:" + image.hashCode());
+        }
+        when(dockerClient.checkImages(eq(host), anyCollection())).thenAnswer(call -> {
+            Collection<String> asked = call.getArgument(1);
+            return new DockerHostClient.ImageCheck(present, asked.stream().filter(i -> !present.containsKey(i)).toList());
+        });
+    }
+
+    @Test
+    void aComposeEnvironmentNeedsEveryImageOnTheHost() {
+        composeUses("nginx:1.27", "postgres:17");
+        hostHas(docker, "nginx:1.27");
+
+        ServerAvailability.Fit fit = availability.fit(compose, docker);
+
+        assertThat(fit.fit()).isEqualTo(EnvironmentFit.MISSING_IMAGES);
+        assertThat(fit.images()).containsExactly("nginx:1.27");
+        assertThat(fit.missingImages()).containsExactly("postgres:17");
+        assertThat(availability.placement(compose)).isEmpty();
+        assertThat(availability.whyNoServer(compose)).isEqualTo("No online Docker host has every image Web shop needs: "
+                + "docker-01 is missing postgres:17. Load them on a host; hosts never pull.");
+    }
+
+    @Test
+    void aHostWithEveryImageIsReadyAndChosen() {
+        composeUses("nginx:1.27", "postgres:17");
+        hostHas(docker, "nginx:1.27", "postgres:17", "redis:8");
+
+        assertThat(availability.fit(compose, docker).fit()).isEqualTo(EnvironmentFit.READY);
+        assertThat(availability.placement(compose)).contains(docker);
+        assertThat(availability.whyNoServer(compose)).isNull();
+    }
+
+    @Test
+    void placementAndHoldsSkipAHostMissingAnImageWhateverItsFreeMemory() {
+        RemoteServer roomy = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 64);
+        when(servers.findAllServers()).thenReturn(List.of(roomy, docker));
+        composeUses("nginx:1.27", "postgres:17");
+        hostHas(docker, "nginx:1.27", "postgres:17");
+        hostHas(roomy, "nginx:1.27");
+
+        assertThat(availability.placement(compose)).contains(docker);
+        for (int i = 0; i < 3; i++) {
+            EnvironmentAvailabilityService.Placement placement = availability.reserve(compose, null);
+            assertThat(placement.server()).isEqualTo(docker);
+            assertThat(placement.reservation()).isNotNull();
+        }
+
+        EnvironmentAvailabilityService.Placement asked = availability.reserve(compose, roomy);
+        assertThat(asked.server()).isNull();
+        assertThat(asked.reservation()).isNull();
+        assertThat(asked.problem()).isEqualTo("docker-02 does not have postgres:17, which Web shop needs. "
+                + "Load it on the host; hosts never pull.");
+        assertThat(availability.reserve(compose, docker).server()).isEqualTo(docker);
+    }
+
+    @Test
+    void imagesAreReadOncePerMinuteAndAfterACheck() {
+        composeUses("nginx:1.27");
+        hostHas(docker, "nginx:1.27");
+
+        availability.fit(compose, docker);
+        availability.fit(compose, docker);
+        verify(dockerClient, times(1)).checkImages(eq(docker), anyCollection());
+
+        now.set(now.get().plus(Duration.ofSeconds(61)));
+        availability.fit(compose, docker);
+        availability.forget(docker.getId());
+        availability.fit(compose, docker);
+        verify(dockerClient, times(3)).checkImages(eq(docker), anyCollection());
+    }
+
+    @Test
+    void aHostWhoseImagesCannotBeReadIsStillTried() {
+        composeUses("nginx:1.27");
+        when(dockerClient.checkImages(eq(docker), anyCollection())).thenThrow(new IllegalStateException("agent down"));
+
+        ServerAvailability.Fit fit = availability.fit(compose, docker);
+
+        assertThat(fit.fit()).isEqualTo(EnvironmentFit.UNKNOWN);
+        assertThat(fit.note()).contains("agent down");
+        assertThat(availability.placement(compose)).contains(docker);
+    }
+
+    @Test
+    void aComposeEnvironmentThatIsNotReadyIsNotCheckedForImages() {
+        composeUses("nginx:1.27");
+        compose.setReady(false);
+
+        assertThat(availability.fit(compose, docker).fit()).isEqualTo(EnvironmentFit.NOT_READY);
+        verify(dockerClient, times(0)).checkImages(any(), anyCollection());
     }
 }

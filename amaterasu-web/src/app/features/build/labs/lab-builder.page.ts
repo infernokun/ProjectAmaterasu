@@ -11,7 +11,7 @@ import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
-import { address, serverHealth } from '../../admin/servers/server-health';
+import { address, serverHealth, serverKindLabel } from '../../admin/servers/server-health';
 import { Server, ServersService } from '../../admin/servers/servers.service';
 import { fitCell } from '../../admin/servers/availability';
 import { BuilderType, LabBuilderStore } from './lab-builder.store';
@@ -63,7 +63,7 @@ export class LabBuilderPage {
     return servers.flatMap(server => server.environments
       .filter(fit => fit.labId === labId && fit.fit !== 'WRONG_TYPE')
       .map(fit => ({ serverId: server.serverId, serverName: server.serverName, ready: fit.fit === 'READY' && !server.noNewLabs,
-        cell: fitCell(fit, server) })))
+        cell: fitCell(fit, server), missingImages: fit.fit === 'MISSING_IMAGES' ? fit.missingImages ?? [] : [] })))
       .sort((a, b) => Number(b.ready) - Number(a.ready) || a.serverName.localeCompare(b.serverName));
   });
   protected readonly serverName = computed(() => this.store.server()?.name ?? 'a server');
@@ -180,7 +180,7 @@ export class LabBuilderPage {
 
   protected serverOption(server: Server): string {
     const health = serverHealth(server);
-    const kind = server.serverType === 'PROXMOX' ? 'Proxmox node' : 'Docker host';
+    const kind = serverKindLabel(server);
     return `${server.name} (${health.online ? kind : health.label.toLowerCase()})`;
   }
 

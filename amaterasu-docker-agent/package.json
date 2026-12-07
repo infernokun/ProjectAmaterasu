@@ -1,0 +1,11 @@
+{
+  "name": "amaterasu-docker-agent",
+  "version": "0.1.0",
+  "description": "Runs Amaterasu lab copies on a Docker host",
+  "scripts": {
+    "venv:init": "uv venv && uv pip install --require-hashes -r requirements.txt",
+    "start": "uv run --no-project python main.py",
+    "test": "uv run --no-project python -m unittest discover -s tests -t .",
+    "docker:build": "export PROJECT=$(jq -r .name package.json) VERSION=$(jq -r .version package.json) && docker buildx build --pull --build-arg GIT_SHA=$(git rev-parse --short HEAD) -t infernokun/$PROJECT:$VERSION -t infernokun/$PROJECT:latest ."
+  }
+}

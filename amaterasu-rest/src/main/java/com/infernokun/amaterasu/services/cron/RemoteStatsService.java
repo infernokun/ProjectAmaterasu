@@ -8,6 +8,7 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
+import com.infernokun.amaterasu.services.alt.AgentDockerClient;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
 import com.infernokun.amaterasu.services.alt.RemoteCommandService;
@@ -42,6 +43,7 @@ public class RemoteStatsService extends BaseService {
     private final ObjectMapper objectMapper;
     private final AmaterasuConfig amaterasuConfig;
     private final ProxmoxService proxmoxService;
+    private final AgentDockerClient agentDockerClient;
     private String scriptContentBase64;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
@@ -50,7 +52,7 @@ public class RemoteStatsService extends BaseService {
             RemoteCommandService remoteCommandService,
             RemoteServerStatsRepository remoteServerStatsRepository,
             ObjectMapper objectMapper,
-            AmaterasuConfig amaterasuConfig, ProxmoxService proxmoxService) {
+            AmaterasuConfig amaterasuConfig, ProxmoxService proxmoxService, AgentDockerClient agentDockerClient) {
         this.remoteServerService = remoteServerService;
         this.remoteServerStatsService = remoteServerStatsService;
         this.remoteCommandService = remoteCommandService;
@@ -58,6 +60,7 @@ public class RemoteStatsService extends BaseService {
         this.objectMapper = objectMapper;
         this.amaterasuConfig = amaterasuConfig;
         this.proxmoxService = proxmoxService;
+        this.agentDockerClient = agentDockerClient;
     }
 
     @PostConstruct
@@ -92,8 +95,14 @@ public class RemoteStatsService extends BaseService {
     private void processStats(RemoteServer server) {
         try {
             switch(server.getServerType()) {
-                case DOCKER_HOST -> processDockerServerStats(server);
-                case PROXMOX -> processProxmoxServerStats(server);
+                case DOCKER_HOST -> {
+                    if (RemoteServer.usesAgent(server)) {
+                        applyFreshStats(server, agentDockerClient.nodeStats(server));
+                    } else {
+                        processDockerServerStats(server);
+                    }
+                }
+                case PROXMOX -> applyFreshStats(server, proxmoxService.nodeStats(server));
                 default -> LOGGER.error("Unsupported server type: {}", server.getServerType());
             }
         } catch (Exception e) {
@@ -101,13 +110,12 @@ public class RemoteStatsService extends BaseService {
         }
     }
 
-    private void processProxmoxServerStats(RemoteServer proxmoxServer) {
-        // Checked before looking for a stats row, so a new server's first row holds a real answer
-        RemoteServerStats fresh = proxmoxService.nodeStats(proxmoxServer);
-        saveStats(proxmoxServer, fresh, stats -> updateProxmoxStats(stats, fresh, proxmoxServer));
+    /** Stores a check made before looking for the stats row, so a new server's first row holds a real answer. */
+    private void applyFreshStats(RemoteServer server, RemoteServerStats fresh) {
+        saveStats(server, fresh, stats -> updateFreshStats(stats, fresh, server));
     }
 
-    private void updateProxmoxStats(RemoteServerStats stats, RemoteServerStats fresh, RemoteServer proxmoxServer) {
+    private void updateFreshStats(RemoteServerStats stats, RemoteServerStats fresh, RemoteServer server) {
         stats.setUpdatedAt(LocalDateTime.now());
         stats.setStatus(fresh.getStatus());
         stats.setWarning(fresh.getWarning());
@@ -115,6 +123,12 @@ public class RemoteStatsService extends BaseService {
         stats.setOsName(fresh.getOsName());
         if (fresh.getOsVersion() != null) {
             stats.setOsVersion(fresh.getOsVersion());
+        }
+        if (fresh.getAgentVersion() != null || fresh.getTlsFingerprint() != null) {
+            stats.setAgentVersion(fresh.getAgentVersion());
+            stats.setDockerVersion(fresh.getDockerVersion());
+            stats.setComposeVersion(fresh.getComposeVersion());
+            stats.setTlsFingerprint(fresh.getTlsFingerprint());
         }
         if (fresh.getTotalRam() > 0) {
             stats.setCpu(fresh.getCpu());
@@ -127,7 +141,7 @@ public class RemoteStatsService extends BaseService {
             stats.setAvailableDiskSpace(fresh.getAvailableDiskSpace());
             stats.setUptime(fresh.getUptime());
         }
-        LOGGER.debug("Updating stats for Proxmox server {}: status={}", proxmoxServer.getId(), stats.getStatus());
+        LOGGER.debug("Updating stats for server {}: status={}", server.getId(), stats.getStatus());
         remoteServerStatsService.updateStats(stats);
     }
 

@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.models.entities.lab;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infernokun.amaterasu.models.entities.StoredObject;
@@ -32,6 +33,14 @@ public class Lab extends StoredObject {
     @Builder.Default
     private boolean ready = false;
     private String dockerFile;
+    /**
+     * The compose file as uploaded, sent to whichever Docker host starts a copy. Labs saved before it was
+     * stored here have only the copy on the host they were uploaded to; LabComposeService copies it in.
+     * Never serialized: it can hold answers.
+     */
+    @JsonIgnore
+    @Column(columnDefinition = "TEXT")
+    private String composeContent;
     @Builder.Default
     @Column(columnDefinition = "TEXT")
     @Convert(converter = IntegerListConverter.class)

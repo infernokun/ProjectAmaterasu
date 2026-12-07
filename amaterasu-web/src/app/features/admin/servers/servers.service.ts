@@ -30,7 +30,15 @@ export interface ServerStats {
   /** Why the last check failed, or what an online server cannot do yet. */
   warning?: string | null;
   updatedAt?: string | null;
+  /** Agent hosts: what the agent reported at the last check. */
+  agentVersion?: string | null;
+  dockerVersion?: string | null;
+  composeVersion?: string | null;
+  tlsFingerprint?: string | null;
 }
+
+/** How the API reaches a Docker host. */
+export type DockerConnection = 'SSH' | 'AGENT';
 
 export interface Server {
   id: string;
@@ -38,10 +46,20 @@ export interface Server {
   ipAddress: string;
   port: number | null;
   serverType: ServerType;
+  /** Docker hosts only; null for Proxmox nodes. */
+  dockerConnection: DockerConnection | null;
   nodeName?: string | null;
   /** An admin stopped new labs here; labs already on it keep running. */
   noNewLabs: boolean;
   stats: ServerStats | null;
+}
+
+/** An image loaded on a Docker host. Size in bytes, when the host says. */
+export interface DockerImage {
+  id: string;
+  repoTags: string[];
+  size: number | null;
+  created: string | null;
 }
 
 /** A team's lab deployed on a server. */
@@ -61,6 +79,7 @@ export interface Deployment {
 
 export interface NewServer {
   serverType: ServerType;
+  dockerConnection?: DockerConnection;
   name: string;
   ipAddress: string;
   port: number;
@@ -88,6 +107,7 @@ export interface ServerSettings {
   nodeName: string | null;
   hasPassword: boolean;
   hasApiToken: boolean;
+  dockerConnection: DockerConnection | null;
 }
 
 /** Changes to a saved server. Leave password and apiToken out to keep the stored ones. */
@@ -155,6 +175,11 @@ export class ServersService {
     return this.http.put<ApiResponse<any>>(this.url(`/remote-server/${serverId}/new-labs`), { allowed }).pipe(map(r => toServer(r.data)));
   }
 
+  /** The images loaded on a Docker host. */
+  images(serverId: string): Observable<DockerImage[]> {
+    return this.http.get<ApiResponse<DockerImage[]>>(this.url(`/remote-server/${serverId}/images`)).pipe(map(r => r.data ?? []));
+  }
+
   check(serverId: string): Observable<Server> {
     return this.http.post<ApiResponse<any>>(this.url(`/remote-server/${serverId}/check`), {}).pipe(map(r => toServer(r.data)));
   }
@@ -180,6 +205,7 @@ export function toServer(raw: any): Server {
     ipAddress: raw.ipAddress ?? '',
     port: raw.port ?? null,
     serverType: raw.serverType,
+    dockerConnection: raw.serverType === ServerType.DOCKER_HOST ? (raw.dockerConnection === 'AGENT' ? 'AGENT' : 'SSH') : null,
     nodeName: raw.nodeName,
     noNewLabs: !!raw.noNewLabs,
     stats: stats ? {
@@ -198,6 +224,10 @@ export function toServer(raw: any): Server {
       uptime: stats.uptime ?? 0,
       warning: stats.warning ?? null,
       updatedAt: stats.updatedAt ?? null,
+      agentVersion: stats.agentVersion ?? null,
+      dockerVersion: stats.dockerVersion ?? null,
+      composeVersion: stats.composeVersion ?? null,
+      tlsFingerprint: stats.tlsFingerprint ?? null,
     } : null,
   };
 }

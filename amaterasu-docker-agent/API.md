@@ -1,0 +1,370 @@
+# Amaterasu Docker agent: API v1
+
+The agent runs on each Docker lab host and is the only thing the Amaterasu API talks to on it. It
+runs Compose projects for lab copies, reports the host's stats and images, and opens a terminal into a
+lab container. It never pulls or builds images: everything a lab uses must already be loaded (`docker
+load`, or `POST /v1/images/load`).
+
+- Base URL: `https://<management address>:8443` (`AGENT_LISTEN`, `AGENT_PORT`).
+- TLS with a self-signed certificate made on first start, or one you provide. Its SHA-256 fingerprint is
+  logged at start and returned by `/v1/health`.
+- Every `/v1` call needs `Authorization: Bearer <token>`. A missing or wrong token gets `401`.
+- Request and response bodies are JSON (`application/json`) except image load (a tar) and the exec
+  websocket.
+- Field names are camelCase to match the Amaterasu API's models.
+
+## Errors
+
+Every error has the same body:
+
+```json
+{"error": {"code": "policy_violation", "message": "Compose file breaks the agent's policy", "details": ["service web: privileged is not allowed"]}}
+```
+
+| HTTP | `code` | When |
+| ---- | ------ | ---- |
+| 400 | `bad_request` | Malformed JSON, missing field, invalid project id, path or service name |
+| 401 | `unauthorized` | No or wrong bearer token |
+| 404 | `not_found` | Unknown project (on calls other than `DELETE`), service or route |
+| 409 | `images_missing` | `details` lists the image references not on this host |
+| 409 | `conflict` | The project name belongs to Compose containers the agent did not create |
+| 413 | `too_large` | A JSON body over `AGENT_MAX_JSON_MB` (default 64) |
+| 422 | `policy_violation` | The compose file breaks the [policy](#compose-policy); `details` lists each problem |
+| 422 | `invalid_compose` | Not YAML, or `docker compose config` rejects it; `details` has its output |
+| 502 | `docker_error` | A docker command failed; `details` has the last lines of its output |
+| 503 | `docker_unavailable` | The docker CLI could not be started (not installed, or not executable) |
+| 504 | `timeout` | A docker command ran past its timeout and was killed. Safe to retry |
+
+Calls on one project are serialized: a second call waits for the first rather than failing. Every lab
+call is safe to repeat: `up` on a running copy changes nothing, `down` on a copy that is gone answers
+`200` with `"removed": false`.
+
+## Health and host
+
+### `GET /healthz`
+
+No auth; for the container health check. `200 {"status": "ok"}`.
+
+### `GET /v1/health`
+
+```json
+{
+  "status": "ok",
+  "agent": {"version": "0.1.0", "revision": "abc1234"},
+  "docker": {"version": "29.9.2", "apiVersion": "1.56", "os": "Debian GNU/Linux 13 (trixie)", "kernel": "6.12.48+deb13-amd64", "hostname": "lab-1"},
+  "compose": {"version": "5.7.1"},
+  "tls": {"fingerprintSha256": "AB:CD:..."},
+  "bastion": {"address": "192.168.20.11", "ports": "22000-22999"},
+  "managedProjects": 3
+}
+```
+
+`status` is `"ok"`, or `"degraded"` with `problems: [...]` when the Docker daemon does not answer.
+`bastion` is `null` when `AGENT_PLAYER_ADDRESS` is not set.
+
+### `GET /v1/stats`
+
+The host's resources, in the units of the Amaterasu API's `RemoteServerStats` (what the SSH stats script
+and the Proxmox node check report), plus exact byte counts:
+
+```json
+{
+  "hostname": "lab-1", "osName": "Debian GNU/Linux", "osVersion": "13",
+  "cpu": 8, "cpuUsagePercent": 12.5,
+  "totalRam": 31.2, "availableRam": 27.9, "usedRam": 3.3,
+  "totalDiskSpace": 467.9, "availableDiskSpace": 401.2, "usedDiskSpace": 66.7,
+  "uptime": 86400,
+  "bytes": {"totalRam": 33500000000, "availableRam": 29900000000, "totalDisk": 502400000000, "availableDisk": 430800000000}
+}
+```
+
+- RAM and disk are GiB (bytes / 1024³) with one decimal. RAM is `MemTotal`/`MemAvailable` of the host;
+  disk is the filesystem holding `AGENT_DATA_DIR` (set it to a path on the disk Docker uses).
+- `cpu` is the host's CPU count; `cpuUsagePercent` is measured over one second; `uptime` is seconds.
+
+## Images
+
+### `GET /v1/images`
+
+```json
+{"images": [{"id": "sha256:…", "repoTags": ["nginx:1.27-alpine"], "size": 52300000, "created": "2026-10-01T12:00:00Z"}]}
+```
+
+`size` is bytes. Untagged images are listed with `repoTags: []`.
+
+### `POST /v1/images/check`
+
+Which of these references are on the host. References are resolved as Docker does (`nginx` is
+`nginx:latest`).
+
+```json
+{"images": ["nginx:1.27-alpine", "ghcr.io/acme/target:2"]}
+```
+
+```json
+{"present": {"nginx:1.27-alpine": "sha256:…"}, "missing": ["ghcr.io/acme/target:2"]}
+```
+
+### `POST /v1/images/load`
+
+Body: the output of `docker save` (`Content-Type: application/x-tar`, optionally gzip-compressed),
+streamed into `docker load`. Times out after `AGENT_LOAD_TIMEOUT` (default 1800 s).
+
+```json
+{"loaded": ["nginx:1.27-alpine"]}
+```
+
+## Compose validation
+
+### `POST /v1/compose/validate`
+
+Checks a compose file the way `PUT /v1/labs/{project}` would, without creating anything: the policy,
+`docker compose config`, and whether its images are on this host. Used for a lab's readiness check.
+
+```json
+{"compose": "services:\n  web:\n    image: nginx:1.27-alpine\n"}
+```
+
+```json
+{"valid": true, "errors": [], "warnings": ["service web: ports dropped; only the agent publishes ports"],
+ "images": ["nginx:1.27-alpine"], "missingImages": []}
+```
+
+`valid` is false when the policy or `docker compose config` rejects the file; missing images are
+reported but do not make it invalid (they can be loaded later). Always `200` for a well-formed request.
+
+## Labs
+
+A lab copy is one Compose project. `{project}` is the copy's id (the Amaterasu lab tracker id):
+`^[a-z0-9][a-z0-9_-]{0,62}$`. The agent keeps each copy in `AGENT_DATA_DIR/labs/{project}/`:
+
+```
+compose.yaml   the file as submitted
+run.yaml       the rewritten file the agent runs
+meta.json      created time, bastion service and port
+files/         bind-mount sources and extra files
+```
+
+### `GET /v1/labs`
+
+Every project the agent manages, from its state directory and from containers labelled
+`amaterasu.managed=true` (so a copy whose directory was lost still shows and can be removed).
+
+```json
+{"labs": [{"project": "3f6c…", "state": "running", "services": 3, "running": 3, "createdAt": "2026-12-07T19:00:00Z", "bastion": null}]}
+```
+
+### `PUT /v1/labs/{project}`
+
+Creates or replaces a copy's files. Does not start anything; call `up` next.
+
+```json
+{
+  "compose": "services:\n  web:\n    image: nginx:1.27-alpine\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n",
+  "files": [{"path": "site/index.html", "content": "PGgxPkhpPC9oMT4=", "mode": "0644"}],
+  "bastion": {"user": "team-red", "password": "…"}
+}
+```
+
+- `compose` (required): the lab's compose file as written by its author.
+- `files` (optional): extra files, `content` base64, `path` relative to the compose file's directory (the
+  namespace of its relative bind mounts, see [rewrite](#what-the-agent-changes)). No `..`, no absolute
+  paths. `mode` defaults to `0644`.
+- `bastion` (optional): per-copy credentials for the bastion service, see [bastion](#bastion-contract).
+
+`200` with the same body as `GET /v1/labs/{project}` plus `warnings`. Replacing a running copy rewrites
+its files only; the running containers change at the next `up`. Images are not checked here.
+
+### `POST /v1/labs/{project}/up`
+
+Starts the copy to match its files: `docker compose up -d --pull never --remove-orphans`. Before it runs,
+every image is checked; any missing gives `409 images_missing` and nothing starts. Waits until every
+container has been started (not for health checks), up to `AGENT_UP_TIMEOUT` (default 300 s).
+`200` with the copy's status.
+
+### `POST /v1/labs/{project}/stop`
+
+Pauses: `docker compose stop`. Containers, volumes and files stay. `200` with status.
+
+### `POST /v1/labs/{project}/start`
+
+Resumes a paused copy without recreating anything: `docker compose up -d --no-recreate --pull never`
+(so a container removed by hand comes back too). `200` with status.
+
+### `DELETE /v1/labs/{project}`
+
+Removes the copy: containers, its networks and volumes (`down -v --remove-orphans`), then its directory.
+Also removes leftover containers, networks and volumes labelled with the project when the directory is
+gone. `200 {"project": "…", "removed": true}`; `"removed": false` when there was nothing to remove.
+
+### `GET /v1/labs/{project}`
+
+Status. `404` when the agent knows nothing of the project.
+
+```json
+{
+  "project": "3f6c…",
+  "state": "running",
+  "dir": "/var/lib/amaterasu-agent/labs/3f6c…",
+  "filesDir": "/var/lib/amaterasu-agent/labs/3f6c…/files",
+  "services": [
+    {"name": "3f6c…-web-1", "state": "running", "service": "web", "image": "nginx:1.27-alpine",
+     "ports": ["80/tcp"], "volumes": [{"hostVolume": "/var/lib/amaterasu-agent/labs/3f6c…/files/site", "containerVolume": "/usr/share/nginx/html"}],
+     "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"], "health": null}
+  ],
+  "bastion": {"service": "bastion", "address": "192.168.20.11", "port": 22004},
+  "createdAt": "2026-12-07T19:00:00Z"
+}
+```
+
+- `services` has the shape of the Amaterasu API's `DockerServiceInfo` (`name`, `state`, `service`,
+  `image`, `ports`, `volumes`, `ipAddresses`, `networks`), plus `health` (`healthy`, `unhealthy`,
+  `starting` or `null`).
+- `state`: `created` (files only, never started), `running` (all running), `partial` (some running),
+  `stopped` (containers exist, none running), `missing` (files but no containers after a start).
+
+### `GET /v1/labs/{project}/logs?service=web&tail=200`
+
+`service` omitted or `all` for every service; `tail` defaults to 1000, at most 10000.
+`200 {"logs": "…"}` (no colours, prefixed with the service name as `docker compose logs` does).
+
+### `POST /v1/labs/{project}/restart`
+
+```json
+{"services": ["web"]}
+```
+
+An empty list restarts every service. `200` with status.
+
+### `PUT /v1/labs/{project}/files`
+
+Writes files into a copy, for example a config a team changed, and optionally restarts services.
+
+```json
+{"files": [{"path": "site/index.html", "content": "…"}], "restart": ["web"]}
+```
+
+`path` is relative to `filesDir`, or absolute inside it (as a status `hostVolume` reports it). The agent
+refuses to write through symlinks. `200` with status.
+
+### `GET /v1/labs/{project}/compose`
+
+The copy's files: `compose` as submitted and `run` as the agent runs it, with the bastion password
+replaced by `********`. `404` before the first `PUT`.
+
+```json
+{"compose": "services:\n  web: …", "run": "services:\n  web: …"}
+```
+
+### `GET /v1/labs/{project}/exec?service=web&cmd=/bin/sh&user=` (websocket)
+
+A terminal into the first running container of `service`, via `docker exec -it` on a pseudo-terminal.
+The token goes in the `Authorization` header, or, for browsers that cannot set headers, as the
+websocket subprotocol `bearer.<token>` (`Sec-WebSocket-Protocol`).
+
+- Server to client: binary frames with terminal output.
+- Client to server: binary or text frames with keystrokes, except a text frame that is a JSON object
+  with a `type`: `{"type": "resize", "cols": 120, "rows": 40}`.
+- `cmd` defaults to `/bin/sh`; it is split on spaces, not run through a shell.
+- The socket closes with code 1000 when the process exits; before that a text frame
+  `{"type": "exit", "code": 0}` is sent. A missing service or container closes with 4404, a failed exec
+  with 4500.
+
+## What the agent changes
+
+`run.yaml` is the submitted file with these changes, applied before the policy check:
+
+- `ports` are dropped from every service; only the bastion port the agent assigns is published.
+- `container_name` is dropped, and `name` on volumes and networks, so copies don't collide.
+- Bind-mount sources move into `files/`: `./x` and `x` to `files/x`, `/abs/path` to `files/_root/abs/path`,
+  `~/x` to `files/_home/x`; `..` segments are dropped. A missing source is created as an empty file when
+  its last segment has an extension, else as a directory (as the SSH path does today).
+- Every service gets `pull_policy: never` and the labels `amaterasu.managed=true` and
+  `amaterasu.tracker=<project>`; so do networks and volumes.
+- Every network is made `internal: true` (no route out of the host), including `default` when a service
+  uses it (unless `AGENT_ISOLATE_NETWORKS=false`).
+- The bastion service gets its port, its credentials and the access network (below).
+
+## Compose policy
+
+Defence in depth: the Amaterasu API only sends compose files that admins wrote, but the agent holds the
+host's Docker socket, so it refuses anything that would give a container the host. Each problem is
+listed in `details`; the file is refused as a whole.
+
+| Refused | Why |
+| ------- | --- |
+| `privileged: true` | Full host access |
+| `network_mode`, `pid`, `ipc`, `uts`, `userns_mode`, `cgroup` set to `host` or `container:…` | Shares a host or foreign namespace (`network_mode: service:x` and `none` are fine) |
+| `devices`, `device_cgroup_rules` | Host devices |
+| `cap_add` beyond the allowlist | Default allowlist: Docker's default capabilities plus `NET_ADMIN` and `SYS_PTRACE` (namespaced). Extend with `AGENT_CAP_ALLOWLIST` |
+| `security_opt` with `unconfined` or `label:disable`/`label=disable` | Drops seccomp, AppArmor or SELinux |
+| `cgroup_parent`, `runtime` other than `runc` | Escapes resource accounting or sandboxing |
+| A bind mount whose rewritten source is outside the copy's `files/` | Host files |
+| Any mount of `docker.sock` (or `/var/run/docker*`, `/run/docker*`, `/run/containerd*`) | Host root via the Docker API |
+| `type: npipe`, `type: cluster`, `type: image` mounts | Not supported |
+| `volumes_from` a `container:…` | Another project's data |
+| `external_links`, `extends` with `file`, top-level `include` | Reaches outside the project |
+| `build` | Offline hosts never build; use a loaded image |
+| `env_file`, `secrets`/`configs` with `file` or `environment` outside `files/` | Reads files on the host (the agent's token among them) |
+| Volumes with a `driver` other than `local` or with `driver_opts` | `local` with `o: bind` mounts any host path |
+| Networks with a `driver` other than `bridge`, with `driver_opts`, or `external` (volumes too) | `macvlan`/`ipvlan` put containers on the host's networks |
+| `ipam` subnets that overlap `AGENT_RESERVED_SUBNETS` (default `192.168.10.0/24,192.168.20.0/24`) | The event's management and player networks |
+| `labels` that set `amaterasu.managed` or `amaterasu.tracker` | Reserved for the agent |
+| A service without `image` | Nothing to run |
+
+Not refused, worth knowing: `cap_add` within the allowlist, `sysctls` (Docker only allows namespaced
+ones), `tmpfs`, named volumes, fixed `ipam` subnets outside the reserved ranges (two copies of a lab with a
+fixed subnet cannot run on one host).
+
+## Bastion contract
+
+For the follow-up bastion PR; the agent side is implemented.
+
+- A lab's entry service is labelled `amaterasu.bastion: "true"` and runs sshd on container port 22.
+  At most one service per lab may carry it.
+- When `AGENT_PLAYER_ADDRESS` (the host's player-network address) is set, the agent publishes **only**
+  that service's port 22, on that address, on a free port from `AGENT_BASTION_PORTS` (default
+  `22000-22999`). The port is chosen at `PUT`, kept in `meta.json` across `stop`/`start` and replaces,
+  and freed at `DELETE`. Status reports it as `bastion: {service, address, port}`.
+- Without `AGENT_PLAYER_ADDRESS` the label is ignored for publishing (status `bastion: null`).
+- Per-copy credentials from `PUT`'s `bastion` arrive in the bastion service as the environment variables
+  `AMATERASU_USER` and `AMATERASU_PASSWORD`; the image's entrypoint creates that user. Status never
+  returns the password.
+- Lab networks are `internal: true`. The bastion is also attached to an access network,
+  `amaterasu_access`, a bridge with `com.docker.network.bridge.enable_ip_masquerade: "false"`: published
+  connections reach it, but its packets to other networks leave with an unroutable source address, so it
+  cannot open connections to the host's networks. It can still reach the host's own addresses on that
+  bridge; the bastion PR should add a `DOCKER-USER`/`INPUT` rule if that matters.
+
+## Host requirements
+
+- Debian 13 with Docker Engine and the Compose plugin; images preloaded.
+- `/etc/docker/daemon.json` must keep Docker's networks clear of the event's management and player
+  networks (192.168.10.0/24 and 192.168.20.0/24), for example:
+
+  ```json
+  {"default-address-pools": [{"base": "10.200.0.0/16", "size": 24}]}
+  ```
+
+  then `systemctl restart docker`. Each lab network takes one /24, so this allows 256 networks.
+- The agent container needs `/var/run/docker.sock` and `AGENT_DATA_DIR` mounted at the same path on the
+  host and in the container (bind sources are host paths the daemon resolves). See `README.md`.
+
+## Configuration
+
+| Variable | Default | |
+| -------- | ------- | - |
+| `AGENT_LISTEN` | `0.0.0.0` | Address to listen on; set the host's management IP |
+| `AGENT_PORT` | `8443` | |
+| `AGENT_DATA_DIR` | `/var/lib/amaterasu-agent` | Lab copies; same path on host and container |
+| `AGENT_CONFIG_DIR` | `/config` | Certificate, key and generated token |
+| `AGENT_TOKEN` / `AGENT_TOKEN_FILE` | | The bearer token, or a file holding it. Neither: one is generated into `AGENT_CONFIG_DIR/token` (mode 600) on first start |
+| `AGENT_TLS_CERT` / `AGENT_TLS_KEY` | | Your own certificate; otherwise one is generated into `AGENT_CONFIG_DIR` |
+| `AGENT_TLS_SANS` | | Extra names/addresses for the generated certificate, comma-separated |
+| `AGENT_PLAYER_ADDRESS` | | Host address bastion ports are published on |
+| `AGENT_BASTION_PORTS` | `22000-22999` | |
+| `AGENT_ISOLATE_NETWORKS` | `true` | Make lab networks `internal` |
+| `AGENT_CAP_ALLOWLIST` | | Extra capabilities allowed in `cap_add`, comma-separated |
+| `AGENT_RESERVED_SUBNETS` | `192.168.10.0/24,192.168.20.0/24` | |
+| `AGENT_UP_TIMEOUT` / `AGENT_DOWN_TIMEOUT` / `AGENT_CMD_TIMEOUT` / `AGENT_LOAD_TIMEOUT` | `300` / `180` / `60` / `1800` | Seconds |
+| `AGENT_MAX_JSON_MB` | `64` | |

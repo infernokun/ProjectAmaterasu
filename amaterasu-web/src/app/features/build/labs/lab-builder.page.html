@@ -92,7 +92,7 @@
           <div class="card-head">
             <div>
               <h2 class="h2 mono" id="src-h">docker-compose.yml</h2>
-              <div class="small muted">Each team gets its own Compose project from this file</div>
+              <div class="small muted">Each team gets its own Compose project from this file, sent to the host it starts on</div>
             </div>
             <label class="btn sm">
               <app-icon name="upload" size="sm" />Upload file
@@ -102,7 +102,7 @@
           @if (store.composeLoad() === 'error') {
             <div class="pad-top">
               <div class="banner warn"><app-icon name="alert" />
-                <div>The saved file could not be read from {{ serverName() }}: {{ store.composeError() }} Paste or upload it to save a new copy there.</div>
+                <div>The saved file could not be loaded: {{ store.composeError() }} Paste or upload it and save, and Amaterasu keeps it from then on.</div>
               </div>
             </div>
           }
@@ -243,6 +243,9 @@
                 <span class="mono">{{ server.serverName }}</span>
                 <span class="chip" [class]="'s-' + server.cell.tone">{{ server.cell.label }}</span>
               </div>
+              @if (server.missingImages.length) {
+                <div class="small muted runs-note">Load {{ server.missingImages.join(', ') }} on {{ server.serverName }}; hosts never pull.</div>
+              }
             } @empty {
               <div class="small dim">No {{ store.isCompose() ? 'Docker host' : 'Proxmox node' }} yet.</div>
             }

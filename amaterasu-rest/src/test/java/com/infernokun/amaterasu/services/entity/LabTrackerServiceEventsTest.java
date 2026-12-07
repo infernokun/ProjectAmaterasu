@@ -4,8 +4,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
-import com.infernokun.amaterasu.services.alt.DockerService;
-import com.infernokun.amaterasu.services.alt.RemoteCommandService;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,8 +33,7 @@ class LabTrackerServiceEventsTest {
     void setUp() {
         repository = mock(LabTrackerRepository.class);
         events = mock(ApplicationEventPublisher.class);
-        service = new LabTrackerService(mock(TeamService.class), repository, mock(RemoteCommandService.class),
-                mock(DockerService.class), events);
+        service = new LabTrackerService(mock(TeamService.class), repository, mock(DockerHosts.class), events);
     }
 
     private static LabTracker tracker(LabStatus status) {

@@ -11,12 +11,15 @@ import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.services.alt.DockerHostClient;
 import com.infernokun.amaterasu.services.alt.LabFileUploadService;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
 import com.infernokun.amaterasu.components.CurrentUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -137,14 +140,15 @@ class LabControllerTest {
 
     @Test
     void checkLabReadiness() throws Exception {
-        // Assume labService.checkDockerComposeValidity returns true.
         when(remoteServerService.findServerById("rs1")).thenReturn(remoteServer);
-        when(labService.checkDockerComposeValidity("1", remoteServer)).thenReturn(true);
+        when(labService.checkCompose("1", remoteServer)).thenReturn(new DockerHostClient.ComposeCheck(
+                true, List.of(), List.of(), List.of("nginx:1"), List.of("nginx:1")));
 
         mockMvc.perform(get("/api/labs/check/1/rs1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data").value(true));
+                .andExpect(jsonPath("$.data.valid").value(true))
+                .andExpect(jsonPath("$.data.missingImages[0]").value("nginx:1"));
     }
 
     @Test

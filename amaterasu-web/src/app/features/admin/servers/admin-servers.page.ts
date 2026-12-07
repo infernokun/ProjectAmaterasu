@@ -15,8 +15,8 @@ import { isDeployed } from '../../../core/lab-deployment';
 import { AddServerData, AddServerDialogComponent } from './add-server-dialog';
 import { EditServerData, EditServerDialogComponent } from './edit-server-dialog';
 import { MoveLabData, MoveLabDialogComponent } from './move-lab-dialog';
-import { Deployment, ServerSettings } from './servers.service';
-import { address, osLine, sentence, serverHealth, serverTypeLabel } from './server-health';
+import { Deployment, DockerImage, ServerSettings } from './servers.service';
+import { address, agentLine, imageSize, osLine, sentence, serverHealth, serverKindLabel } from './server-health';
 import { ServerCard, ServersStore } from './servers.store';
 import { EnvironmentFitView, ServerAvailability, capacityLine, fitCell, relevant } from './availability';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
@@ -60,7 +60,8 @@ export class AdminServersPage {
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
 
-  protected readonly typeLabel = serverTypeLabel;
+  protected readonly kindLabel = serverKindLabel;
+  protected readonly imageSize = imageSize;
   protected readonly address = address;
   protected readonly sentence = sentence;
   protected readonly since = relativeTime;
@@ -71,9 +72,11 @@ export class AdminServersPage {
 
   protected readonly summary = computed(() => {
     const servers = this.store.servers();
-    const docker = servers.filter(s => s.serverType === ServerType.DOCKER_HOST).length;
+    const docker = servers.filter(s => s.serverType === ServerType.DOCKER_HOST);
+    const agents = docker.filter(s => s.dockerConnection === 'AGENT').length;
     const proxmox = servers.filter(s => s.serverType === ServerType.PROXMOX).length;
-    return `${docker} Docker ${docker === 1 ? 'host' : 'hosts'} and ${proxmox} Proxmox ${proxmox === 1 ? 'node' : 'nodes'} · stats refresh every minute`;
+    const through = agents && agents < docker.length ? ` (${agents} through the agent)` : agents ? ' (through the agent)' : '';
+    return `${docker.length} Docker ${docker.length === 1 ? 'host' : 'hosts'}${through} and ${proxmox} Proxmox ${proxmox === 1 ? 'node' : 'nodes'} · stats refresh every minute`;
   });
 
   protected readonly lastUpdate = computed(() => {
@@ -85,6 +88,23 @@ export class AdminServersPage {
     return seconds < 60 ? `last update ${seconds}s ago` : `last update ${relativeTime(at, new Date(this.now())).toLowerCase()}`;
   });
 
+  /** The selected server when it is an online Docker host, whose images are listed. */
+  private readonly imagesHost = computed(() => {
+    const card = this.store.selected();
+    return card && card.server.serverType === ServerType.DOCKER_HOST && card.health.online ? card.server.id : null;
+  });
+
+  /** Image tag to the environments on this host that use it. */
+  protected readonly imageUsers = computed(() => {
+    const users = new Map<string, string[]>();
+    for (const fit of this.store.selected()?.availability?.environments ?? []) {
+      for (const image of [...(fit.images ?? []), ...(fit.missingImages ?? [])]) {
+        users.set(image, [...(users.get(image) ?? []), fit.labName]);
+      }
+    }
+    return users;
+  });
+
   /** ?server= from the top bar search. */
   readonly serverParam = input<string>(undefined, { alias: 'server' });
 
@@ -94,6 +114,10 @@ export class AdminServersPage {
     effect(() => {
       const serverId = this.serverParam();
       if (serverId) untracked(() => this.store.select(serverId));
+    });
+    effect(() => {
+      const host = this.imagesHost();
+      if (host) untracked(() => this.store.loadImages(host));
     });
     const refresh = setInterval(() => {
       this.store.load();
@@ -122,7 +146,26 @@ export class AdminServersPage {
   }
 
   protected templateLine(fit: EnvironmentFitView): string {
-    return fit.templates.map(t => `${t.name} ${t.vmid}`).join(' · ');
+    return fit.templates.length ? fit.templates.map(t => `${t.name} ${t.vmid}`).join(' · ') : (fit.images ?? []).join(' · ');
+  }
+
+  protected agentLine(card: ServerCard): string {
+    return agentLine(card.server);
+  }
+
+  /** The first and last bytes of the agent's certificate fingerprint, to compare with its log. */
+  protected fingerprint(card: ServerCard): string {
+    const fp = card.server.stats?.tlsFingerprint;
+    return fp ? `${fp.slice(0, 11)}…${fp.slice(-8)}` : '';
+  }
+
+  protected imageName(image: DockerImage): string {
+    return image.repoTags.length ? image.repoTags.join(', ') : `untagged ${image.id.replace('sha256:', '').slice(0, 12)}`;
+  }
+
+  protected usedBy(image: DockerImage): string {
+    const users = image.repoTags.flatMap(tag => this.imageUsers().get(tag) ?? []);
+    return [...new Set(users)].join(', ');
   }
 
   protected columnNote(server: ServerAvailability): string {
@@ -222,6 +265,9 @@ export class AdminServersPage {
     try {
       const checked = await this.store.check(card.server.id);
       this.store.loadAvailability();
+      if (checked.serverType === ServerType.DOCKER_HOST && serverHealth(checked).online) {
+        this.store.loadImages(checked.id);
+      }
       const health = serverHealth(checked);
       if (health.online) {
         this.toast.success(`${checked.name} answered`);

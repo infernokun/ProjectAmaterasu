@@ -1,0 +1,27 @@
+services:
+  bastion:
+    image: amaterasu-labs/bastion:1.0
+    hostname: bastion
+    labels:
+      amaterasu.bastion: "true"
+    networks:
+      - dmz
+
+  jump:
+    image: amaterasu-labs/pivot-jump:1.0
+    hostname: jump
+    networks:
+      - dmz
+      - core
+
+  vault:
+    image: amaterasu-labs/pivot-vault:1.0
+    hostname: vault
+    networks:
+      - core
+
+networks:
+  dmz:
+    internal: true
+  core:
+    internal: true

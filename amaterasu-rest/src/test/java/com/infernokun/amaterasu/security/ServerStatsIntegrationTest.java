@@ -5,9 +5,11 @@ import com.infernokun.amaterasu.components.ServerStatsCleanup;
 import com.infernokun.amaterasu.config.AmaterasuConfig;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
+import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
+import com.infernokun.amaterasu.services.alt.AgentDockerClient;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.alt.RemoteCommandService;
 import com.infernokun.amaterasu.services.cron.RemoteStatsService;
@@ -57,17 +59,33 @@ class ServerStatsIntegrationTest extends IntegrationSupport {
     }
 
     /** A stats checker with its own lock, as in another application context or instance. */
-    private RemoteStatsService checker(RemoteServerStatsRepository repository, ProxmoxService proxmox) {
+    private RemoteStatsService checker(RemoteServerStatsRepository repository, ProxmoxService proxmox,
+                                       AgentDockerClient agent) {
         return new RemoteStatsService(remoteServerService, remoteServerStatsService, remoteCommandService, repository,
-                objectMapper, amaterasuConfig, proxmox);
+                objectMapper, amaterasuConfig, proxmox, agent);
+    }
+
+    private static RemoteServerStats reported(org.mockito.invocation.InvocationOnMock call) {
+        return RemoteServerStats.builder().hostname("host").status(LabStatus.ACTIVE).totalRam(32f).availableRam(30f).build();
     }
 
     @Test
-    void twoCheckersFindingNoRowForANewServerLeaveOneRow() throws Exception {
-        RemoteServer server = server(ServerType.PROXMOX, false);
+    void twoCheckersFindingNoRowForANewProxmoxServerLeaveOneRow() throws Exception {
+        twoCheckersRace(server(ServerType.PROXMOX, false));
+    }
+
+    @Test
+    void twoCheckersFindingNoRowForANewAgentHostLeaveOneRow() throws Exception {
+        RemoteServer server = server(ServerType.DOCKER_HOST, false);
+        server.setDockerConnection(DockerConnection.AGENT);
+        twoCheckersRace(remoteServerRepository.save(server));
+    }
+
+    private void twoCheckersRace(RemoteServer server) throws Exception {
         ProxmoxService proxmox = mock(ProxmoxService.class);
-        when(proxmox.nodeStats(any())).thenAnswer(call -> RemoteServerStats.builder().hostname("pve")
-                .osName("Proxmox VE").status(LabStatus.ACTIVE).totalRam(32f).availableRam(30f).build());
+        when(proxmox.nodeStats(any())).thenAnswer(ServerStatsIntegrationTest::reported);
+        AgentDockerClient agent = mock(AgentDockerClient.class);
+        when(agent.nodeStats(any())).thenAnswer(ServerStatsIntegrationTest::reported);
         // Both look before either saves, as when two schedulers fire on the same minute
         CyclicBarrier bothLooked = new CyclicBarrier(2);
         AtomicInteger lookups = new AtomicInteger();
@@ -84,8 +102,8 @@ class ServerStatsIntegrationTest extends IntegrationSupport {
                     }
                     return result;
                 });
-        RemoteStatsService a = checker(racing, proxmox);
-        RemoteStatsService b = checker(racing, proxmox);
+        RemoteStatsService a = checker(racing, proxmox, agent);
+        RemoteStatsService b = checker(racing, proxmox, agent);
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {

@@ -21,6 +21,8 @@ public class DockerServiceInfo {
     private List<Map<String, String>> volumes = new ArrayList<>();
     private List<String> ipAddresses = new ArrayList<>();
     private List<String> networks = new ArrayList<>();
+    /** healthy, unhealthy or starting for a service with a health check; null without one. */
+    private String health;
 
     public String toJsonString() throws JsonProcessingException {
         ObjectMapper objectMapper = new ObjectMapper();

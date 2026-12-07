@@ -11,7 +11,9 @@ ProjectAmaterasu is a training lab and CTF platform. A lab is a Markdown scenari
 | [`amaterasu-web`](amaterasu-web/README.md) | Angular 22 frontend served by nginx, which also proxies `/api` to the API |
 | [`amaterasu-rest`](amaterasu-rest/README.md) | Spring Boot 3.5 REST API (Java 21). Postgres for storage, Redis for caching |
 | [`amaterasu-proxmox`](amaterasu-proxmox/README.md) | Python helper CLI for Proxmox, and a Proxmox API mock under `mock/` |
+| [`amaterasu-docker-agent`](amaterasu-docker-agent/README.md) | HTTPS agent on each Docker lab host: runs lab copies as Compose projects, offline ([API](amaterasu-docker-agent/API.md)) |
 | [`amaterasu-populate`](amaterasu-populate/README.md) | Scripts that seed sample labs and questions through the API |
+| [`amaterasu-labs`](amaterasu-labs/README.md) | Demo Docker labs (Linux Box Hunt, Web Basics, Pivot): compose files, images, scenarios and questions |
 | `amaterasu-dev` | Compose files for local Postgres, pgAdmin, Redis and a Docker-in-Docker SSH host |
 | `amaterasu-sample` | Example lab compose file |
 
@@ -23,7 +25,8 @@ Browser ──▶ amaterasu-web (nginx, :8764)
                 ▼
             amaterasu-rest (:8765, loopback) ──▶ Postgres   users, teams, labs, trackers, CTF data
                 │                             └─▶ Redis      cache
-                ├── SSH ──────▶ Docker hosts   one Compose project per lab deployment
+                ├── HTTPS ────▶ Docker hosts   one Compose project per lab deployment, through the Docker agent
+                │   (or SSH)                  (amaterasu-docker-agent) or over SSH
                 └── HTTPS ────▶ Proxmox nodes  template clones on per-lab bridges
 ```
 
@@ -54,6 +57,10 @@ docker compose logs amaterasu-rest | grep "generated password"
 ```
 
 It also generates the RSA key pair it signs JWTs with into the `amaterasu-rest` volume.
+
+## Running at an event
+
+[`ops/event`](ops/event/README.md) runs the app on one laptop with no internet: a bundle of `docker save`d images built at home from the LAN registry (or from source), carried in on USB, installed and upgraded with one script, with opt-in compose profiles for HTTPS (`tls`) and event DNS (`dns`).
 
 ## Accounts and access
 
@@ -94,17 +101,21 @@ Nobody joins a lab: every signed-in user sees every published lab and can answer
 
 A scenario can use `{{address}}`, `{{username}}`, `{{subnet}}` and `{{password}}`; they fill in from the running copy, and the password shows as a masked chip. Labs are stored as rooms, so the API paths are `/api/room/...`. On the first start of this version, every existing room became a lab with the environment its questions used (one copy per team) or none, and every published environment that no room used got a lab of its own. On the first start after teams became site-wide again, each team that lived inside a lab became a site team, merged into the site team with the same name if there was one, and took its copies with it; a user who was on several teams kept the one they joined most recently.
 
+`amaterasu-labs/docker` holds three ready-made Docker labs with their images, scenarios and questions; `amaterasu-populate/docker_labs.py` creates them through the API (see [`amaterasu-labs`](amaterasu-labs/README.md)).
+
 ## Environment lifecycle
 
 | Action | Docker Compose lab | Proxmox VM lab |
 | ------ | ------------------ | -------------- |
-| Start  | Copies the lab's compose file for this deployment and runs `up -d` | Clones every template, puts the clones on private bridges for this lab and starts them |
+| Start  | Sends the lab's compose file to the host for this deployment and runs `up -d` | Clones every template, puts the clones on private bridges for this lab and starts them |
 | Pause  | `stop`: containers are kept, so progress survives | Graceful shutdown: VMs and disks are kept |
 | Resume | `up -d` on the existing containers | Starts the existing VMs |
 | Stop   | `down -v`: removes containers, volumes and uploaded files | Destroys the clones and removes the lab's bridges |
 | Delete (admins) | Stop, then removes the lab from the team | Stop, then removes the lab from the team |
 
 Each deployment is its own Compose project, so published ports and fixed container, volume and network names are dropped to let several teams run the same lab on one host. Each VM lab gets its own `abrN` bridges with no host address, so labs cannot reach each other or the Proxmox host's networks. Students reach VMs through the Proxmox console.
+
+A compose lab's file is kept in the database and sent to whichever Docker host starts a copy. Labs saved before that kept it only on the SSH host they were uploaded to; it is copied in from the SSH Docker hosts the first time it is needed and by a minute job, so save it again in the builder if no host has it. Docker hosts never pull: a compose environment only starts on a host that has every image it uses (Admin, Servers lists each host's images and shows *Missing images* where one lacks them). A Docker host is reached either through the [Docker agent](amaterasu-docker-agent/README.md) (HTTPS with an API token; the agent also refuses privileged containers, host namespaces, devices and host mounts) or over SSH.
 
 A template tagged `bastion` in Proxmox is a lab's way in over SSH: its `net0` stays on the bridge the template has (the uplink, e.g. `vmbr0`) and its other NICs join the lab bridge. Every clone NIC gets a fresh MAC. Each copy gets its own password for the templates' cloud-init user (`ciuser`), set before the first boot and shown only to the owning team and admins. The bastion's LAN address is read from its guest agent and shown with the password on the lab card and page.
 
@@ -127,7 +138,7 @@ The root `package.json` wraps the common commands:
 Python requirements are managed with [uv](https://docs.astral.sh/uv/). Each `requirements.in` lists the direct dependencies, and `requirements.txt` is the hash-locked file compiled from it. Edit the `.in` file, then run `npm run deps:lock` from the repo root and commit both. `npm run deps:upgrade` moves everything to the latest versions the `.in` pins allow. CI fails if a `requirements.txt` is out of date with its `.in`.
 
 ```bash
-uv venv && uv pip install --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt
+uv venv && uv pip install --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt -r amaterasu-docker-agent/requirements.txt
 ```
 
 ## Configuration
@@ -153,13 +164,13 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 
 - `amaterasu-rest`: `./gradlew build`, which compiles and runs the tests
 - `amaterasu-web`: install, production build and unit tests
-- `python`: lockfile check, Ruff, and a smoke run of the Proxmox helper
-- Docker builds of the rest, web and proxmox images, labelled with the commit
+- `python`: lockfile check, Ruff, a smoke run of the Proxmox helper, and the Docker agent's tests (its integration test uses the runner's Docker daemon)
+- Docker builds of the rest, web, proxmox and agent images, labelled with the commit
 
 `.gitlab-ci.yml` runs on the self-hosted GitLab, which mirrors `main`, so every merge deploys to the LAN server. Each job runs only when its module, `docker-compose.yml` or the CI file changed (or with the `force_run` input):
 
-- test: `test-rest`, `test-web`, `test-python` (lockfiles, Ruff, the mock's selftest)
-- build: `build-rest`, `build-web`, `build-mock`, each after its own test job, push `<registry>/<namespace>/<image>:<7-char sha>`
+- test: `test-rest`, `test-web`, `test-python` (lockfiles, Ruff, the mock's selftest, the agent's unit tests)
+- build: `build-rest`, `build-web`, `build-mock`, `build-agent`, each after its own test job, push `<registry>/<namespace>/<image>:<7-char sha>`. The agent image is for the lab hosts and is never deployed to the LAN server
 - deploy: `ci/deploy.sh` on the server rolls only the rebuilt services. It waits while a lab is starting (an open lab action or a VM whose guest agent hasn't answered), dumps the database to `backups/amaterasu-before-<sha>.dump` and stops if that fails, sets `TAG` in `.env`, runs `docker compose up -d --no-deps` and appends to `deploys.log`.
 
 ## Troubleshooting

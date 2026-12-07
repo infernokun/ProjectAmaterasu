@@ -6,6 +6,7 @@ import { errorMessage } from '../../../core/http-error';
 import { AuditService } from '../../../core/services/audit.service';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
 import { SessionStore } from '../../../core/stores/session.store';
+import { ServerType } from '../../../enums/server-type.enum';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { DockerServiceInfo } from '../../../models/lab/docker-service-info.model';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
@@ -178,6 +179,8 @@ export class LabConsolePage {
   }
 
   protected serviceTone(service: DockerServiceInfo): StatusTone {
+    if (service.state === 'running' && service.health === 'unhealthy') return 'bad';
+    if (service.state === 'running' && service.health === 'starting') return 'work';
     switch (service.state) {
       case 'running': return 'active';
       case 'paused': return 'paused';
@@ -186,6 +189,18 @@ export class LabConsolePage {
       default: return 'off';
     }
   }
+
+  /** "running", or "running · unhealthy" when its health check says so. */
+  protected serviceLabel(service: DockerServiceInfo): string {
+    return service.health && service.state === 'running' ? `${service.state} · ${service.health}` : service.state;
+  }
+
+  /** "agent" or "SSH" for a Docker copy's server, from the servers list the page already reads. */
+  protected readonly connection = computed(() => {
+    const server = this.server();
+    if (!server || server.serverType !== ServerType.DOCKER_HOST) return '';
+    return server.dockerConnection === 'AGENT' ? 'agent' : 'SSH';
+  });
 
   protected vmTone(vm: ProxmoxVM): StatusTone {
     return vmLook(vm).tone;
