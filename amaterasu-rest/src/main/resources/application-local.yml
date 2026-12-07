@@ -60,6 +60,11 @@ amaterasu:
   encryptionKey: "${ENCRYPTION_KEY}"
   sshPort: "${SSH_PORT:22}"
   chatSocket: ""
+  placement:
+    # GB of memory new lab copies leave free on every server
+    headroom-gb: ${PLACEMENT_HEADROOM_GB:1}
+    # false: copies still spread by free memory, but no start is refused for lack of it
+    check-memory: ${PLACEMENT_CHECK_MEMORY:true}
 
 logging:
   level:

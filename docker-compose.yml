@@ -62,6 +62,8 @@ services:
       # Used once, when the admin account is created; blank generates one and logs it
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
+      PLACEMENT_HEADROOM_GB: "${PLACEMENT_HEADROOM_GB:-1}"
+      PLACEMENT_CHECK_MEMORY: "${PLACEMENT_CHECK_MEMORY:-true}"
       RSA_PRIVATE_KEY_PATH: "${RSA_PRIVATE_KEY_PATH:-/var/tmp/amaterasu/private.pem}"
       RSA_PUBLIC_KEY_PATH: "${RSA_PUBLIC_KEY_PATH:-/var/tmp/amaterasu/public.pem}"
     volumes:
