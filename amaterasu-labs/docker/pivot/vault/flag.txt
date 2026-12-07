@@ -1,0 +1,2 @@
+Two hops in. Nothing on the DMZ can see this box.
+AMATERASU{mock_tw0_h0ps_d33p}

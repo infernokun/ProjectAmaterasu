@@ -1,0 +1,74 @@
+# amaterasu-labs
+
+Demo labs that run on a Docker lab server (a Debian laptop with Docker and the Amaterasu Docker host agent). Each lab is a folder under `docker/`:
+
+| File | What it is |
+| ---- | ---------- |
+| `compose.yml` | The environment. Saved as the lab's compose file |
+| `*/Dockerfile` | The images it uses, built by `make-images.sh` |
+| `scenario.md` | The scenario players read; `{{address}}`, `{{username}}` and `{{password}}` fill in from the running copy |
+| `lab.json` | Name, environment mode, questions with flags, hints and points, and the files to upload |
+| `files/` | Files players download from the lab |
+
+| Lab | Machines | Questions |
+| --- | -------- | --------- |
+| `linux-box-hunt` | One box, which is also the bastion: the Linux Scavenger Hunt archive server, same content as the Proxmox template | 10 (1,050 points) |
+| `web-basics` | Bastion and `shop`, an internal staff portal with a flag in the page source, a backup file in `robots.txt`, a SQL injection login and an IDOR | 4 (425 points) |
+| `pivot` | Bastion and `jump` on the DMZ; `jump` and `vault` on the core network, which the bastion cannot reach. The wiki on `jump` leaks its SSH key, `jump` leaks `vault`'s password | 5 (525 points) |
+
+The flags in this repository are stand-ins (`AMATERASU{mock_...}`).
+
+## How a lab is built
+
+- One service carries the label `amaterasu.bastion: "true"` and runs sshd on port 22. The agent publishes only that port, on the server's player address; the lab file has no `ports`.
+- The bastion's login comes from `AMATERASU_USER` (default `player`) and `AMATERASU_PASSWORD`, which the agent sets per copy. The entrypoint creates the user, or renames an image's built-in `player`, and sets the password; without a password the account stays locked.
+- Every lab network is `internal: true`, so nothing in a lab reaches the internet, the event networks or another copy. The bastion also joins the access network the agent adds.
+- No `privileged`, host networking, devices, extra capabilities or host bind mounts.
+- Images are never pulled at the event: every image is built here, from base images pinned by exact tag (`debian:trixie-20261123-slim`, `alpine:3.23.8`).
+
+`docker/bastion` is the shared bastion image (`amaterasu-labs/bastion:1.0`: sshd, `ssh`, `curl`, `ip`, `ping`, `nc`); `linux-box-hunt` builds on it.
+
+## Images
+
+```bash
+./make-images.sh                          # build all images with their fixed tags
+./make-images.sh --save amaterasu-labs.tar.gz   # and save them to one archive, with a .sha256
+./make-images.sh --list                   # the image names
+./make-images.sh --remove                 # delete them again
+```
+
+The script fails if a lab's compose file names an image it does not build. On a lab server, `docker load -i amaterasu-labs.tar.gz` loads them all.
+
+## Creating the labs in the app
+
+Add the Docker server in Admin, Servers first, then from `amaterasu-populate`:
+
+```bash
+AMATERASU_PASSWORD=<admin password> uv run --no-project python docker_labs.py --server <server name>
+```
+
+It creates each lab's environment from `compose.yml`, publishes it, and creates the lab with its scenario, files, questions and hints, then publishes the lab. Name some folders (`docker_labs.py pivot`) to create only those; a lab whose name already exists is skipped. `--dry-run` prints what it would create without logging in.
+
+## Trying a lab without the app
+
+Publish the bastion yourself with a throwaway override (the agent does this at the event):
+
+```yaml
+# try.override.yml (git ignores *.override.yml)
+services:
+  bastion:            # the service with the amaterasu.bastion label
+    environment:
+      AMATERASU_PASSWORD: ${TRY_PASSWORD}
+    networks: [access]
+    ports: ["127.0.0.1:2201:22"]
+networks:
+  access: {}
+```
+
+```bash
+TRY_PASSWORD=<something> docker compose -p try-pivot -f docker/pivot/compose.yml -f try.override.yml up -d
+ssh -p 2201 player@127.0.0.1
+docker compose -p try-pivot -f docker/pivot/compose.yml -f try.override.yml down -v
+```
+
+The Docker host itself can open the lab containers' addresses (it has an address on every bridge), but other machines cannot: an internal network is not routed.

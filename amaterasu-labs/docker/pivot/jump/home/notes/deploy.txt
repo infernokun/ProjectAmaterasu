@@ -1,0 +1,4 @@
+vault (core network only) - deploy account for the nightly release
+  user:     deploy
+  password: tea-kettle-42
+Rotate after the migration!

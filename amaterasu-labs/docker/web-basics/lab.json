@@ -1,0 +1,39 @@
+{
+  "name": "Web Basics (Docker)",
+  "description": "A bastion and Hoshizora Tea's internal staff portal, with four classic beginner web bugs.",
+  "environmentMode": "PER_TEAM",
+  "capacity": 8,
+  "surroundTag": "AMATERASU{x}",
+  "files": ["web-cheatsheet.md"],
+  "questions": [
+    {
+      "question": "Reach the portal at `http://shop/` through the bastion. The developers left a note in the home page that browsers do not show.",
+      "flag": "AMATERASU{mock_v13w_th3_s0urce}",
+      "difficulty": "BEGINNER", "points": 50, "category": "Recon",
+      "attachments": ["web-cheatsheet.md"],
+      "hints": ["`ssh -L 8080:shop:80 ...` makes the portal appear at http://localhost:8080 on your laptop.", "View the page source (Ctrl+U), or `curl http://shop/` on the bastion."],
+      "solution": "An HTML comment on `/` holds the flag."
+    },
+    {
+      "question": "Search engines are told to stay away from one folder. Something in it should never have been on a web server.",
+      "flag": "AMATERASU{mock_b4ckup_f1les_l3ak}",
+      "difficulty": "EASY", "points": 100, "category": "Recon",
+      "hints": ["`/robots.txt`", "Old copies of config files often end in `.bak`."],
+      "solution": "`/robots.txt` disallows `/backup/`, which lists `config.py.bak` with the secret key."
+    },
+    {
+      "question": "Log in to the portal as `admin` without knowing the password. The admin page has the flag.",
+      "flag": "AMATERASU{mock_sql_1nj3ct10n_l0g1n}",
+      "difficulty": "MEDIUM", "points": 150, "category": "Injection",
+      "hints": ["Try a single quote `'` in the username and read the error.", "The login builds `... WHERE username = '<you>' AND password = '<you>'`. In SQL, `--` starts a comment."],
+      "solution": "Username `admin' --` with any password comments out the password check."
+    },
+    {
+      "question": "Log in as `guest` / `guest` and look at your orders. Someone else's order has a note you should not be able to read.",
+      "flag": "AMATERASU{mock_1d0r_0th3r_0rders}",
+      "difficulty": "EASY", "points": 125, "category": "Access control",
+      "hints": ["Look at the address bar when you open one of your orders.", "Order numbers are counted up from 1001."],
+      "solution": "`/order?id=1001` opens the admin's order; the portal never checks who owns it."
+    }
+  ]
+}

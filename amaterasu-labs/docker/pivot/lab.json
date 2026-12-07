@@ -1,0 +1,46 @@
+{
+  "name": "Pivot (Docker)",
+  "description": "A bastion in a DMZ, a jump host that leaks its key, and a server on a core network only the jump host can reach.",
+  "environmentMode": "PER_TEAM",
+  "capacity": 8,
+  "surroundTag": "AMATERASU{x}",
+  "files": [],
+  "questions": [
+    {
+      "question": "From the bastion, open the ops wiki on `jump`. Its source has a build note.",
+      "flag": "AMATERASU{mock_r34d_th3_w1k1_s0urce}",
+      "difficulty": "BEGINNER", "points": 50, "category": "Recon",
+      "hints": ["`curl http://jump/` on the bastion prints the page's HTML.", "Look for an HTML comment `<!-- ... -->`."],
+      "solution": "`curl http://jump/` on the bastion."
+    },
+    {
+      "question": "The wiki backs up something it should not. Use it to log in to `jump` as `ops`, and read `flag.txt` in its home.",
+      "flag": "AMATERASU{mock_l00ted_ssh_k3y}",
+      "difficulty": "EASY", "points": 100, "category": "Credentials",
+      "hints": ["`curl http://jump/backup/` lists the backups.", "Save the key, `chmod 600` it, then `ssh -i <key> ops@jump` from the bastion, or `ssh -J` from your laptop."],
+      "solution": "`curl -o key http://jump/backup/id_ed25519.ops; chmod 600 key; ssh -i key ops@jump; cat flag.txt`"
+    },
+    {
+      "question": "`jump` is on a second network. What is the host name of the machine there? (Just the name.)",
+      "flag": "vault",
+      "caseSensitive": false,
+      "difficulty": "EASY", "points": 75, "category": "Recon",
+      "hints": ["`ip addr` on jump shows two networks.", "The shell history of `ops` and its notes mention it."],
+      "solution": "`cat ~/.ash_history` or `~/notes/deploy.txt` on jump: `vault`."
+    },
+    {
+      "question": "Log in to that machine as `deploy` and read the flag in its home.",
+      "flag": "AMATERASU{mock_tw0_h0ps_d33p}",
+      "difficulty": "MEDIUM", "points": 150, "category": "Pivoting",
+      "hints": ["The ops team keeps notes on jump.", "From jump: `ssh deploy@vault`. From your laptop: `ssh -J <bastion>,ops@jump deploy@vault` (the key for ops, then deploy's password)."],
+      "solution": "`~/notes/deploy.txt` on jump has the password; `ssh deploy@vault` from jump, `cat flag.txt`."
+    },
+    {
+      "question": "The core machine also runs a release status page on port 8080, which only the core network can reach. Read it.",
+      "flag": "AMATERASU{mock_f0rward_thr0ugh_th3_p1v0t}",
+      "difficulty": "MEDIUM", "points": 150, "category": "Pivoting",
+      "hints": ["`wget -qO- http://vault:8080/` on jump.", "To see it in your own browser: `ssh -i key -J <bastion> -L 8080:vault:8080 ops@jump`, then http://localhost:8080."],
+      "solution": "From jump, `wget -qO- http://vault:8080/`; or forward it through jump with `-L 8080:vault:8080`."
+    }
+  ]
+}

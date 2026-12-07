@@ -12,6 +12,7 @@ ProjectAmaterasu is a training lab and CTF platform. A lab is a Markdown scenari
 | [`amaterasu-rest`](amaterasu-rest/README.md) | Spring Boot 3.5 REST API (Java 21). Postgres for storage, Redis for caching |
 | [`amaterasu-proxmox`](amaterasu-proxmox/README.md) | Python helper CLI for Proxmox, and a Proxmox API mock under `mock/` |
 | [`amaterasu-populate`](amaterasu-populate/README.md) | Scripts that seed sample labs and questions through the API |
+| [`amaterasu-labs`](amaterasu-labs/README.md) | Demo Docker labs (Linux Box Hunt, Web Basics, Pivot): compose files, images, scenarios and questions |
 | `amaterasu-dev` | Compose files for local Postgres, pgAdmin, Redis and a Docker-in-Docker SSH host |
 | `amaterasu-sample` | Example lab compose file |
 
@@ -93,6 +94,8 @@ Creators build a lab in Build, Labs with one step-by-step flow, also used to edi
 Nobody joins a lab: every signed-in user sees every published lab and can answer straight away. Teams are site-wide and optional. Admins create them and put users on them under Admin, Users and teams; a user is on one team or none, and players cannot create, join or leave one. Answers and points are per person; with *see teammates* players see which teammates solved each question, and with *shared solves* one member's solve counts for the whole team. A player works in their team's copy of a per-team environment, or in the Solo copy without a team; until an admin starts it they see "Not running yet".
 
 A scenario can use `{{address}}`, `{{username}}`, `{{subnet}}` and `{{password}}`; they fill in from the running copy, and the password shows as a masked chip. Labs are stored as rooms, so the API paths are `/api/room/...`. On the first start of this version, every existing room became a lab with the environment its questions used (one copy per team) or none, and every published environment that no room used got a lab of its own. On the first start after teams became site-wide again, each team that lived inside a lab became a site team, merged into the site team with the same name if there was one, and took its copies with it; a user who was on several teams kept the one they joined most recently.
+
+`amaterasu-labs/docker` holds three ready-made Docker labs with their images, scenarios and questions; `amaterasu-populate/docker_labs.py` creates them through the API (see [`amaterasu-labs`](amaterasu-labs/README.md)).
 
 ## Environment lifecycle
 

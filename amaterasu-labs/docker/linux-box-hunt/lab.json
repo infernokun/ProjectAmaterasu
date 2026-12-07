@@ -1,0 +1,81 @@
+{
+  "name": "Linux Box Hunt (Docker)",
+  "description": "The Linux Scavenger Hunt archive server as one container: ten flags hidden with ordinary Linux tricks.",
+  "environmentMode": "PER_TEAM",
+  "capacity": 8,
+  "surroundTag": "AMATERASU{x}",
+  "files": ["commands.md"],
+  "questions": [
+    {
+      "question": "Hidden in plain sight: a file in your home directory that a plain `ls` does not show.",
+      "flag": "AMATERASU{mock_d0tf1les}",
+      "difficulty": "BEGINNER", "points": 50, "category": "Files",
+      "attachments": ["commands.md"],
+      "hints": ["Files whose names start with a dot are hidden.", "`ls -a ~`"],
+      "solution": "`ls -a ~` shows `.flag_hidden`; `cat ~/.flag_hidden`."
+    },
+    {
+      "question": "Somewhere under `/opt/expedition` the explorers found true north. Find `compass.txt`.",
+      "flag": "AMATERASU{mock_f1nd_by_n4me}",
+      "difficulty": "BEGINNER", "points": 75, "category": "Files",
+      "hints": ["Searching by hand through hundreds of folders takes a while. `find` can search by name.", "`find /opt -name compass.txt`"],
+      "solution": "`cat $(find /opt -name compass.txt)`"
+    },
+    {
+      "question": "`/var/log/hunt/server.log` has 60,000 lines. One of them leaks a secret.",
+      "flag": "AMATERASU{mock_gr3p_h4ystack}",
+      "difficulty": "EASY", "points": 100, "category": "Logs",
+      "hints": ["You know what a flag looks like.", "`grep AMATERASU /var/log/hunt/server.log`"],
+      "solution": "`grep -o 'AMATERASU{[^}]*}' /var/log/hunt/server.log`"
+    },
+    {
+      "question": "The note in `~/notes/message.b64` is not encrypted, just encoded.",
+      "flag": "AMATERASU{mock_b4se64_n0te}",
+      "difficulty": "EASY", "points": 100, "category": "Encoding",
+      "hints": ["The file name says which encoding.", "`base64 -d`"],
+      "solution": "`base64 -d ~/notes/message.b64`"
+    },
+    {
+      "question": "`~/backups/report.txt` is not really a text file. What is it, and what is inside?",
+      "flag": "AMATERASU{mock_f1le_and_t4r}",
+      "difficulty": "MEDIUM", "points": 125, "category": "Files",
+      "hints": ["`file` looks at the contents, not the name.", "It is a gzipped tar archive: `tar -tzf` lists it, `tar -xzf` unpacks it."],
+      "solution": "`file ~/backups/report.txt`, then `tar -xzOf ~/backups/report.txt site/config/old/flag.txt`."
+    },
+    {
+      "question": "Your shell carries a treasure in its environment.",
+      "flag": "AMATERASU{mock_env1r0nment}",
+      "difficulty": "EASY", "points": 75, "category": "Shell",
+      "hints": ["`env` lists the environment of your shell.", "It is set in `~/.bashrc`."],
+      "solution": "`env | grep AMATERASU` in a login shell (or read `~/.bashrc`)."
+    },
+    {
+      "question": "A user called `ghost` cannot log in, but owns exactly one file on this box. It is 1337 bytes long.",
+      "flag": "AMATERASU{mock_gh0st_f1le}",
+      "difficulty": "MEDIUM", "points": 125, "category": "Permissions",
+      "hints": ["`find` can search by owner (`-user`) or by size (`-size 1337c`).", "Send its errors to `/dev/null`: `find / -user ghost -type f 2>/dev/null`"],
+      "solution": "`cat $(find / -user ghost -type f 2>/dev/null)`"
+    },
+    {
+      "question": "The flag in `/srv/shards` was split into twelve pieces. Put them back in order.",
+      "flag": "AMATERASU{mock_s0rt_th3n_j01n_th3_p1eces}",
+      "difficulty": "MEDIUM", "points": 150, "category": "Text",
+      "hints": ["`ls` sorts piece-10 before piece-2. `ls -v` or `sort -V` sorts like a human.", "Join them without the newlines: `tr -d '\\n'`"],
+      "solution": "`cat $(ls -v /srv/shards/piece-*) | tr -d '\\n'`"
+    },
+    {
+      "question": "Something runs every night as you. What does the job say?",
+      "flag": "AMATERASU{mock_cr0n_j0b}",
+      "difficulty": "EASY", "points": 100, "category": "Scheduling",
+      "hints": ["Scheduled jobs live in a crontab.", "`crontab -l` lists yours."],
+      "solution": "`crontab -l`"
+    },
+    {
+      "question": "How many different IP addresses appear in `/var/log/hunt/access.log`? Answer as `AMATERASU{<number>}`.",
+      "flag": "AMATERASU{157}",
+      "difficulty": "MEDIUM", "points": 150, "category": "Text",
+      "hints": ["The address is the first field: `awk '{print $1}'`.", "`sort | uniq | wc -l` counts distinct lines."],
+      "solution": "`awk '{print $1}' /var/log/hunt/access.log | sort | uniq | wc -l` prints 157."
+    }
+  ]
+}
