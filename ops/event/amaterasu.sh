@@ -1,41 +1,40 @@
 #!/usr/bin/env bash
-# Installs, upgrades and checks Amaterasu on an event laptop, from a release bundle
-# (make-bundle.sh) or a repo checkout. See ops/event/README.md.
+# Installs, upgrades and checks Amaterasu on an offline event laptop from a bundle made with
+# make-bundle.sh. Never pulls an image. See ops/event/README.md.
 #
-#   amaterasu.sh install [TAG] [--dir DIR] [--address IP] [--admin-address IP] [--hostname NAME] [--tls] [--dns]
-#   amaterasu.sh upgrade [TAG] [--dir DIR]
+#   amaterasu.sh install BUNDLE [--dir DIR] [--address IP] [--admin-address IP] [--hostname NAME]
+#                               [--admin-hostname NAME] [--tls] [--dns]
+#   amaterasu.sh upgrade BUNDLE [--dir DIR]
 #   amaterasu.sh status|backup-now|tls-root [--dir DIR]
 #
-# DIR (default ~/amaterasu, or AMATERASU_DIR) holds .env, backups/ and deploys.log. TAG defaults to
-# the bundle's VERSION. Never prints .env or the secrets it generates.
+# BUNDLE is amaterasu-<sha>.tar.gz, checked against its .sha256 when that is next to it. DIR (default
+# ~/amaterasu, or AMATERASU_DIR) holds .env, backups/ and deploys.log. Never prints .env's secrets.
 set -euo pipefail
 umask 027
 
-SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 DIR=${AMATERASU_DIR:-$HOME/amaterasu}
-IMAGE_REGISTRY=${AMATERASU_REGISTRY:-ghcr.io}
-IMAGE_NAMESPACE=${AMATERASU_NAMESPACE:-infernokun}
 LAB_WAIT_SECONDS=${LAB_WAIT_SECONDS:-900}
 SKIP_LAB_CHECK=${SKIP_LAB_CHECK:-false}
 
 die() { echo "amaterasu: $*" >&2; exit 1; }
-usage() { sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 CMD=${1:-}
 [ -n "$CMD" ] || usage 1
 shift
-TAG='' ADDRESS='' ADMIN_ADDRESS='' HOSTNAME_='' PROFILES=()
+BUNDLE='' ADDRESS='' ADMIN_ADDRESS='' HOSTNAME_='' ADMIN_HOSTNAME='' PROFILES=()
 while [ $# -gt 0 ]; do
   case $1 in
     --dir) DIR=${2:?--dir needs a path}; shift ;;
     --address) ADDRESS=${2:?}; shift ;;
     --admin-address) ADMIN_ADDRESS=${2:?}; shift ;;
     --hostname) HOSTNAME_=${2:?}; shift ;;
+    --admin-hostname) ADMIN_HOSTNAME=${2:?}; shift ;;
     --tls) PROFILES+=(tls) ;;
     --dns) PROFILES+=(dns) ;;
     -h|--help) usage ;;
     -*) die "unknown option $1" ;;
-    *) [ -z "$TAG" ] || die "one tag only"; TAG=$1 ;;
+    *) [ -z "$BUNDLE" ] || die "one bundle only"; BUNDLE=$1 ;;
   esac
   shift
 done
@@ -57,10 +56,33 @@ set_env() {
   rm -f "$tmp"
 }
 
-need_tag() {
-  if [ -z "$TAG" ] && [ -f "$SRC/VERSION" ]; then TAG=$(cat "$SRC/VERSION"); fi
-  [ -n "$TAG" ] || die "which version? e.g. $0 $CMD v1.0.0"
-  [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "bad tag '$TAG'"
+# Checks the bundle, unpacks all but images.tar into SRC and reads VERSION
+open_bundle() {
+  [ -n "$BUNDLE" ] || die "which bundle? e.g. $0 $CMD /media/usb/amaterasu-1a2b3c4.tar.gz"
+  [ -f "$BUNDLE" ] || die "$BUNDLE not found"
+  BUNDLE=$(cd "$(dirname "$BUNDLE")" && pwd)/$(basename "$BUNDLE")
+  if [ -f "$BUNDLE.sha256" ]; then
+    (cd "$(dirname "$BUNDLE")" && sha256sum --quiet -c "$(basename "$BUNDLE").sha256") \
+      || die "$BUNDLE does not match its .sha256; copy it again"
+    echo "checksum ok"
+  else
+    echo "warning: no $(basename "$BUNDLE").sha256 next to the bundle; not verified"
+  fi
+  WORK=$(mktemp -d)
+  trap 'rm -rf "$WORK"' EXIT
+  tar -C "$WORK" -xzf "$BUNDLE" --exclude='*/images.tar' || die "cannot read $BUNDLE"
+  local v
+  v=$(find "$WORK" -mindepth 2 -maxdepth 2 -name VERSION | head -n 1)
+  [ -n "$v" ] || die "$BUNDLE has no VERSION; not a make-bundle.sh bundle"
+  SRC=$(dirname "$v")
+  REGISTRY_=$(sed -n 's/^REGISTRY=//p' "$v") NAMESPACE_=$(sed -n 's/^NAMESPACE=//p' "$v") TAG=$(sed -n 's/^TAG=//p' "$v")
+  [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "bad TAG in VERSION"
+  [[ $REGISTRY_/$NAMESPACE_ =~ ^[A-Za-z0-9._:-]+/[a-z0-9._/-]+$ ]] || die "bad REGISTRY/NAMESPACE in VERSION"
+}
+
+# Shell values beat .env, so these resolve the bundle's images before .env is switched
+bundle_compose() {
+  REGISTRY=$REGISTRY_ NAMESPACE=$NAMESPACE_ TAG=$TAG docker compose --project-directory "$DIR" -f "$SRC/docker-compose.yml" "$@"
 }
 
 need_tools() {
@@ -69,22 +91,18 @@ need_tools() {
   command -v openssl >/dev/null || die "needs openssl"
 }
 
-# Compose file, .env.example and ops/ from this bundle or checkout, so they match the images
+# Compose file, .env.example and ops/ from the bundle, so they match its images
 copy_files() {
-  [ "$SRC" = "$DIR" ] && return
-  cp "$SRC/docker-compose.yml" "$SRC/.env.example" "$DIR/"
+  cp "$SRC/docker-compose.yml" "$SRC/.env.example" "$SRC/VERSION" "$DIR/"
   mkdir -p "$DIR/ops"
   cp -R "$SRC/ops/." "$DIR/ops/"
-  [ ! -f "$SRC/VERSION" ] || cp "$SRC/VERSION" "$DIR/"
 }
 
 new_env() {
   [ -f "$DIR/docker-compose.yml" ] || die "$DIR has no docker-compose.yml"
   (umask 077 && cp "$DIR/.env.example" "$DIR/.env")
   chmod 600 "$DIR/.env"
-  set_env REGISTRY "$IMAGE_REGISTRY"
-  set_env NAMESPACE "$IMAGE_NAMESPACE"
-  set_env TAG "$TAG"
+  set_image
   set_env POSTGRES_PASSWORD "$(openssl rand -hex 24)"
   set_env REDIS_PASSWORD "$(openssl rand -hex 24)"
   set_env ENCRYPTION_KEY "$(openssl rand -hex 32)"
@@ -92,7 +110,9 @@ new_env() {
   local sites=()
   [ -z "$ADDRESS" ] || { set_env EVENT_ADDRESS "$ADDRESS"; sites+=("$ADDRESS"); }
   [ -z "$ADMIN_ADDRESS" ] || sites+=("$ADMIN_ADDRESS")
+  [ -z "$ADMIN_ADDRESS" ] || set_env ADMIN_ADDRESS "$ADMIN_ADDRESS"
   [ -z "$HOSTNAME_" ] || { set_env EVENT_HOSTNAME "$HOSTNAME_"; sites+=("$HOSTNAME_"); }
+  [ -z "$ADMIN_HOSTNAME" ] || { set_env ADMIN_HOSTNAME "$ADMIN_HOSTNAME"; sites+=("$ADMIN_HOSTNAME"); }
   if [ ${#sites[@]} -gt 0 ]; then
     local joined
     joined=$(IFS=,; echo "${sites[*]}")
@@ -110,16 +130,23 @@ new_env() {
   echo "created $DIR/.env (mode 600) with generated database, Redis and encryption secrets"
 }
 
-# Bundle images if this is a bundle, else pull. TAG in the shell beats .env.
-get_images() {
-  if [ -f "$SRC/images.tar" ]; then
-    echo "loading images from $SRC/images.tar"
-    docker load -i "$SRC/images.tar" | sed 's/^/  /'
-  else
-    echo "pulling images for $TAG"
-    TAG=$TAG docker compose --project-directory "$DIR" -f "$SRC/docker-compose.yml" pull --quiet \
-      || die "pull failed; offline, use a bundle made with ops/event/make-bundle.sh"
-  fi
+set_image() {
+  set_env REGISTRY "$REGISTRY_"
+  set_env NAMESPACE "$NAMESPACE_"
+  set_env TAG "$TAG"
+}
+
+# Streams images.tar out of the bundle (no second copy on disk), then checks that every image the
+# active profiles need is here, since nothing is ever pulled
+load_images() {
+  echo "loading images from $(basename "$BUNDLE")"
+  tar -xzOf "$BUNDLE" "$(basename "$SRC")/images.tar" | docker load | sed 's/^/  /' \
+    || die "could not load the images from $BUNDLE"
+  local missing=() i
+  while read -r i; do
+    docker image inspect "$i" >/dev/null 2>&1 || missing+=("$i")
+  done < <(bundle_compose config --images)
+  [ ${#missing[@]} -eq 0 ] || die "not in the bundle or on this laptop: ${missing[*]}"
 }
 
 db_running() { [ -n "$(compose ps -q --status running amaterasu-db 2>/dev/null)" ]; }
@@ -207,18 +234,18 @@ where() {
 
 case $CMD in
   install)
-    need_tag; need_tools
+    need_tools; open_bundle
     if [ -f "$DIR/.env" ]; then
       cur=$(get_env TAG)
-      [ "$cur" = "$TAG" ] || die "$DIR is already installed at $cur; use: $0 upgrade $TAG --dir $DIR"
+      [ "$cur" = "$TAG" ] || die "$DIR is already installed at $cur; use: $0 upgrade $BUNDLE --dir $DIR"
       echo "keeping the existing $DIR/.env"
       copy_files
     else
       copy_files
       new_env
     fi
-    get_images
-    compose up -d
+    load_images
+    compose up -d --pull never
     wait_healthy amaterasu-rest amaterasu-web || die "not healthy; see: docker compose --project-directory $DIR logs amaterasu-rest"
     echo "$(date -u +%FT%TZ) install $TAG" >> "$DIR/deploys.log"
     where
@@ -230,21 +257,22 @@ EOF
     ;;
 
   upgrade)
-    need_tag; need_tools
+    need_tools
     [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
     [ "$(grep -c '^TAG=' "$DIR/.env")" = 1 ] || die ".env needs exactly one TAG= line"
     db_running || die "amaterasu-db is not running in $DIR; start it (docker compose --project-directory $DIR up -d) so it can be dumped"
+    open_bundle
     PREV=$(get_env TAG)
     echo "upgrading $DIR from $PREV to $TAG"
-    get_images
+    load_images
     wait_for_labs
     # Rollback needs the dump, so no dump, no upgrade
     dump=$(dump_db "amaterasu-before-$TAG") || die "pg_dump failed; not upgrading"
     echo "dump: $dump ($(stat -c %s "$dump") bytes)"
     copy_files
-    set_env TAG "$TAG"
+    set_image
     grep -qx "TAG=$TAG" "$DIR/.env" || die "TAG was not set"
-    compose up -d
+    compose up -d --pull never
     echo "$(date -u +%FT%TZ) $PREV -> $TAG (event upgrade)" >> "$DIR/deploys.log"
     mapfile -t roll < <(app_services)
     if ! wait_healthy "${roll[@]}"; then

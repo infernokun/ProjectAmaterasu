@@ -115,8 +115,9 @@ services:
     depends_on:
       - amaterasu-web
 
-  # dns: answers EVENT_HOSTNAME with EVENT_ADDRESS, forwards the rest to DNS_UPSTREAM. Binds only
-  # DNS_BIND, so it leaves systemd-resolved (127.0.0.53) alone.
+  # dns: answers EVENT_HOSTNAME with EVENT_ADDRESS and ADMIN_HOSTNAME with ADMIN_ADDRESS. Everything
+  # else is NXDOMAIN (no internet), or forwarded to DNS_UPSTREAM if set. Binds only DNS_BIND, so it
+  # leaves systemd-resolved (127.0.0.53) alone.
   amaterasu-dns:
     image: dockurr/dnsmasq:2.93
     profiles: ["dns"]
@@ -127,8 +128,10 @@ services:
       - --no-resolv
       - --log-facility=-
       - --cache-size=1000
-      - --server=${DNS_UPSTREAM:-192.168.20.1}
+      # /#/ alone: no upstream, every other name is local only
+      - --server=${DNS_UPSTREAM:-/#/}
       - --address=/${EVENT_HOSTNAME:-ctf.internal}/${EVENT_ADDRESS:-127.0.0.1}
+      - --address=/${ADMIN_HOSTNAME:-admin.ctf.internal}/${ADMIN_ADDRESS:-${EVENT_ADDRESS:-127.0.0.1}}
       # NXDOMAIN here turns off Firefox's automatic DNS over HTTPS
       - --address=/use-application-dns.net/
     ports:
