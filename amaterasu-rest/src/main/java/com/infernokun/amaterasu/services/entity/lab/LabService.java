@@ -22,9 +22,11 @@ import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.repositories.lab.LabFileChangeLogRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
+import com.infernokun.amaterasu.services.alt.DockerHostClient.ComposeCheck;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
+import com.infernokun.amaterasu.services.alt.LabComposeService;
 import com.infernokun.amaterasu.services.alt.LabFileUploadService;
 import com.infernokun.amaterasu.services.alt.LabActionService;
-import com.infernokun.amaterasu.services.alt.LabReadinessService;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.TeamService;
@@ -52,7 +54,8 @@ public class LabService extends BaseService {
     private final LabTrackerService labTrackerService;
     private final LabActionService labActionService;
     private final LabFileUploadService labFileUploadService;
-    private final LabReadinessService labReadinessService;
+    private final LabComposeService labComposeService;
+    private final DockerHosts dockerHosts;
     private final LabFileChangeLogRepository labFileChangeLogRepository;
 
     private final AmaterasuConfig amaterasuConfig;
@@ -67,7 +70,8 @@ public class LabService extends BaseService {
             LabRepository labRepository, UserService userService,
             TeamService teamService, LabTrackerService labTrackerService,
             LabActionService labActionService, LabFileUploadService labFileUploadService,
-            LabReadinessService labReadinessService, LabFileChangeLogRepository labFileChangeLogRepository,
+            LabComposeService labComposeService, DockerHosts dockerHosts,
+            LabFileChangeLogRepository labFileChangeLogRepository,
             AmaterasuConfig amaterasuConfig, LabActionGuard labActionGuard, CurrentUser currentUser,
             AuditService auditService, CTFEntityService ctfEntityService, ApplicationEventPublisher events,
             RoomRepository roomRepository) {
@@ -77,7 +81,8 @@ public class LabService extends BaseService {
         this.labTrackerService = labTrackerService;
         this.labActionService = labActionService;
         this.labFileUploadService = labFileUploadService;
-        this.labReadinessService = labReadinessService;
+        this.labComposeService = labComposeService;
+        this.dockerHosts = dockerHosts;
         this.labFileChangeLogRepository = labFileChangeLogRepository;
         this.amaterasuConfig = amaterasuConfig;
         this.labActionGuard = labActionGuard;
@@ -292,7 +297,13 @@ public class LabService extends BaseService {
 
         switch (lab.getLabType()) {
             case DOCKER_COMPOSE -> {
-                return labFileUploadService.uploadDockerComposeFile(lab, content, remoteServer);
+                labFileUploadService.uploadDockerComposeFile(lab, content);
+                if (remoteServer == null || remoteServer.getServerType() != ServerType.DOCKER_HOST) {
+                    return "Saved. It is checked on a Docker host within a minute.";
+                }
+                ComposeCheck check = checkCompose(labId, remoteServer);
+                return check.valid() ? "Saved and accepted by " + remoteServer.getName() + "."
+                        : "Saved, but " + remoteServer.getName() + " does not accept it: " + String.join("; ", check.errors());
             }
             case DOCKER_CONTAINER -> {
                 throw new FileUploadException("coming one day...");
@@ -751,44 +762,62 @@ public class LabService extends BaseService {
     }
 
     public boolean checkDockerComposeValidity(String labId, RemoteServer remoteServer) {
+        return checkCompose(labId, remoteServer).valid();
+    }
+
+    /**
+     * Checks a compose lab's stored file on a Docker host (docker compose config, and the agent's policy on
+     * agent hosts) and records whether it is ready. Missing images are reported but are each host's fit.
+     */
+    public ComposeCheck checkCompose(String labId, RemoteServer remoteServer) {
         Lab lab = findLabById(labId);
-        try {
-            switch (lab.getLabType()) {
-                case DOCKER_COMPOSE -> {
-                    return labReadinessService.checkDockerComposeReadiness(lab, remoteServer);
-                }
-                case DOCKER_CONTAINER -> {
-                    throw new LabReadinessException("coming one day...");
-                }
-                default -> throw new LabReadinessException("Lab type not implemented...");
-            }
-        } catch (LabReadinessException e) {
-            LOGGER.error(e.getMessage());
-            return false;
+        if (lab.getLabType() != LabType.DOCKER_COMPOSE) {
+            throw new LabReadinessException("Only compose environments have a file to check");
         }
+        if (remoteServer.getServerType() != ServerType.DOCKER_HOST) {
+            throw new IllegalArgumentException(remoteServer.getName() + " is not a Docker host");
+        }
+        Optional<String> compose = labComposeService.compose(lab, remoteServer);
+        ComposeCheck check;
+        if (compose.isEmpty()) {
+            check = ComposeCheck.failed("No compose file is stored for " + lab.getName() + ". Save it again.");
+        } else {
+            try {
+                check = dockerHosts.client(remoteServer).validate(lab, compose.get(), remoteServer);
+            } catch (RuntimeException e) {
+                check = ComposeCheck.failed("Could not check it on " + remoteServer.getName() + ": " + e.getMessage());
+            }
+        }
+        if (lab.isReady() != check.valid()) {
+            lab.setReady(check.valid());
+            lab.setUpdatedAt(LocalDateTime.now());
+            labRepository.save(lab);
+        }
+        return check;
     }
 
+    /** A compose lab's stored file: "yml" and its parsed "json". */
     public Map<String, Object> getLabFile(Lab lab, RemoteServer remoteServer) {
-        switch (lab.getLabType()) {
-            case DOCKER_COMPOSE -> {
-                return labReadinessService.getDockerComposeFile(lab, remoteServer);
-            }
-            case DOCKER_CONTAINER -> {
-                throw new LabReadinessException("coming one day...");
-            }
-            default -> throw new LabReadinessException("Lab type not implemented...");
+        if (lab.getLabType() != LabType.DOCKER_COMPOSE) {
+            throw new LabReadinessException("Lab type not implemented...");
         }
+        String yml = labComposeService.require(lab, remoteServer);
+        Map<String, Object> result = new java.util.HashMap<>();
+        result.put("yml", yml);
+        result.put("json", new org.yaml.snakeyaml.Yaml().load(yml));
+        return result;
     }
 
+    /** The compose file a copy runs with, from the host it is on. */
     public Map<String, Object> getLabConfiguration(LabTracker labTracker, RemoteServer remoteServer) {
-        switch (labTracker.getLabStarted().getLabType()) {
-            case DOCKER_COMPOSE -> {
-                return labReadinessService.getDockerComposeFile(labTracker, remoteServer);
-            }
-            case DOCKER_CONTAINER -> {
-                throw new LabReadinessException("coming one day...");
-            }
-            default -> throw new LabReadinessException("Lab type not implemented...");
+        if (labTracker.getLabStarted().getLabType() != LabType.DOCKER_COMPOSE) {
+            throw new LabReadinessException("Lab type not implemented...");
+        }
+        RemoteServer server = LabTrackerService.serverFor(labTracker, remoteServer);
+        try {
+            return dockerHosts.client(server).copyCompose(labTracker, server);
+        } catch (RuntimeException e) {
+            throw new LabReadinessException(e.getMessage());
         }
     }
 

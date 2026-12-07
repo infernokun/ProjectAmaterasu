@@ -10,9 +10,17 @@ import java.util.List;
 public record ServerAvailability(String serverId, String serverName, ServerType serverType, boolean online,
                                  boolean noNewLabs, String problem, List<Fit> environments) {
 
-    /** templates: the ones it uses that the node has; missing: the ids it does not have. */
+    /**
+     * templates: the ones it uses that the node has; missing: the ids it does not have. images and
+     * missingImages: the same for a compose environment's images on a Docker host.
+     */
     public record Fit(String labId, String labName, LabType labType, boolean published, EnvironmentFit fit,
-                      List<Template> templates, List<Integer> missing, String note) {
+                      List<Template> templates, List<Integer> missing, String note, List<String> images,
+                      List<String> missingImages) {
+        public Fit(String labId, String labName, LabType labType, boolean published, EnvironmentFit fit,
+                   List<Template> templates, List<Integer> missing, String note) {
+            this(labId, labName, labType, published, fit, templates, missing, note, List.of(), List.of());
+        }
     }
 
     public record Template(int vmid, String name) {

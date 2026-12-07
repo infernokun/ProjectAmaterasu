@@ -8,10 +8,11 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.dto.RemoteServerRequest;
+import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
 import com.infernokun.amaterasu.services.BaseService;
-import com.infernokun.amaterasu.services.alt.DockerService;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.utils.AESUtil;
 import org.springframework.stereotype.Service;
@@ -26,7 +27,7 @@ import java.util.regex.Pattern;
 @Service
 public class RemoteServerService extends BaseService {
     private final ProxmoxService proxmoxService;
-    private final DockerService dockerService;
+    private final DockerHosts dockerHosts;
     private final RemoteServerRepository remoteServerRepository;
     private final AESUtil aesUtil;
     private final LabTrackerRepository labTrackerRepository;
@@ -35,11 +36,11 @@ public class RemoteServerService extends BaseService {
     // A host name, IPv4 or bracketed IPv6 address
     private static final Pattern ADDRESS = Pattern.compile("[A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+]");
 
-    public RemoteServerService(ProxmoxService proxmoxService, DockerService dockerService,
+    public RemoteServerService(ProxmoxService proxmoxService, DockerHosts dockerHosts,
                                RemoteServerRepository remoteServerRepository, AESUtil aesUtil,
                                LabTrackerRepository labTrackerRepository) {
         this.proxmoxService = proxmoxService;
-        this.dockerService = dockerService;
+        this.dockerHosts = dockerHosts;
         this.remoteServerRepository = remoteServerRepository;
         this.aesUtil = aesUtil;
         this.labTrackerRepository = labTrackerRepository;
@@ -64,6 +65,16 @@ public class RemoteServerService extends BaseService {
 
         switch (remoteServer.getServerType()) {
             case DOCKER_HOST:
+                if (RemoteServer.usesAgent(remoteServer)) {
+                    remoteServer.setPassword(null);
+                    remoteServer.setUsername(null);
+                    if (apiToken != null) {
+                        remoteServer.setApiToken(aesUtil.encrypt(Normalizer.normalize(apiToken.trim(), Normalizer.Form.NFKC)));
+                    }
+                    break;
+                }
+                remoteServer.setDockerConnection(null);
+                remoteServer.setApiToken(null);
                 // Normalize the password before encryption
                 if (password != null) {
                     password = Normalizer.normalize(password, Normalizer.Form.NFKC);
@@ -71,6 +82,7 @@ public class RemoteServerService extends BaseService {
                 }
                 break;
             case PROXMOX:
+                remoteServer.setDockerConnection(null);
                 // Normalize the API token before encryption
                 if (apiToken != null) {
                     apiToken = Normalizer.normalize(apiToken, Normalizer.Form.NFKC);
@@ -89,7 +101,7 @@ public class RemoteServerService extends BaseService {
         }
         return switch (remoteServer.getServerType()) {
             case PROXMOX -> proxmoxService.checkConnection(remoteServer);
-            case DOCKER_HOST -> new ServerCheck(dockerService.dockerHealthCheck(remoteServer), null, null);
+            case DOCKER_HOST -> dockerHosts.client(remoteServer).check(remoteServer);
             default -> ServerCheck.failed("Choose a Docker host or a Proxmox node");
         };
     }
@@ -121,7 +133,8 @@ public class RemoteServerService extends BaseService {
 
     /** What an admin edits on a saved server. Credentials are never sent back, only whether one is stored. */
     public record Settings(String id, String name, ServerType serverType, String ipAddress, Integer port,
-                           String username, String nodeName, boolean hasPassword, boolean hasApiToken) {
+                           String username, String nodeName, boolean hasPassword, boolean hasApiToken,
+                           DockerConnection dockerConnection) {
     }
 
     public Settings settings(String id) {
@@ -129,7 +142,15 @@ public class RemoteServerService extends BaseService {
         return new Settings(server.getId(), server.getName(), server.getServerType(), server.getIpAddress(),
                 server.getPort(), server.getUsername(), server.getNodeName(),
                 server.getPassword() != null && !server.getPassword().isBlank(),
-                server.getApiToken() != null && !server.getApiToken().isBlank());
+                server.getApiToken() != null && !server.getApiToken().isBlank(), connection(server));
+    }
+
+    /** SSH or AGENT for a Docker host, null for a Proxmox node. */
+    public static DockerConnection connection(RemoteServer server) {
+        if (server.getServerType() != ServerType.DOCKER_HOST) {
+            return null;
+        }
+        return RemoteServer.usesAgent(server) ? DockerConnection.AGENT : DockerConnection.SSH;
     }
 
     /**
@@ -141,6 +162,7 @@ public class RemoteServerService extends BaseService {
         return RemoteServer.builder()
                 .name(changes.getName())
                 .serverType(saved.getServerType())
+                .dockerConnection(saved.getDockerConnection())
                 .ipAddress(trimmed(changes.getIpAddress()))
                 .port(changes.getPort())
                 .username(trimmed(changes.getUsername()))
@@ -173,16 +195,21 @@ public class RemoteServerService extends BaseService {
         if (changes.getPort() < 1 || changes.getPort() > 65535) {
             throw new IllegalArgumentException("Port must be from 1 to 65535");
         }
-        boolean docker = server.getServerType() == ServerType.DOCKER_HOST;
+        if (changes.getDockerConnection() != null && changes.getDockerConnection() != connection(server)) {
+            throw new IllegalArgumentException("A Docker host's connection cannot change. Add a new server instead.");
+        }
+        boolean agent = RemoteServer.usesAgent(server);
+        // From here, "docker" means a Docker host over SSH; agent hosts take a token as Proxmox nodes do
+        boolean docker = server.getServerType() == ServerType.DOCKER_HOST && !agent;
         String username = trimmed(changes.getUsername());
         if (docker && username.isEmpty()) {
             throw new IllegalArgumentException("SSH username required");
         }
         String nodeName = trimmed(changes.getNodeName());
-        if (!docker && nodeName.isEmpty()) {
+        if (!docker && !agent && nodeName.isEmpty()) {
             throw new IllegalArgumentException("Proxmox node name required");
         }
-        if (!docker && !isBlank(changes.getApiToken()) && !changes.getApiToken().contains("=")) {
+        if (!docker && !agent && !isBlank(changes.getApiToken()) && !changes.getApiToken().contains("=")) {
             throw new IllegalArgumentException("The API token looks like USER@REALM!TOKENID=SECRET");
         }
         boolean taken = remoteServerRepository.findAll().stream()
@@ -208,7 +235,7 @@ public class RemoteServerService extends BaseService {
             changed.add("username");
             server.setUsername(username);
         }
-        if (!docker && !nodeName.equals(server.getNodeName())) {
+        if (!docker && !agent && !nodeName.equals(server.getNodeName())) {
             changed.add("node " + server.getNodeName() + " to " + nodeName);
             server.setNodeName(nodeName);
         }
@@ -257,6 +284,12 @@ public class RemoteServerService extends BaseService {
         }
         if (server.getName() == null || server.getName().isBlank()) {
             throw new IllegalArgumentException("Server name required");
+        }
+        if (server.getServerType() != ServerType.DOCKER_HOST && server.getDockerConnection() != null) {
+            server.setDockerConnection(null);
+        }
+        if (RemoteServer.usesAgent(server) && (server.getApiToken() == null || server.getApiToken().isBlank())) {
+            throw new IllegalArgumentException("Enter the agent's API token");
         }
         if (server.getIpAddress() == null || server.getIpAddress().isBlank()) {
             throw new IllegalArgumentException("Server address required");

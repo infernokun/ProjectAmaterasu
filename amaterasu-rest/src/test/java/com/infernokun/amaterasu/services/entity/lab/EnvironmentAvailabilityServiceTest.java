@@ -9,6 +9,8 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.alt.DockerHostClient;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,9 +21,13 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -32,6 +38,8 @@ class EnvironmentAvailabilityServiceTest {
     private final RemoteServerService servers = mock(RemoteServerService.class);
     private final LabService labs = mock(LabService.class);
     private final ProxmoxService proxmox = mock(ProxmoxService.class);
+    private final DockerHosts dockerHosts = mock(DockerHosts.class);
+    private final DockerHostClient dockerClient = mock(DockerHostClient.class);
     private final AtomicReference<Instant> now = new AtomicReference<>(Instant.parse("2026-12-04T10:00:00Z"));
     private EnvironmentAvailabilityService availability;
 
@@ -49,7 +57,7 @@ class EnvironmentAvailabilityServiceTest {
             public Clock withZone(java.time.ZoneId zone) { return this; }
             public Instant instant() { return now.get(); }
         };
-        availability = new EnvironmentAvailabilityService(servers, labs, proxmox, clock, null);
+        availability = new EnvironmentAvailabilityService(servers, labs, proxmox, dockerHosts, clock, null);
         mock = server("s1", "proxmox-mock", ServerType.PROXMOX, LabStatus.ACTIVE, 8);
         proxmox2 = server("s2", "proxmox2", ServerType.PROXMOX, LabStatus.ACTIVE, 30);
         docker = server("s3", "docker-01", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 16);
@@ -62,6 +70,87 @@ class EnvironmentAvailabilityServiceTest {
         when(proxmox.getVMTemplates(mock)).thenReturn(List.of(template(9003, "tpl-bastion"), template(9004, "tpl-linux-hunt"),
                 template(9006, "tpl-git-01")));
         when(proxmox.getVMTemplates(proxmox2)).thenReturn(List.of(template(9003, "tpl-bastion"), template(9004, "tpl-linux-hunt")));
+        when(dockerHosts.client(any())).thenReturn(dockerClient);
+    }
+
+    private void composeUses(String... images) {
+        StringBuilder yaml = new StringBuilder("services:\n");
+        for (int i = 0; i < images.length; i++) {
+            yaml.append("  s").append(i).append(":\n    image: ").append(images[i]).append("\n");
+        }
+        compose.setComposeContent(yaml.toString());
+    }
+
+    private void hostHas(RemoteServer host, String... images) {
+        Map<String, String> present = new java.util.LinkedHashMap<>();
+        for (String image : images) {
+            present.put(image, "sha256:" + image.hashCode());
+        }
+        when(dockerClient.checkImages(eq(host), anyCollection())).thenAnswer(call -> {
+            java.util.Collection<String> asked = call.getArgument(1);
+            return new DockerHostClient.ImageCheck(present, asked.stream().filter(i -> !present.containsKey(i)).toList());
+        });
+    }
+
+    @Test
+    void aComposeEnvironmentNeedsEveryImageOnTheHost() {
+        composeUses("nginx:1.27", "postgres:17");
+        hostHas(docker, "nginx:1.27");
+
+        ServerAvailability.Fit fit = availability.fit(compose, docker);
+
+        assertThat(fit.fit()).isEqualTo(EnvironmentFit.MISSING_IMAGES);
+        assertThat(fit.images()).containsExactly("nginx:1.27");
+        assertThat(fit.missingImages()).containsExactly("postgres:17");
+        assertThat(availability.placement(compose)).isEmpty();
+        assertThat(availability.whyNoServer(compose)).contains("docker-01 is missing postgres:17");
+    }
+
+    @Test
+    void aHostWithEveryImageIsReadyAndChosen() {
+        composeUses("nginx:1.27", "postgres:17");
+        hostHas(docker, "nginx:1.27", "postgres:17", "redis:8");
+
+        assertThat(availability.fit(compose, docker).fit()).isEqualTo(EnvironmentFit.READY);
+        assertThat(availability.placement(compose)).contains(docker);
+        assertThat(availability.whyNoServer(compose)).isNull();
+    }
+
+    @Test
+    void imagesAreReadOncePerMinuteAndAfterACheck() {
+        composeUses("nginx:1.27");
+        hostHas(docker, "nginx:1.27");
+
+        availability.fit(compose, docker);
+        availability.fit(compose, docker);
+        verify(dockerClient, times(1)).checkImages(eq(docker), anyCollection());
+
+        now.set(now.get().plus(Duration.ofSeconds(61)));
+        availability.fit(compose, docker);
+        availability.forget(docker.getId());
+        availability.fit(compose, docker);
+        verify(dockerClient, times(3)).checkImages(eq(docker), anyCollection());
+    }
+
+    @Test
+    void aHostWhoseImagesCannotBeReadIsStillTried() {
+        composeUses("nginx:1.27");
+        when(dockerClient.checkImages(eq(docker), anyCollection())).thenThrow(new IllegalStateException("agent down"));
+
+        ServerAvailability.Fit fit = availability.fit(compose, docker);
+
+        assertThat(fit.fit()).isEqualTo(EnvironmentFit.UNKNOWN);
+        assertThat(fit.note()).contains("agent down");
+        assertThat(availability.placement(compose)).contains(docker);
+    }
+
+    @Test
+    void aComposeEnvironmentThatIsNotReadyIsNotCheckedForImages() {
+        composeUses("nginx:1.27");
+        compose.setReady(false);
+
+        assertThat(availability.fit(compose, docker).fit()).isEqualTo(EnvironmentFit.NOT_READY);
+        verify(dockerClient, times(0)).checkImages(any(), anyCollection());
     }
 
     private static RemoteServer server(String id, String name, ServerType type, LabStatus status, float freeGb) {

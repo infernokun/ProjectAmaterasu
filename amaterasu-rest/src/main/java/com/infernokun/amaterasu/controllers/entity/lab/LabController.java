@@ -11,6 +11,7 @@ import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.Role;
+import com.infernokun.amaterasu.services.alt.DockerHostClient.ComposeCheck;
 import com.infernokun.amaterasu.services.alt.LabFileUploadService;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
@@ -83,16 +84,17 @@ public class LabController extends BaseController {
         );
     }*/
 
+    /** Checks a compose lab's file on a Docker host and records whether it is ready. */
     @GetMapping("/check/{labId}/{remoteServerId}")
-    public ResponseEntity<ApiResponse<Boolean>> checkLabReadiness(@PathVariable String labId, @PathVariable String remoteServerId) {
+    public ResponseEntity<ApiResponse<ComposeCheck>> checkLabReadiness(@PathVariable String labId, @PathVariable String remoteServerId) {
         RemoteServer remoteServer = remoteServerService.findServerById(remoteServerId);
-        boolean isLabReady = labService.checkDockerComposeValidity(labId, remoteServer);
+        ComposeCheck check = labService.checkCompose(labId, remoteServer);
 
         return ResponseEntity.ok(
-                ApiResponse.<Boolean>builder()
+                ApiResponse.<ComposeCheck>builder()
                         .code(HttpStatus.OK.value())
-                        .message(String.format("Lab id %s is ready!", labId))
-                        .data(isLabReady)
+                        .message(check.valid() ? remoteServer.getName() + " accepts the file." : remoteServer.getName() + " does not accept the file.")
+                        .data(check)
                         .build()
         );
     }

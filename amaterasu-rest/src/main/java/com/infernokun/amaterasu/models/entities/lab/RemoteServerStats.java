@@ -33,6 +33,11 @@ public class RemoteServerStats extends StoredObject {
     /** Why the last check failed, or what a usable server cannot do yet. */
     @Column(length = 1000)
     private String warning;
+    /** Agent hosts: the agent's, Docker's and Compose's versions, and the agent's TLS certificate. */
+    private String agentVersion;
+    private String dockerVersion;
+    private String composeVersion;
+    private String tlsFingerprint;
     @ManyToOne
     @JoinColumn(name = "remote_server_id")
     @JsonIgnore

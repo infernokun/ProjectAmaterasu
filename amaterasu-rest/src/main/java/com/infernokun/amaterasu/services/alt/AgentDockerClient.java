@@ -1,0 +1,430 @@
+package com.infernokun.amaterasu.services.alt;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.infernokun.amaterasu.models.DockerServiceInfo;
+import com.infernokun.amaterasu.models.LabActionResult;
+import com.infernokun.amaterasu.models.RemoteCommandResponse;
+import com.infernokun.amaterasu.models.ServerCheck;
+import com.infernokun.amaterasu.models.entities.lab.Lab;
+import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
+import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.utils.AESUtil;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.client5.http.ssl.HostnameVerificationPolicy;
+import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
+import org.apache.hc.core5.ssl.SSLContextBuilder;
+import org.apache.hc.core5.util.Timeout;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpStatusCodeException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestTemplate;
+import org.yaml.snakeyaml.Yaml;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.util.*;
+
+/**
+ * Talks to the Amaterasu Docker agent on a host (amaterasu-docker-agent/API.md). TLS as with Proxmox: the
+ * agent's certificate is self-signed, so it is not verified; the bearer token is the agent's API token.
+ */
+@Service
+public class AgentDockerClient extends BaseService implements DockerHostClient {
+    public static final int DEFAULT_PORT = 8443;
+
+    private final AESUtil aesUtil;
+    /** Checks and reads: short socket timeout so a hung agent fails a check quickly. */
+    private final RestTemplate quick;
+    /** Starting, stopping and removing copies, which the agent bounds with its own timeouts. */
+    private final RestTemplate slow;
+    private final ObjectMapper mapper = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+    /** Why a call to the agent failed, in words for an admin. */
+    public static class AgentException extends RuntimeException {
+        private final String code;
+        private final List<String> details;
+
+        public AgentException(String code, String message, List<String> details) {
+            super(message);
+            this.code = code;
+            this.details = details != null ? details : List.of();
+        }
+
+        public String code() {
+            return code;
+        }
+
+        public List<String> details() {
+            return details;
+        }
+
+        /** The message and the agent's details, on one line each. */
+        public String full() {
+            return details.isEmpty() ? getMessage() : getMessage() + ": " + String.join("; ", details);
+        }
+    }
+
+    @Autowired
+    public AgentDockerClient(AESUtil aesUtil) {
+        this(aesUtil, restTemplate(Duration.ofSeconds(20)), restTemplate(Duration.ofMinutes(10)));
+    }
+
+    public AgentDockerClient(AESUtil aesUtil, RestTemplate quick, RestTemplate slow) {
+        this.aesUtil = aesUtil;
+        this.quick = quick;
+        this.slow = slow;
+    }
+
+    static RestTemplate restTemplate(Duration socketTimeout) {
+        try {
+            SSLContext sslContext = SSLContextBuilder.create()
+                    .loadTrustMaterial((X509Certificate[] chain, String authType) -> true)
+                    .build();
+            PoolingHttpClientConnectionManager connections = PoolingHttpClientConnectionManagerBuilder.create()
+                    .setTlsSocketStrategy(new DefaultClientTlsStrategy(sslContext, HostnameVerificationPolicy.CLIENT,
+                            NoopHostnameVerifier.INSTANCE))
+                    .build();
+            connections.setDefaultConnectionConfig(ConnectionConfig.custom()
+                    .setConnectTimeout(Timeout.ofSeconds(10))
+                    .setSocketTimeout(Timeout.of(socketTimeout))
+                    .build());
+            CloseableHttpClient client = HttpClients.custom().setConnectionManager(connections).build();
+            return new RestTemplate(new HttpComponentsClientHttpRequestFactory(client));
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not create the agent's HTTP client", e);
+        }
+    }
+
+    public static String baseUrl(RemoteServer server) {
+        int port = server.getPort() != null && server.getPort() > 0 ? server.getPort() : DEFAULT_PORT;
+        return "https://" + server.getIpAddress() + ":" + port;
+    }
+
+    // --- HTTP -----------------------------------------------------------------------------------------
+
+    private String token(RemoteServer server) {
+        String stored = server.getApiToken();
+        if (stored == null || stored.isBlank()) {
+            throw new AgentException("no_token", "No API token is stored for " + server.getName()
+                    + ". Edit the server and enter the agent's token", List.of());
+        }
+        return server.getId() != null ? aesUtil.decrypt(stored) : stored;
+    }
+
+    JsonNode call(RemoteServer server, HttpMethod method, String path, Object body, boolean longRunning) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token(server));
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        if (body != null) {
+            headers.setContentType(MediaType.APPLICATION_JSON);
+        }
+        String url = baseUrl(server) + path;
+        try {
+            String response = (longRunning ? slow : quick)
+                    .exchange(url, method, new HttpEntity<>(body, headers), String.class).getBody();
+            return response == null || response.isBlank() ? mapper.createObjectNode() : mapper.readTree(response);
+        } catch (HttpStatusCodeException e) {
+            throw fromResponse(server, e);
+        } catch (ResourceAccessException e) {
+            throw fromIo(server, e);
+        } catch (java.io.IOException e) {
+            throw new AgentException("bad_response", "The agent on " + server.getName() + " sent an unreadable answer",
+                    List.of(String.valueOf(e.getMessage())));
+        }
+    }
+
+    private AgentException fromResponse(RemoteServer server, HttpStatusCodeException e) {
+        if (e.getStatusCode().value() == 401) {
+            return new AgentException("unauthorized", "The agent on " + server.getName()
+                    + " rejected the API token. Copy it again from /config/token in the agent's container", List.of());
+        }
+        try {
+            JsonNode error = mapper.readTree(e.getResponseBodyAsString()).path("error");
+            if (error.isObject()) {
+                List<String> details = new ArrayList<>();
+                error.path("details").forEach(detail -> details.add(detail.asText()));
+                return new AgentException(error.path("code").asText("error"), error.path("message").asText(e.getMessage()),
+                        details);
+            }
+        } catch (Exception ignored) {
+            // Not the agent's error body: something else answers on that port
+        }
+        return new AgentException("http_" + e.getStatusCode().value(), "HTTP " + e.getStatusCode().value() + " from "
+                + baseUrl(server) + ". Is that the Amaterasu agent's port?", List.of());
+    }
+
+    private AgentException fromIo(RemoteServer server, ResourceAccessException e) {
+        Throwable cause = e.getMostSpecificCause();
+        String where = baseUrl(server);
+        String message;
+        if (cause instanceof SSLException) {
+            message = "TLS handshake with " + where + " failed (" + cause.getMessage()
+                    + "). Check that the port is the agent's HTTPS port, not SSH or plain HTTP";
+        } else if (cause instanceof ConnectException || cause instanceof NoRouteToHostException) {
+            message = "Nothing answered at " + where + ". Check that the agent is running and listens on that address";
+        } else if (cause instanceof UnknownHostException) {
+            message = "Unknown host " + server.getIpAddress();
+        } else if (cause instanceof SocketTimeoutException) {
+            message = "The agent at " + where + " did not answer in time";
+        } else {
+            message = "Could not reach the agent at " + where + ": " + cause.getMessage();
+        }
+        return new AgentException("unreachable", message, List.of());
+    }
+
+    private static String labPath(LabTracker labTracker) {
+        return "/v1/labs/" + labTracker.getId();
+    }
+
+    // --- host -----------------------------------------------------------------------------------------
+
+    @Override
+    public ServerCheck check(RemoteServer server) {
+        try {
+            JsonNode health = call(server, HttpMethod.GET, "/v1/health", null, false);
+            if (!"ok".equals(health.path("status").asText())) {
+                List<String> problems = new ArrayList<>();
+                health.path("problems").forEach(problem -> problems.add(problem.asText()));
+                return ServerCheck.failed("The agent answered, but " + (problems.isEmpty() ? "Docker is not usable"
+                        : String.join("; ", problems)));
+            }
+            return ServerCheck.ok();
+        } catch (AgentException e) {
+            return ServerCheck.failed(e.full());
+        }
+    }
+
+    /** Health and stats in one, as the stats cron stores them; OFFLINE with the reason when it fails. */
+    public RemoteServerStats nodeStats(RemoteServer server) {
+        RemoteServerStats stats = new RemoteServerStats();
+        try {
+            JsonNode health = call(server, HttpMethod.GET, "/v1/health", null, false);
+            stats.setAgentVersion(health.path("agent").path("version").asText(null));
+            stats.setDockerVersion(health.path("docker").path("version").asText(null));
+            stats.setComposeVersion(health.path("compose").path("version").asText(null));
+            stats.setTlsFingerprint(health.path("tls").path("fingerprintSha256").asText(null));
+            stats.setHostname(health.path("docker").path("hostname").asText(null));
+            if (!"ok".equals(health.path("status").asText())) {
+                List<String> problems = new ArrayList<>();
+                health.path("problems").forEach(problem -> problems.add(problem.asText()));
+                stats.setStatus(LabStatus.OFFLINE);
+                stats.setWarning("The agent answered, but " + String.join("; ", problems));
+                return stats;
+            }
+            JsonNode values = call(server, HttpMethod.GET, "/v1/stats", null, false);
+            stats.setHostname(values.path("hostname").asText(stats.getHostname()));
+            stats.setOsName(values.path("osName").asText(null));
+            stats.setOsVersion(values.path("osVersion").asText(null));
+            stats.setCpu(values.path("cpu").asInt());
+            stats.setCpuUsagePercent(values.path("cpuUsagePercent").asDouble());
+            stats.setTotalRam((float) values.path("totalRam").asDouble());
+            stats.setAvailableRam((float) values.path("availableRam").asDouble());
+            stats.setUsedRam((float) values.path("usedRam").asDouble());
+            stats.setTotalDiskSpace((float) values.path("totalDiskSpace").asDouble());
+            stats.setAvailableDiskSpace((float) values.path("availableDiskSpace").asDouble());
+            stats.setUsedDiskSpace((float) values.path("usedDiskSpace").asDouble());
+            stats.setUptime(values.path("uptime").asLong());
+            stats.setStatus(LabStatus.ACTIVE);
+        } catch (AgentException e) {
+            stats.setStatus(LabStatus.OFFLINE);
+            stats.setWarning(e.full());
+        }
+        return stats;
+    }
+
+    @Override
+    public ImageCheck checkImages(RemoteServer server, Collection<String> images) {
+        if (images.isEmpty()) {
+            return new ImageCheck(Map.of(), List.of());
+        }
+        JsonNode result = call(server, HttpMethod.POST, "/v1/images/check", Map.of("images", List.copyOf(images)), false);
+        Map<String, String> present = new LinkedHashMap<>();
+        result.path("present").fields().forEachRemaining(entry -> present.put(entry.getKey(), entry.getValue().asText()));
+        List<String> missing = new ArrayList<>();
+        result.path("missing").forEach(image -> missing.add(image.asText()));
+        return new ImageCheck(present, missing);
+    }
+
+    @Override
+    public List<DockerImage> images(RemoteServer server) {
+        List<DockerImage> images = new ArrayList<>();
+        call(server, HttpMethod.GET, "/v1/images", null, false).path("images").forEach(image -> {
+            List<String> tags = new ArrayList<>();
+            image.path("repoTags").forEach(tag -> tags.add(tag.asText()));
+            images.add(new DockerImage(image.path("id").asText(), tags,
+                    image.path("size").isNumber() ? image.path("size").asLong() : null, image.path("created").asText(null)));
+        });
+        return images;
+    }
+
+    @Override
+    public ComposeCheck validate(Lab lab, String compose, RemoteServer server) {
+        try {
+            JsonNode result = call(server, HttpMethod.POST, "/v1/compose/validate", Map.of("compose", compose), false);
+            return new ComposeCheck(result.path("valid").asBoolean(), strings(result.path("errors")),
+                    strings(result.path("warnings")), strings(result.path("images")), strings(result.path("missingImages")));
+        } catch (AgentException e) {
+            return ComposeCheck.failed(e.full());
+        }
+    }
+
+    private static List<String> strings(JsonNode array) {
+        List<String> values = new ArrayList<>();
+        array.forEach(value -> values.add(value.asText()));
+        return values;
+    }
+
+    // --- copies ---------------------------------------------------------------------------------------
+
+    @Override
+    public LabActionResult start(LabTracker labTracker, RemoteServer server, String compose) {
+        String path = labPath(labTracker);
+        try {
+            call(server, HttpMethod.PUT, path, Map.of("compose", compose), true);
+            JsonNode status = call(server, HttpMethod.POST, path + "/up", null, true);
+            labTracker.setServices(services(status));
+            return new LabActionResult(true, labTracker, labTracker.getServices().toString());
+        } catch (AgentException e) {
+            String logs = "";
+            if (!"images_missing".equals(e.code())) {
+                try {
+                    logs = call(server, HttpMethod.GET, path + "/logs?tail=200", null, false).path("logs").asText("");
+                } catch (AgentException ignored) {
+                    // The copy may never have started
+                }
+            }
+            String reason = "images_missing".equals(e.code())
+                    ? server.getName() + " does not have " + String.join(", ", e.details()) + ". Load the images on the host"
+                    : e.full();
+            try {
+                call(server, HttpMethod.DELETE, path, null, true);
+            } catch (AgentException teardown) {
+                LOGGER.error("Could not remove the failed copy {} on {}: {}", labTracker.getId(), server.getName(), teardown.full());
+                return new LabActionResult(false, labTracker, "Critical failure: failed to tear down the copy (" + reason
+                        + ") " + teardown.full());
+            }
+            labTracker.setServices(new ArrayList<>());
+            return new LabActionResult(false, labTracker, "Start failure: " + reason + (logs.isBlank() ? "" : "\n" + logs));
+        }
+    }
+
+    @Override
+    public LabActionResult pause(LabTracker labTracker, RemoteServer server) {
+        try {
+            labTracker.setServices(services(call(server, HttpMethod.POST, labPath(labTracker) + "/stop", null, true)));
+            return new LabActionResult(true, labTracker, "Lab paused");
+        } catch (AgentException e) {
+            return new LabActionResult(false, labTracker, "Failed to pause the lab: " + e.full());
+        }
+    }
+
+    @Override
+    public LabActionResult teardown(LabTracker labTracker, RemoteServer server) {
+        try {
+            JsonNode result = call(server, HttpMethod.DELETE, labPath(labTracker), null, true);
+            labTracker.setServices(new ArrayList<>());
+            return new LabActionResult(true, labTracker, result.path("removed").asBoolean() ? "Removed" : "Nothing to remove");
+        } catch (AgentException e) {
+            return new LabActionResult(false, labTracker, "Failed to tear down the lab: " + e.full());
+        }
+    }
+
+    @Override
+    public Optional<List<DockerServiceInfo>> inspect(LabTracker labTracker, RemoteServer server) {
+        try {
+            return Optional.of(services(call(server, HttpMethod.GET, labPath(labTracker), null, false)));
+        } catch (AgentException e) {
+            if ("not_found".equals(e.code())) {
+                return Optional.of(new ArrayList<>());
+            }
+            LOGGER.warn("Could not inspect {} on {}: {}", labTracker.getId(), server.getName(), e.full());
+            return Optional.empty();
+        }
+    }
+
+    List<DockerServiceInfo> services(JsonNode status) {
+        List<DockerServiceInfo> services = new ArrayList<>();
+        for (JsonNode service : status.path("services")) {
+            services.add(mapper.convertValue(service, DockerServiceInfo.class));
+        }
+        return services;
+    }
+
+    @Override
+    public String logs(LabTracker labTracker, RemoteServer server, String service) {
+        String query = "?tail=1000" + (service == null || "all".equals(service) ? "" : "&service="
+                + java.net.URLEncoder.encode(service, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            return call(server, HttpMethod.GET, labPath(labTracker) + "/logs" + query, null, false).path("logs").asText("");
+        } catch (AgentException e) {
+            return e.full();
+        }
+    }
+
+    @Override
+    public RemoteCommandResponse restart(LabTracker labTracker, RemoteServer server, Collection<String> services) {
+        try {
+            JsonNode status = call(server, HttpMethod.POST, labPath(labTracker) + "/restart",
+                    Map.of("services", List.copyOf(services)), true);
+            labTracker.setServices(services(status));
+            return new RemoteCommandResponse("Restarted " + String.join(", ", services), "", 0);
+        } catch (AgentException e) {
+            return new RemoteCommandResponse("", e.full(), 1);
+        }
+    }
+
+    @Override
+    public List<RemoteCommandResponse> writeFiles(LabTracker labTracker, RemoteServer server, List<VolumeFile> files,
+                                                  Collection<String> restart) {
+        List<Map<String, String>> body = files.stream()
+                .map(file -> Map.of("path", file.path(), "content", Base64.getEncoder().encodeToString(file.content())))
+                .toList();
+        try {
+            JsonNode status = call(server, HttpMethod.PUT, labPath(labTracker) + "/files",
+                    Map.of("files", body, "restart", List.copyOf(restart)), true);
+            labTracker.setServices(services(status));
+            return List.of(new RemoteCommandResponse("Wrote " + files.size() + (files.size() == 1 ? " file" : " files")
+                    + (restart.isEmpty() ? "" : " and restarted " + String.join(", ", restart)), "", 0));
+        } catch (AgentException e) {
+            return List.of(new RemoteCommandResponse("", e.full(), 1));
+        }
+    }
+
+    @Override
+    public boolean inVolumes(LabTracker labTracker, String path) {
+        // The agent refuses paths outside the copy's files, and symlinks
+        return path != null && path.contains("/labs/" + labTracker.getId() + "/files/");
+    }
+
+    @Override
+    public Map<String, Object> copyCompose(LabTracker labTracker, RemoteServer server) {
+        JsonNode files = call(server, HttpMethod.GET, labPath(labTracker) + "/compose", null, false);
+        String yml = files.path("run").asText("");
+        Map<String, Object> result = new HashMap<>();
+        result.put("yml", yml);
+        result.put("json", new Yaml().load(yml));
+        return result;
+    }
+}

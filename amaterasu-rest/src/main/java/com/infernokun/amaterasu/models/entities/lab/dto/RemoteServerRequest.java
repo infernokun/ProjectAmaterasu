@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.models.entities.lab.dto;
 
+import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -19,4 +20,6 @@ public class RemoteServerRequest {
     private String apiToken;
     private ServerType serverType;
     private String nodeName;
+    /** Docker hosts: SSH (the default) or AGENT. */
+    private DockerConnection dockerConnection;
 }
