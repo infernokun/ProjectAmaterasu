@@ -37,6 +37,10 @@ class Config:
     tls_key: str | None = None
     tls_sans: list = field(default_factory=list)
     player_address: str | None = None
+    # Reported to the app instead of player_address, when players reach the host by another address
+    advertised_address: str | None = None
+    # from_env turns it on; off here so tests never touch the host's rules
+    host_firewall: bool = False
     bastion_ports: tuple = (22000, 22999)
     isolate_networks: bool = True
     cap_allowlist: list = field(default_factory=list)
@@ -49,6 +53,11 @@ class Config:
     revision: str = "unknown"
 
     @property
+    def bastion_address(self):
+        """The address players SSH to; None when bastions are not published."""
+        return (self.advertised_address or self.player_address) if self.player_address else None
+
+    @property
     def labs_dir(self):
         return os.path.join(self.data_dir, "labs")
 
@@ -58,6 +67,10 @@ class Config:
         reserved = _list(env.get("AGENT_RESERVED_SUBNETS", DEFAULT_RESERVED))
         for subnet in reserved:
             ipaddress.ip_network(subnet, strict=False)
+        player = env.get("AGENT_PLAYER_ADDRESS") or None
+        advertised = env.get("AGENT_ADVERTISED_ADDRESS") or None
+        if player in ("0.0.0.0", "::") and not advertised:
+            raise ValueError("AGENT_PLAYER_ADDRESS binds every address; set AGENT_ADVERTISED_ADDRESS to the one players use")
         return cls(
             listen=env.get("AGENT_LISTEN", "0.0.0.0"),
             port=int(env.get("AGENT_PORT", "8443")),
@@ -68,7 +81,9 @@ class Config:
             tls_cert=env.get("AGENT_TLS_CERT") or None,
             tls_key=env.get("AGENT_TLS_KEY") or None,
             tls_sans=_list(env.get("AGENT_TLS_SANS")),
-            player_address=env.get("AGENT_PLAYER_ADDRESS") or None,
+            player_address=player,
+            advertised_address=advertised,
+            host_firewall=_bool(env.get("AGENT_HOST_FIREWALL"), True),
             bastion_ports=_ports(env.get("AGENT_BASTION_PORTS")),
             isolate_networks=_bool(env.get("AGENT_ISOLATE_NETWORKS"), True),
             cap_allowlist=[cap.upper().removeprefix("CAP_") for cap in _list(env.get("AGENT_CAP_ALLOWLIST"))],

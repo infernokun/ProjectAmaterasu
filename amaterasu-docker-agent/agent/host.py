@@ -82,9 +82,10 @@ async def stats(config):
 async def health(config, fingerprint, labs):
     body = {"status": "ok", "agent": {"version": __version__, "revision": config.revision},
             "docker": None, "compose": None, "tls": {"fingerprintSha256": fingerprint},
-            "bastion": {"address": config.player_address,
+            "bastion": {"address": config.bastion_address, "bindAddress": config.player_address,
                         "ports": f"{config.bastion_ports[0]}-{config.bastion_ports[1]}"}
             if config.player_address else None,
+            "isolation": labs.firewall.state,
             "managedProjects": None}
     problems = []
     try:

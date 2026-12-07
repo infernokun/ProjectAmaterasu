@@ -145,7 +145,19 @@ class RewriteTest(unittest.TestCase):
         self.assertTrue(result.data["networks"]["default"]["internal"])
         off = self.rewrite(text, config={"isolate_networks": False})
         self.assertNotIn("internal", off.data["networks"]["back"])
-        self.assertNotIn("default", off.data["networks"])
+        self.assertNotIn("internal", off.data["networks"]["default"])
+
+    def test_every_network_gets_a_named_bridge_for_the_host_rules(self):
+        text = ("services:\n  entry:\n    image: sshd\n    labels: {amaterasu.bastion: 'true'}\n    networks: [back]\n"
+                "  a:\n    image: x\nnetworks:\n  back: {}\n")
+        result = self.rewrite(text, bastion_port=22007, config={"player_address": "192.168.20.11"})
+        names = {key: net["driver_opts"]["com.docker.network.bridge.name"] for key, net in result.data["networks"].items()}
+        self.assertEqual({"back", "default", compose.ACCESS_NETWORK}, set(names))
+        self.assertTrue(all(name.startswith("amlab") and len(name) <= 15 for name in names.values()), names)
+        self.assertEqual(3, len(set(names.values())))
+        self.assertNotEqual(names["back"], compose.bridge_name("p2", "back"))
+        access = result.data["networks"][compose.ACCESS_NETWORK]["driver_opts"]
+        self.assertEqual("false", access["com.docker.network.bridge.enable_ip_masquerade"])
 
     def test_bastion_published_with_credentials(self):
         text = ("services:\n  entry:\n    image: sshd\n    labels: {amaterasu.bastion: 'true'}\n"

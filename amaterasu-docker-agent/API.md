@@ -54,13 +54,16 @@ No auth; for the container health check. `200 {"status": "ok"}`.
   "docker": {"version": "29.9.2", "apiVersion": "1.56", "os": "Debian GNU/Linux 13 (trixie)", "kernel": "6.12.48+deb13-amd64", "hostname": "lab-1"},
   "compose": {"version": "5.7.1"},
   "tls": {"fingerprintSha256": "AB:CD:..."},
-  "bastion": {"address": "192.168.20.11", "ports": "22000-22999"},
+  "bastion": {"address": "192.168.20.11", "bindAddress": "192.168.20.11", "ports": "22000-22999"},
+  "isolation": {"enabled": true, "enforced": true, "rules": ["INPUT -i amlab+ -m conntrack --ctstate NEW -j DROP", "…"], "problems": []},
   "managedProjects": 3
 }
 ```
 
 `status` is `"ok"`, or `"degraded"` with `problems: [...]` when the Docker daemon does not answer.
-`bastion` is `null` when `AGENT_PLAYER_ADDRESS` is not set.
+`bastion` is `null` when `AGENT_PLAYER_ADDRESS` is not set; `address` is what the app shows players
+(`AGENT_ADVERTISED_ADDRESS` when set), `bindAddress` where ports are published. `isolation` is the
+[host rules](#isolation): `enforced` false with `problems` when `iptables` failed (no `NET_ADMIN`, say).
 
 ### `GET /v1/stats`
 
@@ -212,10 +215,12 @@ Status. `404` when the agent knows nothing of the project.
      "ports": ["80/tcp"], "volumes": [{"hostVolume": "/var/lib/amaterasu-agent/labs/3f6c…/files/site", "containerVolume": "/usr/share/nginx/html"}],
      "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"], "health": null}
   ],
-  "bastion": {"service": "bastion", "address": "192.168.20.11", "port": 22004},
+  "bastion": {"service": "bastion", "address": "192.168.20.11", "port": 22004, "labSubnets": ["10.200.3.0/24"]},
   "createdAt": "2026-12-07T19:00:00Z"
 }
 ```
+
+`bastion.labSubnets` are the lab networks the bastion's container joins (not the access network), once it runs.
 
 - `services` has the shape of the Amaterasu API's `DockerServiceInfo` (`name`, `state`, `service`,
   `image`, `ports`, `volumes`, `ipAddresses`, `networks`), plus `health` (`healthy`, `unhealthy`,
@@ -264,7 +269,8 @@ websocket subprotocol `bearer.<token>` (`Sec-WebSocket-Protocol`).
 
 - Server to client: binary frames with terminal output.
 - Client to server: binary or text frames with keystrokes, except a text frame that is a JSON object
-  with a `type`: `{"type": "resize", "cols": 120, "rows": 40}`.
+  with a `type`: `{"type": "resize", "cols": 120, "rows": 40}`. A resize is passed on again a second
+  later, since one sent right after connecting can arrive before the CLI listens for it.
 - `cmd` defaults to `/bin/sh`; it is split on spaces, not run through a shell.
 - The socket closes with code 1000 when the process exits; before that a text frame
   `{"type": "exit", "code": 0}` is sent. A missing service or container closes with 4404, a failed exec
@@ -283,6 +289,8 @@ websocket subprotocol `bearer.<token>` (`Sec-WebSocket-Protocol`).
   `amaterasu.tracker=<project>`; so do networks and volumes.
 - Every network is made `internal: true` (no route out of the host), including `default` when a service
   uses it (unless `AGENT_ISOLATE_NETWORKS=false`).
+- Every network's host bridge is named `amlab` and ten hex digits of a hash of project and network
+  (`com.docker.network.bridge.name`), so the [host rules](#isolation) match every copy.
 - The bastion service gets its port, its credentials and the access network (below).
 
 ## Compose policy
@@ -318,23 +326,52 @@ fixed subnet cannot run on one host).
 
 ## Bastion contract
 
-For the follow-up bastion PR; the agent side is implemented.
-
 - A lab's entry service is labelled `amaterasu.bastion: "true"` and runs sshd on container port 22.
   At most one service per lab may carry it.
 - When `AGENT_PLAYER_ADDRESS` (the host's player-network address) is set, the agent publishes **only**
   that service's port 22, on that address, on a free port from `AGENT_BASTION_PORTS` (default
   `22000-22999`). The port is chosen at `PUT`, kept in `meta.json` across `stop`/`start` and replaces,
-  and freed at `DELETE`. Status reports it as `bastion: {service, address, port}`.
+  and freed at `DELETE`. Status reports it as `bastion: {service, address, port, labSubnets}`, with
+  `AGENT_ADVERTISED_ADDRESS` as the address when players reach the host by another one than it binds
+  (NAT, a relay, or a mock that binds `0.0.0.0`).
 - Without `AGENT_PLAYER_ADDRESS` the label is ignored for publishing (status `bastion: null`).
 - Per-copy credentials from `PUT`'s `bastion` arrive in the bastion service as the environment variables
   `AMATERASU_USER` and `AMATERASU_PASSWORD`; the image's entrypoint creates that user. Status never
-  returns the password.
+  returns the password. The Amaterasu API makes one password per copy (as for a Proxmox copy's
+  cloud-init login), keeps it encrypted, sends the same one when a paused copy resumes and a new one
+  after a teardown. The user is the service's own `AMATERASU_USER` from the lab's file, else `player`.
 - Lab networks are `internal: true`. The bastion is also attached to an access network,
   `amaterasu_access`, a bridge with `com.docker.network.bridge.enable_ip_masquerade: "false"`: published
-  connections reach it, but its packets to other networks leave with an unroutable source address, so it
-  cannot open connections to the host's networks. It can still reach the host's own addresses on that
-  bridge; the bastion PR should add a `DOCKER-USER`/`INPUT` rule if that matters.
+  connections reach it, but its packets to other networks leave with an unroutable source address.
+- The app's browser terminal on a bastion runs `su - <user>` through the exec websocket, so players get
+  the same login as over SSH; admins and facilitators get `/bin/sh` in any service.
+
+## Isolation
+
+A container can always open connections to the host's own addresses: the gateway of each of its
+bridges, and through it every address the host has (the agent's port, sshd, other copies' bastion
+ports). Masquerading off does not change that, since nothing is routed. So, with `AGENT_HOST_FIREWALL`
+(on by default; the agent needs `NET_ADMIN`, see the example compose file), the agent inserts two rules
+at start and before every `up`, once each:
+
+```bash
+# Lab bridges open no connections to the host itself
+iptables -I INPUT 1 -i amlab+ -m conntrack --ctstate NEW -j DROP
+# ...nor out of the lab bridges (only with AGENT_ISOLATE_NETWORKS, the default)
+iptables -I DOCKER-USER 1 -i amlab+ ! -o amlab+ -m conntrack --ctstate NEW -j DROP
+```
+
+Replies to connections players open to a published bastion port are not `NEW`, and traffic between
+containers on one lab network stays on its bridge, so labs work as before. The rules match the bridge
+name prefix, so they cover copies made later without changes and need no cleanup; they are not removed
+when the agent stops. `GET /v1/health` reports them under `isolation`, and the Amaterasu API shows a
+warning on the server when they could not be added.
+
+What the agent does not do, and the host firewall in `ops/docker-host` (`amaterasu-firewall.service`)
+does: keep the agent's port to the management interface and the bastion ports to the player interface,
+since Linux accepts a packet for any of its addresses on any interface; and drop new connections out of
+`docker0` and every other Docker bridge, including networks the agent did not create. IPv6 is not
+covered by either: lab networks have no IPv6.
 
 ## Host requirements
 
@@ -361,7 +398,9 @@ For the follow-up bastion PR; the agent side is implemented.
 | `AGENT_TOKEN` / `AGENT_TOKEN_FILE` | | The bearer token, or a file holding it. Neither: one is generated into `AGENT_CONFIG_DIR/token` (mode 600) on first start |
 | `AGENT_TLS_CERT` / `AGENT_TLS_KEY` | | Your own certificate; otherwise one is generated into `AGENT_CONFIG_DIR` |
 | `AGENT_TLS_SANS` | | Extra names/addresses for the generated certificate, comma-separated |
-| `AGENT_PLAYER_ADDRESS` | | Host address bastion ports are published on |
+| `AGENT_PLAYER_ADDRESS` | | Host address bastion ports are published on (`0.0.0.0` needs `AGENT_ADVERTISED_ADDRESS`) |
+| `AGENT_ADVERTISED_ADDRESS` | `AGENT_PLAYER_ADDRESS` | Address reported for bastion ports, when players reach the host by another one |
+| `AGENT_HOST_FIREWALL` | `true` | Add the [isolation](#isolation) rules; needs `NET_ADMIN` |
 | `AGENT_BASTION_PORTS` | `22000-22999` | |
 | `AGENT_ISOLATE_NETWORKS` | `true` | Make lab networks `internal` |
 | `AGENT_CAP_ALLOWLIST` | | Extra capabilities allowed in `cap_add`, comma-separated |

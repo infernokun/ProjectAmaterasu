@@ -9,10 +9,14 @@ services:
     restart: unless-stopped
     # Host networking: the agent listens on the management address itself
     network_mode: host
+    # The host isolation rules (AGENT_HOST_FIREWALL); host networking puts them in the host's tables
+    cap_add: [NET_ADMIN]
     environment:
       AGENT_LISTEN: ${AGENT_LISTEN:?set the host's management IP}
       AGENT_PORT: ${AGENT_PORT:-8443}
       AGENT_PLAYER_ADDRESS: ${AGENT_PLAYER_ADDRESS:-}
+      AGENT_ADVERTISED_ADDRESS: ${AGENT_ADVERTISED_ADDRESS:-}
+      AGENT_HOST_FIREWALL: ${AGENT_HOST_FIREWALL:-true}
       AGENT_BASTION_PORTS: ${AGENT_BASTION_PORTS:-22000-22999}
       AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
     volumes:

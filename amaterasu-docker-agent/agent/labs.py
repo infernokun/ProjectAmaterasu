@@ -4,6 +4,7 @@ import asyncio
 import base64
 import datetime
 import errno
+import ipaddress
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ import stat
 
 from . import compose, docker
 from .errors import BadRequest, Conflict, DockerError, ImagesMissing, NotFound
+from .firewall import HostFirewall
 
 LOGGER = logging.getLogger(__name__)
 MAX_TAIL = 10000
@@ -46,6 +48,25 @@ def parse_inspect(containers):
     return sorted(services, key=lambda s: (s["service"] or "", s["name"]))
 
 
+def lab_subnets(containers, service):
+    """The subnets of the lab networks a service's container joins, not the access network."""
+    subnets = []
+    for c in containers:
+        if ((c.get("Config") or {}).get("Labels") or {}).get("com.docker.compose.service") != service:
+            continue
+        for name, network in ((c.get("NetworkSettings") or {}).get("Networks") or {}).items():
+            if name.endswith("_" + compose.ACCESS_NETWORK) or not network.get("IPAddress"):
+                continue
+            try:
+                subnet = str(ipaddress.ip_interface(f"{network['IPAddress']}/{network.get('IPPrefixLen') or 32}").network)
+            except ValueError:
+                continue
+            if subnet not in subnets:
+                subnets.append(subnet)
+        break
+    return subnets
+
+
 def lab_state(meta, services):
     if not services:
         if meta is None:
@@ -62,6 +83,7 @@ class Labs:
         self.config = config
         self._locks = {}
         self._port_lock = asyncio.Lock()
+        self.firewall = HostFirewall(config)
         os.makedirs(config.labs_dir, exist_ok=True)
 
     # --- paths and state -------------------------------------------------------------------------
@@ -104,23 +126,28 @@ class Labs:
              *extra_filters], self.config.cmd_timeout, "Could not list the copy's containers")
         return result.out.split()
 
-    async def inspect(self, project):
+    async def _inspect_raw(self, project):
         ids = await self._containers(project)
         if not ids:
             return []
         result = await docker.check(["inspect", *ids], self.config.cmd_timeout, "Could not inspect containers")
-        return parse_inspect(json.loads(result.out or "[]"))
+        return json.loads(result.out or "[]")
+
+    async def inspect(self, project):
+        return parse_inspect(await self._inspect_raw(project))
 
     async def status(self, project, require=True):
         self.require_project(project)
         meta = self.meta(project)
-        services = await self.inspect(project)
+        containers = await self._inspect_raw(project)
+        services = parse_inspect(containers)
         if meta is None and not services and require:
             raise NotFound(f"No lab copy {project} on this host")
         bastion = None
-        if meta and meta.get("bastion") and meta["bastion"].get("port") and self.config.player_address:
-            bastion = {"service": meta["bastion"]["service"], "address": self.config.player_address,
-                       "port": meta["bastion"]["port"]}
+        if meta and meta.get("bastion") and meta["bastion"].get("port") and self.config.bastion_address:
+            bastion = {"service": meta["bastion"]["service"], "address": self.config.bastion_address,
+                       "port": meta["bastion"]["port"],
+                       "labSubnets": lab_subnets(containers, meta["bastion"]["service"])}
         return {
             "project": project,
             "state": lab_state(meta, services),
@@ -349,6 +376,7 @@ class Labs:
             _, missing = await self.missing_images(self._images(project))
             if missing:
                 raise ImagesMissing(f"{len(missing)} image(s) are not loaded on this host", missing)
+            await self.firewall.ensure()
             args = ["up", "-d", "--pull", "never"]
             args += ["--remove-orphans"] if recreate else ["--no-recreate"]
             result = await docker.run(self._compose_args(project, *args), self.config.up_timeout)

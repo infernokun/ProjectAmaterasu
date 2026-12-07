@@ -127,6 +127,7 @@ services:
     pull_policy: never
     restart: unless-stopped
     network_mode: host
+    cap_add: [NET_ADMIN]
     environment:
       AGENT_LISTEN: "$MGMT"
       AGENT_PORT: "$AGENT_PORT"
