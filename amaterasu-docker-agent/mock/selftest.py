@@ -24,6 +24,8 @@ LAB = HERE.parent.parent / "amaterasu-labs" / "docker" / "pivot" / "compose.yml"
 IMAGE = "amaterasu-docker-mock:selftest"
 API_PORT = int(os.getenv("MOCK_SELFTEST_API_PORT", "18443"))
 BASTION_PORTS = os.getenv("MOCK_SELFTEST_BASTION_PORTS", "22050-22059")
+# Reported, not bound: the published ports reach the bastions without it (a documentation address)
+ADVERTISED = "192.0.2.10"
 checks = 0
 
 
@@ -44,6 +46,7 @@ def start_mock(token: str) -> str:
     subprocess.run(["docker", "run", "-d", "--privileged", "--name", name,
                     "-p", f"127.0.0.1:{API_PORT}:8443", "-p", f"127.0.0.1:{BASTION_PORTS}:{BASTION_PORTS}",
                     "-e", f"AGENT_BASTION_PORTS={BASTION_PORTS}", "-e", f"MOCK_DOCKER_TOKEN={token}",
+                    "-e", f"MOCK_DOCKER_ADDRESS={ADVERTISED}",
                     "-v", f"{images}:/images:ro", IMAGE], check=True, stdout=subprocess.DEVNULL)
     return name
 
@@ -84,6 +87,8 @@ async def run(url: str, token: str) -> None:
         health = await call("GET", "/v1/health")
         check(health["status"] == "ok" and health["bastion"] is not None,
               f"the agent runs on the mock's own daemon (Docker {health['docker']['version']})")
+        if not os.getenv("MOCK_DOCKER_URL"):
+            check(health["isolation"]["enforced"], "the agent's host isolation rules are in place")
 
         compose = LAB.read_text()
         images = sorted({line.split("image:")[1].strip() for line in compose.splitlines() if "image:" in line})
@@ -100,6 +105,8 @@ async def run(url: str, token: str) -> None:
         port = created["bastion"]["port"]
         up = await call("POST", f"/v1/labs/{project}/up")
         check(up["state"] == "running" and up["bastion"]["port"] == port, f"up: running, bastion on port {port}")
+        if not os.getenv("MOCK_DOCKER_URL"):
+            check(up["bastion"]["address"] == ADVERTISED, f"the bastion is reported at {ADVERTISED}")
         status = await call("GET", f"/v1/labs/{project}")
         check(sorted(x["service"] for x in status["services"] if x["state"] == "running") == ["bastion", "jump", "vault"],
               "status: bastion, jump and vault running")

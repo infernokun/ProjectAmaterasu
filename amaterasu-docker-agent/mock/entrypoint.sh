@@ -21,33 +21,21 @@ done
 docker image inspect "$MOCK_AGENT_IMAGE" >/dev/null 2>&1 \
   || { echo "docker-mock: no $MOCK_AGENT_IMAGE; run amaterasu-docker-agent/mock/prepare.sh first" >&2; exit 1; }
 
-# Bastions are published on the address players use. Without MOCK_DOCKER_ADDRESS that is this
-# container's own address. With it (e.g. the host's LAN address), the inner daemon binds that address
-# without owning it (ip_nonlocal_bind), and socat relays the bastion ports this container receives to
-# it. The address must not be local here: connections from the host itself come from it, and their
-# replies have to leave through eth0.
+# Bastions are published on every address of this container and reported as the one players use:
+# MOCK_DOCKER_ADDRESS (e.g. the host's LAN address, whose published ports lead here), else this
+# container's own address
 own=$(ip -4 -o addr show eth0 | awk '{split($4, a, "/"); print a[1]}')
 player=${MOCK_DOCKER_ADDRESS:-$own}
-if [ "$player" != "$own" ]; then
-  sysctl -qw net.ipv4.ip_nonlocal_bind=1
-  range=$(echo "$AGENT_BASTION_PORTS" | tr - :)
-  # The relay's own connections to the address go to Docker's port rules, not out of eth0
-  iptables -t nat -C OUTPUT -d "$player" -p tcp --dport "$range" -j DOCKER 2>/dev/null \
-    || iptables -t nat -I OUTPUT -d "$player" -p tcp --dport "$range" -j DOCKER
-  for port in $(seq "${AGENT_BASTION_PORTS%-*}" "${AGENT_BASTION_PORTS#*-}"); do
-    socat "TCP-LISTEN:$port,bind=$own,fork,reuseaddr" "TCP:$player:$port" &
-  done
-fi
 
 # Lab copies and the agent's config live in the inner daemon's volume too; the data path is the
 # same inside the agent container, as on a laptop
 data=/var/lib/docker/amaterasu-agent
 mkdir -p "$data/labs" "$data/config"
 docker rm -f amaterasu-agent >/dev/null 2>&1 || true
-set -- -e AGENT_LISTEN=0.0.0.0 -e AGENT_PORT="$AGENT_PORT" -e AGENT_DATA_DIR="$data/labs" -e AGENT_PLAYER_ADDRESS="$player" \
+set -- -e AGENT_LISTEN=0.0.0.0 -e AGENT_PORT="$AGENT_PORT" -e AGENT_DATA_DIR="$data/labs" -e AGENT_PLAYER_ADDRESS=0.0.0.0 -e AGENT_ADVERTISED_ADDRESS="$player" \
   -e AGENT_BASTION_PORTS="$AGENT_BASTION_PORTS" -e AGENT_TLS_SANS="amaterasu-docker-mock,$player"
 [ -n "${MOCK_DOCKER_TOKEN:-}" ] && set -- "$@" -e AGENT_TOKEN="$MOCK_DOCKER_TOKEN"
-docker run -d --name amaterasu-agent --restart unless-stopped --network host --pull never \
+docker run -d --name amaterasu-agent --restart unless-stopped --network host --pull never --cap-add NET_ADMIN \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$data/labs:$data/labs" -v "$data/config:/config" \
   "$@" "$MOCK_AGENT_IMAGE" >/dev/null
