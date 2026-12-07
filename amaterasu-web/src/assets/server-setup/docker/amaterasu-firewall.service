@@ -1,0 +1,14 @@
+# /etc/systemd/system/amaterasu-firewall.service: applies the rules whenever Docker starts
+[Unit]
+Description=Amaterasu lab server firewall rules
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/amaterasu-firewall
+
+[Install]
+WantedBy=docker.service

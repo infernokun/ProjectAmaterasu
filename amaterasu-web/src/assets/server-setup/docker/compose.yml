@@ -1,0 +1,23 @@
+# The Amaterasu Docker agent on a lab server: /opt/amaterasu-agent/compose.yml, with its settings in
+# .env next to it (start from agent.env). Same as amaterasu-docker-agent/docker-compose.example.yml,
+# except that the certificate, key and token live in /etc/amaterasu-agent on the host.
+name: amaterasu-agent
+services:
+  agent:
+    image: amaterasu-docker-agent:${AGENT_TAG:?set AGENT_TAG in .env to the loaded image's tag}
+    pull_policy: never
+    restart: unless-stopped
+    # Host networking: the agent listens on the management address itself
+    network_mode: host
+    environment:
+      AGENT_LISTEN: ${AGENT_LISTEN:?set AGENT_LISTEN in .env to this server's management address}
+      AGENT_PORT: ${AGENT_PORT:-8443}
+      AGENT_PLAYER_ADDRESS: ${AGENT_PLAYER_ADDRESS:?set AGENT_PLAYER_ADDRESS in .env to this server's player address}
+      AGENT_BASTION_PORTS: ${AGENT_BASTION_PORTS:-22000-22999}
+      AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path on both sides: bind sources are host paths the daemon resolves
+      - /var/lib/amaterasu-agent:/var/lib/amaterasu-agent
+      # Certificate, key and token, made on the first start
+      - /etc/amaterasu-agent:/config

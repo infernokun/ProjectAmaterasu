@@ -2,10 +2,16 @@
 
 When the lab laptops can't run Proxmox, they run Debian 13 with Docker and the Amaterasu Docker host agent ([`amaterasu-docker-agent`](../../amaterasu-docker-agent/README.md)). The app on the admin laptop talks only to the agent, which runs each lab copy as a Compose project and publishes its bastion's SSH port to the players. Nothing on a lab laptop ever pulls an image or reaches the internet.
 
+The web app has the same guide, step by step with every file to copy or download, under Admin › Servers › How to add a server. It works offline. The files live once, in [`amaterasu-web/src/assets/server-setup/docker`](../../amaterasu-web/src/assets/server-setup/docker), so the app can serve them. `make-bundle.sh --lab-server` puts them in the bundle's `lab-server/setup/`, and `setup-host.sh` installs them from there:
+
 | File | What it is |
 | ---- | ---------- |
 | `fetch-packages.sh` | Run at home: downloads Docker Engine, containerd and the compose plugin for Debian 13 amd64, with their dependencies, as a small apt repository with `SHA256SUMS` |
 | `setup-host.sh` | Run on each lab laptop, offline: installs everything from the event bundle and starts the agent |
+| `daemon.json`, `amaterasu-logind.conf` | Docker settings; lid and sleep settings |
+| `compose.yml`, `agent.env` | The agent service in `/opt/amaterasu-agent`, and its `.env` |
+| `amaterasu-firewall.sh`, `amaterasu-firewall.service` | The firewall rules, applied whenever Docker starts |
+| `interfaces.example` | The two networks on one cable, for ifupdown |
 
 ## Networks
 
@@ -31,8 +37,9 @@ On top of the usual bundle, this adds a `lab-server/` folder with:
 - `debs/`: the Docker packages for Debian 13 from `fetch-packages.sh` (Docker Engine, containerd, compose plugin and what they need beyond a minimal Debian 13: iptables, nftables and their libraries), with `Packages`, `VERSIONS` and `SHA256SUMS`.
 - `agent-image.tar` and `agent-image.txt`: the agent image, `amaterasu-docker-agent:<sha>`, built from the checkout.
 - `lab-images.tar`: every image the demo labs use, from `amaterasu-labs/make-images.sh --save`.
+- `setup/`: the files above.
 
-`setup-host.sh` is also copied next to the bundle. `--dry-run` lists all of it. To fetch only the packages, run `ops/docker-host/fetch-packages.sh --out DIR`. `DOCKER_VERSION=5:29.10.1-1~debian.13~trixie` pins the Docker version; by default you get the newest.
+`setup-host.sh` is also copied next to the bundle. `--dry-run` lists all of it. To fetch only the packages, run `amaterasu-web/src/assets/server-setup/docker/fetch-packages.sh --out DIR`. `DOCKER_VERSION=5:29.10.1-1~debian.13~trixie` pins the Docker version; by default you get the newest.
 
 Copy these to the USB stick: `amaterasu-<sha>.tar.gz`, `amaterasu-<sha>.tar.gz.sha256` and `setup-host.sh`.
 
@@ -77,8 +84,8 @@ Copy these to the USB stick: `amaterasu-<sha>.tar.gz`, `amaterasu-<sha>.tar.gz.s
   `ip` makes a port published without an address listen on loopback only. The agent always names the player address. `live-restore` keeps the labs running while Docker restarts.
 - Keeps the laptop awake: the lid switch is ignored (`/etc/systemd/logind.conf.d/amaterasu.conf`), and sleep, suspend and hibernate are masked.
 - Loads the agent and lab images.
-- Starts the agent with `/opt/amaterasu-lab-server/agent-compose.yml` (host networking, `restart: unless-stopped`). It listens on `https://<management address>:8443` and publishes bastions on the player address, from ports 22000 to 22999 (`--bastion-ports` to change). Its certificate, key and token are generated on the first start in `/etc/amaterasu-agent` (mode 700). Lab copies live in `/var/lib/amaterasu-agent`.
-- Adds the firewall rules below, as `amaterasu-firewall.service`, so they come back after every boot and Docker restart. `--no-firewall` skips them.
+- Starts the agent from `/opt/amaterasu-agent` (`compose.yml`, and a `.env` with this laptop's addresses and the agent image's tag; host networking, `restart: unless-stopped`). It listens on `https://<management address>:8443` and publishes bastions on the player address, from ports 22000 to 22999 (`--bastion-ports` to change). Its certificate, key and token are generated on the first start in `/etc/amaterasu-agent` (mode 700). Lab copies live in `/var/lib/amaterasu-agent`.
+- Adds the firewall rules below: `/usr/local/sbin/amaterasu-firewall` with its interfaces in `/etc/default/amaterasu-firewall`, run by `amaterasu-firewall.service` whenever Docker starts. `--no-firewall` skips them.
 
 It prints where the token is; it never prints the token itself. Running it again, for example with a newer bundle, is safe: it upgrades Docker from the bundle's packages, loads the new images and restarts the agent on the new image. Lab copies keep running.
 
@@ -104,7 +111,7 @@ To check a laptop: `docker ps` shows `amaterasu-agent-agent-1` as healthy, `sudo
 | 22000-22999 tcp | 192.168.20.11, player interface only | Lab bastions |
 | 22 tcp | 192.168.10.11 | SSH for organizers (optional) |
 
-The agent binds the management address and publishes bastions on the player address, but Linux accepts a packet for any of its own addresses on any interface. A player could therefore send a packet for `192.168.10.11` over the Wi-Fi. Ports Docker publishes also skip ufw, because Docker adds its own rules ahead of it. So `setup-host.sh` installs `/usr/local/sbin/amaterasu-firewall`, which inserts these rules (idempotent):
+The agent binds the management address and publishes bastions on the player address, but Linux accepts a packet for any of its own addresses on any interface. A player could therefore send a packet for `192.168.10.11` over the Wi-Fi. Ports Docker publishes also skip ufw, because Docker adds its own rules ahead of it. So `setup-host.sh` installs `amaterasu-firewall.sh` as `/usr/local/sbin/amaterasu-firewall`, which inserts these rules (idempotent):
 
 ```bash
 # Bastion ports: only from the player interface (Docker-published, so DOCKER-USER)
