@@ -1,7 +1,9 @@
 package com.infernokun.amaterasu.services.entity.lab;
 
 import com.infernokun.amaterasu.models.entities.lab.Lab;
+import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability;
 import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability.Fit;
 import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability.Template;
@@ -14,6 +16,7 @@ import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -22,49 +25,115 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 
 /**
  * Which environments each server can start. A VM environment fits a Proxmox node that has every one of its
  * templates; a Compose environment fits any Docker host once its file has been validated. Template lists are
  * read from the nodes and kept for a minute. Not transactional: it talks to Proxmox.
+ * <p>
+ * New copies go where there is room. Memory is in GiB, as {@link RemoteServerStats} holds it. A copy of a VM
+ * environment needs the configured memory of its templates (PVE's maxmem, in bytes). A node's free memory is its
+ * available memory, less what its running lab VMs may still claim (maxmem - mem), less what starts in progress hold.
+ * Those holds live here, in memory: the app runs as one instance.
  */
 @Service
 public class EnvironmentAvailabilityService {
     private static final Logger LOGGER = LoggerFactory.getLogger(EnvironmentAvailabilityService.class);
     static final Duration TEMPLATE_TTL = Duration.ofSeconds(60);
+    /** A start that never reported back gives its memory up after this. */
+    static final Duration START_TIMEOUT = Duration.ofMinutes(45);
+    /** A started copy's hold ends once its server's numbers are read again, or after this. */
+    static final Duration REFRESH_TIMEOUT = Duration.ofMinutes(5);
+    private static final double GIB = 1024d * 1024 * 1024;
 
     private final RemoteServerService remoteServerService;
     private final LabService labService;
+    private final LabTrackerService labTrackerService;
     private final ProxmoxService proxmoxService;
     private final Clock clock;
     /** Reads templates outside the caller's transaction: a node that fails must not mark it rollback-only. */
     private final TransactionTemplate outside;
     private final Map<String, Templates> templates = new ConcurrentHashMap<>();
+    /** Memory kept free on every server. */
+    private final double headroomGb;
+    /** Off: copies still spread by free memory but nothing is refused for lack of it. */
+    private final boolean checkMemory;
+    /** Starts in progress, by server id. Guarded by itself. */
+    private final Map<String, List<Reservation>> reservations = new HashMap<>();
 
-    /** A node's templates by VMID, or why they could not be read. */
-    record Templates(Map<Integer, String> byId, String problem, Instant readAt) {
+    /**
+     * A node's templates by VMID with their configured memory, and each running VM's memory in use (mem) and
+     * what it may still claim (maxmem - mem), all in bytes; or why they could not be read.
+     */
+    record Templates(Map<Integer, String> byId, Map<Integer, Long> memory, Map<Integer, Long> used,
+                     Map<Integer, Long> unclaimed, String problem, Instant readAt) {
+        Templates(Map<Integer, String> byId, String problem, Instant readAt) {
+            this(byId, Map.of(), Map.of(), Map.of(), problem, readAt);
+        }
+    }
+
+    /** Memory held on a server for a copy that is starting there. */
+    public static final class Reservation {
+        final String serverId;
+        final double gb;
+        final Instant at;
+        Instant finishedAt;
+        /** The started copy's VMs: once listed, they count as running VMs and only their memory in use stays held. */
+        Set<Integer> vmIds = Set.of();
+
+        Reservation(String serverId, double gb, Instant at) {
+            this.serverId = serverId;
+            this.gb = gb;
+            this.at = at;
+        }
+    }
+
+    /** Where a new copy starts and the memory held for it, or why it cannot start. */
+    public record Placement(RemoteServer server, String problem, Reservation reservation) {
+        static Placement refused(String problem) {
+            return new Placement(null, problem, null);
+        }
+    }
+
+    /** One environment's need on one server and that server's free memory, in GiB. Need is null when unknown. */
+    record FreeMemory(Double need, double free, int starting) {
     }
 
     @Autowired
     public EnvironmentAvailabilityService(RemoteServerService remoteServerService, LabService labService,
-                                          ProxmoxService proxmoxService, PlatformTransactionManager transactionManager) {
-        this(remoteServerService, labService, proxmoxService, Clock.systemUTC(), notSupported(transactionManager));
+                                          LabTrackerService labTrackerService, ProxmoxService proxmoxService,
+                                          PlatformTransactionManager transactionManager,
+                                          @Value("${amaterasu.placement.headroom-gb:1}") double headroomGb,
+                                          @Value("${amaterasu.placement.check-memory:true}") boolean checkMemory) {
+        this(remoteServerService, labService, labTrackerService, proxmoxService, Clock.systemUTC(),
+                notSupported(transactionManager), headroomGb, checkMemory);
     }
 
     EnvironmentAvailabilityService(RemoteServerService remoteServerService, LabService labService,
-                                   ProxmoxService proxmoxService, Clock clock, TransactionTemplate outside) {
+                                   LabTrackerService labTrackerService, ProxmoxService proxmoxService, Clock clock,
+                                   TransactionTemplate outside, double headroomGb, boolean checkMemory) {
         this.remoteServerService = remoteServerService;
         this.labService = labService;
+        this.labTrackerService = labTrackerService;
         this.proxmoxService = proxmoxService;
         this.clock = clock;
         this.outside = outside;
+        this.headroomGb = headroomGb;
+        this.checkMemory = checkMemory;
     }
 
     private static TransactionTemplate notSupported(PlatformTransactionManager transactionManager) {
@@ -104,56 +173,228 @@ public class EnvironmentAvailabilityService {
 
     /** One environment on one server. */
     public Fit fit(Lab environment, RemoteServer server) {
-        boolean proxmox = server.getServerType() == ServerType.PROXMOX;
-        boolean needsTemplates = proxmox && environment.getLabType() == LabType.VIRTUAL_MACHINE && online(server);
-        return fit(environment, server, needsTemplates ? templates(server) : null);
+        return fit(environment, server, needsTemplates(environment, server) ? templates(server) : null);
     }
 
-    /**
-     * Where a new copy starts: among the servers of the right type that are online and take new labs, one
-     * known to fit, else one that could not be checked; never one missing a template. Most free memory wins.
-     */
+    private static boolean needsTemplates(Lab environment, RemoteServer server) {
+        return server.getServerType() == ServerType.PROXMOX && environment.getLabType() == LabType.VIRTUAL_MACHINE
+                && online(server);
+    }
+
+    /** Where a new copy would start now, counting copies still starting. Holds nothing. */
     public Optional<RemoteServer> placement(Lab environment) {
-        return choose(environment, remoteServerService.findAllServers(), server -> fit(environment, server).fit());
-    }
-
-    static Optional<RemoteServer> choose(Lab environment, List<RemoteServer> servers, Function<RemoteServer, EnvironmentFit> fitOf) {
-        ServerType wanted = serverTypeFor(environment);
-        Comparator<RemoteServer> byFreeMemory = Comparator.comparingDouble(server -> server.getRemoteServerStats().getAvailableRam());
-        Map<RemoteServer, EnvironmentFit> candidates = new LinkedHashMap<>();
-        servers.stream()
-                .filter(server -> server.getServerType() == wanted && online(server)
-                        && !RemoteServerService.takesNoNewLabs(server))
-                .forEach(server -> candidates.put(server, fitOf.apply(server)));
-        Optional<RemoteServer> ready = candidates.entrySet().stream()
-                .filter(entry -> entry.getValue() == EnvironmentFit.READY)
-                .map(Map.Entry::getKey).max(byFreeMemory);
-        if (ready.isPresent()) {
-            return ready;
-        }
-        return candidates.entrySet().stream()
-                .filter(entry -> entry.getValue() == EnvironmentFit.UNKNOWN || entry.getValue() == EnvironmentFit.NOT_READY)
-                .map(Map.Entry::getKey).max(byFreeMemory);
+        return Optional.ofNullable(place(environment, null, false).server());
     }
 
     /** Why no server can take a new copy, for the start button. Null when one can. */
     public String whyNoServer(Lab environment) {
-        String kind = serverTypeFor(environment) == ServerType.PROXMOX ? "Proxmox node" : "Docker host";
-        List<RemoteServer> open = remoteServerService.findAllServers().stream()
-                .filter(server -> server.getServerType() == serverTypeFor(environment) && online(server)
-                        && !RemoteServerService.takesNoNewLabs(server))
+        return place(environment, null, false).problem();
+    }
+
+    /**
+     * Picks the server for a new copy, or takes the one asked for, and holds the memory the copy needs there
+     * until {@link #release}. Two starts cannot both take the last room.
+     */
+    public Placement reserve(Lab environment, RemoteServer requested) {
+        return place(environment, requested, true);
+    }
+
+    /** A start is over. A failed one gives its memory back now; a started one once its server is read again. */
+    public void release(Placement placement, boolean started, Collection<Integer> vmIds) {
+        Reservation reservation = placement != null ? placement.reservation() : null;
+        if (reservation == null) {
+            return;
+        }
+        synchronized (reservations) {
+            if (started) {
+                reservation.finishedAt = clock.instant();
+                reservation.vmIds = vmIds != null ? Set.copyOf(vmIds) : Set.of();
+            } else {
+                held(reservation.serverId).remove(reservation);
+            }
+        }
+        // The next placement reads the node's VMs again, new clones included
+        forget(reservation.serverId);
+    }
+
+    /**
+     * Among the servers of the right type that are online and take new labs: one known to fit with room for a
+     * copy, most free memory first; else, when none is known to fit, one that could not be checked. Never one
+     * missing a template, and never one known to fit but short of memory.
+     */
+    private Placement place(Lab environment, RemoteServer requested, boolean hold) {
+        ServerType wanted = serverTypeFor(environment);
+        String kind = wanted == ServerType.PROXMOX ? "Proxmox node" : "Docker host";
+        List<RemoteServer> open = requested != null ? List.of(requested) : remoteServerService.findAllServers().stream()
+                .filter(server -> server.getServerType() == wanted && online(server) && !RemoteServerService.takesNoNewLabs(server))
                 .toList();
         if (open.isEmpty()) {
-            return "No " + kind + " is online and taking new labs for " + environment.getName() + ". Check the servers.";
+            return Placement.refused("No " + kind + " is online and taking new labs for " + environment.getName()
+                    + ". Check the servers.");
         }
-        List<Fit> fits = open.stream().map(server -> fit(environment, server)).toList();
-        if (fits.stream().anyMatch(fit -> fit.fit() == EnvironmentFit.READY || fit.fit() == EnvironmentFit.UNKNOWN
-                || fit.fit() == EnvironmentFit.NOT_READY)) {
-            return null;
+        // Read outside the lock: this may call the nodes
+        Map<RemoteServer, Templates> found = new HashMap<>();
+        Map<RemoteServer, Fit> fits = new LinkedHashMap<>();
+        for (RemoteServer server : open) {
+            Templates read = needsTemplates(environment, server) ? templates(server) : null;
+            if (read != null) {
+                found.put(server, read);
+            }
+            fits.put(server, fit(environment, server, read));
         }
-        Fit closest = fits.stream().min(Comparator.comparingInt(fit -> fit.missing().size())).orElseThrow();
-        return "No online " + kind + " has every template " + environment.getName() + " needs: "
-                + open.get(fits.indexOf(closest)).getName() + " is missing " + ids(closest.missing()) + ".";
+        Map<String, Set<Integer>> labVms = found.isEmpty() ? Map.of() : labVmsByServer();
+
+        synchronized (reservations) {
+            prune(open);
+            Map<RemoteServer, FreeMemory> rooms = new LinkedHashMap<>();
+            open.forEach(server -> rooms.put(server, room(environment, server, found.get(server),
+                    labVms.getOrDefault(server.getId(), Set.of()))));
+            if (requested != null) {
+                FreeMemory room = rooms.get(requested);
+                if (!fits(room)) {
+                    return Placement.refused(requested.getName() + " does not have room for " + environment.getName()
+                            + ": it needs " + gb(room.need()) + " and " + requested.getName() + " has "
+                            + gb(usable(room)) + " free" + keptFree("") + "." + starting(rooms));
+                }
+                return held(requested, room, hold);
+            }
+            List<RemoteServer> ready = open.stream().filter(server -> fits.get(server).fit() == EnvironmentFit.READY).toList();
+            List<RemoteServer> roomy = ready.stream().filter(server -> fits(rooms.get(server))).toList();
+            if (!roomy.isEmpty()) {
+                RemoteServer best = roomy.stream().min(order(roomy, rooms)).orElseThrow();
+                return held(best, rooms.get(best), hold);
+            }
+            if (!ready.isEmpty()) {
+                RemoteServer most = ready.stream().max(Comparator.comparingDouble(server -> rooms.get(server).free())).orElseThrow();
+                return Placement.refused("No " + kind + " has room for " + environment.getName() + ": it needs "
+                        + gb(rooms.get(most).need()) + ", the most free is " + gb(usable(rooms.get(most))) + " on "
+                        + most.getName() + keptFree(" on each") + "." + starting(rooms));
+            }
+            List<RemoteServer> unchecked = open.stream()
+                    .filter(server -> fits.get(server).fit() == EnvironmentFit.UNKNOWN || fits.get(server).fit() == EnvironmentFit.NOT_READY)
+                    .toList();
+            if (!unchecked.isEmpty()) {
+                RemoteServer best = unchecked.stream().min(order(unchecked, rooms)).orElseThrow();
+                return held(best, rooms.get(best), hold);
+            }
+        }
+        Fit closest = fits.values().stream().min(Comparator.comparingInt(fit -> fit.missing().size())).orElseThrow();
+        RemoteServer server = fits.entrySet().stream().filter(entry -> entry.getValue() == closest)
+                .map(Map.Entry::getKey).findFirst().orElseThrow();
+        return Placement.refused("No online " + kind + " has every template " + environment.getName() + " needs: "
+                + server.getName() + " is missing " + ids(closest.missing()) + ".");
+    }
+
+    /** Most free memory first; when the need is unknown (Compose), fewest starts in progress first. */
+    private static Comparator<RemoteServer> order(List<RemoteServer> servers, Map<RemoteServer, FreeMemory> rooms) {
+        Comparator<RemoteServer> byFree = Comparator.comparingDouble(server -> -rooms.get(server).free());
+        boolean sized = servers.stream().allMatch(server -> rooms.get(server).need() != null);
+        return sized ? byFree : Comparator.<RemoteServer>comparingInt(server -> rooms.get(server).starting()).thenComparing(byFree);
+    }
+
+    private boolean fits(FreeMemory room) {
+        return !checkMemory || room.need() == null || usable(room) >= room.need();
+    }
+
+    private double usable(FreeMemory room) {
+        return Math.max(0, room.free() - headroomGb);
+    }
+
+    private Placement held(RemoteServer server, FreeMemory room, boolean hold) {
+        if (!hold) {
+            return new Placement(server, null, null);
+        }
+        Reservation reservation = new Reservation(server.getId(),
+                room.need() != null ? room.need() : 0, clock.instant());
+        held(server.getId()).add(reservation);
+        return new Placement(server, null, reservation);
+    }
+
+    private List<Reservation> held(String serverId) {
+        return reservations.computeIfAbsent(serverId, id -> new ArrayList<>());
+    }
+
+    /** One environment's need on one server, and that server's free memory after starts in progress. */
+    FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms) {
+        RemoteServerStats stats = server.getRemoteServerStats();
+        double free = stats != null ? stats.getAvailableRam() : 0;
+        Double need = null;
+        if (found != null && found.problem() == null) {
+            free -= labVms.stream().mapToLong(vmid -> found.unclaimed().getOrDefault(vmid, 0L)).sum() / GIB;
+            List<Integer> vmIds = environment.getVmIds() != null ? environment.getVmIds() : List.of();
+            List<Long> sizes = vmIds.stream().map(id -> found.memory().getOrDefault(id, 0L)).toList();
+            if (environment.getLabType() == LabType.VIRTUAL_MACHINE && !sizes.isEmpty() && sizes.stream().allMatch(size -> size > 0)) {
+                need = sizes.stream().mapToLong(Long::longValue).sum() / GIB;
+            }
+        }
+        List<Reservation> held = reservations.getOrDefault(server.getId(), List.of());
+        free -= held.stream().mapToDouble(reservation -> holding(reservation, found)).sum();
+        return new FreeMemory(need, free, held.size());
+    }
+
+    /** GiB a hold still counts: all of it, until the node's VM list shows the started copy's VMs. */
+    private static double holding(Reservation reservation, Templates found) {
+        if (reservation.finishedAt == null || reservation.vmIds.isEmpty() || found == null || found.problem() != null
+                || !found.readAt().isAfter(reservation.finishedAt) || !found.used().keySet().containsAll(reservation.vmIds)) {
+            return reservation.gb;
+        }
+        // Their unclaimed memory counts as lab VMs now; what they use shows in the stats at the next read
+        return reservation.vmIds.stream().mapToLong(vmid -> found.used().getOrDefault(vmid, 0L)).sum() / GIB;
+    }
+
+    /** The VMIDs of lab copies on each server: only their unclaimed memory counts against a node. */
+    private Map<String, Set<Integer>> labVmsByServer() {
+        Map<String, Set<Integer>> byServer = new HashMap<>();
+        for (LabTracker tracker : labTrackerService.findAllLabTrackers()) {
+            if (tracker.getRemoteServer() != null && tracker.getVms() != null && tracker.getLabStatus() != LabStatus.DELETED) {
+                tracker.getVms().forEach(vm -> byServer.computeIfAbsent(tracker.getRemoteServer().getId(), id -> new HashSet<>())
+                        .add(vm.getVmid()));
+            }
+        }
+        return byServer;
+    }
+
+    /** Ends holds whose memory the server's own numbers now show, and holds that outlived their start. */
+    private void prune(List<RemoteServer> servers) {
+        Instant now = clock.instant();
+        for (RemoteServer server : servers) {
+            List<Reservation> held = reservations.get(server.getId());
+            if (held == null) {
+                continue;
+            }
+            held.removeIf(reservation -> reservation.finishedAt == null
+                    ? reservation.at.plus(START_TIMEOUT).isBefore(now)
+                    : reservation.finishedAt.plus(REFRESH_TIMEOUT).isBefore(now)
+                    || readSince(server, reservation.finishedAt));
+        }
+    }
+
+    /** Both the server's stats and, on a node, its VM list were read after the given moment. */
+    private boolean readSince(RemoteServer server, Instant moment) {
+        LocalDateTime updated = server.getRemoteServerStats() != null ? server.getRemoteServerStats().getUpdatedAt() : null;
+        if (updated == null || !updated.atZone(ZoneId.systemDefault()).toInstant().isAfter(moment)) {
+            return false;
+        }
+        if (server.getServerType() != ServerType.PROXMOX) {
+            return true;
+        }
+        Templates found = templates.get(server.getId());
+        return found != null && found.readAt().isAfter(moment);
+    }
+
+    private String keptFree(String where) {
+        return headroomGb > 0 ? " (keeping " + gb(headroomGb) + " free" + where + ")" : "";
+    }
+
+    private static String starting(Map<RemoteServer, FreeMemory> rooms) {
+        int count = rooms.values().stream().mapToInt(FreeMemory::starting).sum();
+        return count == 0 ? "" : " " + count + (count == 1 ? " start in progress or just finished still holds"
+                : " starts in progress or just finished still hold") + " memory; try again in a minute.";
+    }
+
+    static String gb(double gb) {
+        String text = String.format(Locale.ROOT, "%.1f", gb);
+        return (text.endsWith(".0") ? text.substring(0, text.length() - 2) : text) + " GB";
     }
 
     /** Drops a node's cached templates, after a check or an edit. */
@@ -210,13 +451,22 @@ public class EnvironmentAvailabilityService {
         Templates read;
         try {
             Map<Integer, String> byId = new LinkedHashMap<>();
+            Map<Integer, Long> memory = new HashMap<>();
+            Map<Integer, Long> used = new HashMap<>();
+            Map<Integer, Long> unclaimed = new HashMap<>();
             List<ProxmoxVM> listed = outside != null
-                    ? outside.execute(status -> proxmoxService.getVMTemplates(server))
-                    : proxmoxService.getVMTemplates(server);
-            for (ProxmoxVM template : listed != null ? listed : List.<ProxmoxVM>of()) {
-                byId.put(template.getVmid(), template.getName());
+                    ? outside.execute(status -> proxmoxService.getVMs(server))
+                    : proxmoxService.getVMs(server);
+            for (ProxmoxVM vm : listed != null ? listed : List.<ProxmoxVM>of()) {
+                if (vm.isTemplate()) {
+                    byId.put(vm.getVmid(), vm.getName());
+                    memory.put(vm.getVmid(), vm.getMaxmem());
+                } else if ("running".equals(vm.getStatus())) {
+                    used.put(vm.getVmid(), vm.getMem());
+                    unclaimed.put(vm.getVmid(), Math.max(0, vm.getMaxmem() - vm.getMem()));
+                }
             }
-            read = new Templates(byId, null, now);
+            read = new Templates(byId, memory, used, unclaimed, null, now);
         } catch (RuntimeException e) {
             LOGGER.warn("Could not read the templates on {}: {}", server.getName(), e.getMessage());
             read = new Templates(Map.of(), e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), now);
