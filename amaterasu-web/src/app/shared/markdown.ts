@@ -4,7 +4,7 @@
  */
 
 /** Placeholders a scenario can use; they are filled from the lab's running environment. */
-export const PLACEHOLDERS = ['address', 'username', 'subnet', 'password'] as const;
+export const PLACEHOLDERS = ['address', 'port', 'username', 'subnet', 'password'] as const;
 export type PlaceholderName = (typeof PLACEHOLDERS)[number];
 
 export type CodePart = string | { placeholder: PlaceholderName };
@@ -27,7 +27,7 @@ export type Block =
   | { kind: 'table'; align: ('left' | 'center' | 'right' | null)[]; header: Inline[][]; rows: Inline[][][] }
   | { kind: 'rule' };
 
-const PLACEHOLDER = /^\{\{\s*(address|username|subnet|password)\s*\}\}/;
+const PLACEHOLDER = /^\{\{\s*(address|port|username|subnet|password)\s*\}\}/;
 const FENCE = /^\s{0,3}(```|~~~)/;
 const HEADING = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
@@ -249,7 +249,7 @@ function delimited(source: string, at: number, match: RegExpExecArray): boolean 
 
 export function splitPlaceholders(text: string): CodePart[] {
   const parts: CodePart[] = [];
-  const pattern = /\{\{\s*(address|username|subnet|password)\s*\}\}/g;
+  const pattern = /\{\{\s*(address|port|username|subnet|password)\s*\}\}/g;
   let last = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
@@ -264,7 +264,7 @@ export function splitPlaceholders(text: string): CodePart[] {
 /** The placeholders a scenario uses, in order of first use. */
 export function placeholdersIn(source: string | null | undefined): PlaceholderName[] {
   const found = new Set<PlaceholderName>();
-  for (const match of (source ?? '').matchAll(/\{\{\s*(address|username|subnet|password)\s*\}\}/g)) {
+  for (const match of (source ?? '').matchAll(/\{\{\s*(address|port|username|subnet|password)\s*\}\}/g)) {
     found.add(match[1] as PlaceholderName);
   }
   return [...found];
@@ -278,7 +278,7 @@ What is going on, and who the players are in this story.
 - What players need to find or do
 
 ## Getting in
-Connect with \`ssh {{username}}@{{address}}\`. The password is {{password}}.
+Connect with \`ssh -p {{port}} {{username}}@{{address}}\`. The password is {{password}}.
 
 ## Rules
 - Stay inside the lab network.

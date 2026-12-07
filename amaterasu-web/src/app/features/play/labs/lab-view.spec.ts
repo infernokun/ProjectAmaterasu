@@ -2,7 +2,7 @@ import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { RemoteServer } from '../../../models/lab/remote-server.model';
-import { bastionOf, bestServer, labActions, labDetail, lifeStep, loginUser, serviceName, vmLook } from './lab-view';
+import { bastionOf, bastionPort, bestServer, labActions, labDetail, lifeStep, loginUser, serviceName, vmLook } from './lab-view';
 
 describe('lab view rules', () => {
   const compose = (status: LabStatus, services: object[] = []) => new LabTracker({
@@ -55,10 +55,21 @@ describe('lab view rules', () => {
   });
 
   it('finds the bastion and the login user', () => {
-    const lab = new LabTracker({ id: 'lt1', vms: [{ vmid: 1, ciuser: 'debian' }, { vmid: 2, role: 'bastion', ciuser: 'player' }] });
-    expect(bastionOf(lab)?.vmid).toBe(2);
+    const lab = new LabTracker({ id: 'lt1', vms: [{ vmid: 1, ciuser: 'debian' }, { vmid: 2, name: 'tpl-bastion', role: 'bastion', ciuser: 'player' }] });
+    expect(bastionOf(lab)?.name).toBe('tpl-bastion');
     expect(loginUser(lab)).toBe('player');
     expect(loginUser(new LabTracker({ id: 'lt2', vms: [{ vmid: 1 }, { vmid: 3, ciuser: 'debian' }] }))).toBe('debian');
     expect(bastionOf(new LabTracker({ id: 'lt3', vms: [{ vmid: 1 }] }))).toBeNull();
+  });
+
+  it('takes a Docker copy\'s published bastion like a bastion VM', () => {
+    const copy = new LabTracker({ id: 'lt4', labStarted: { labType: LabType.DOCKER_COMPOSE }, labStatus: LabStatus.ACTIVE,
+      services: [{ name: 'lt4-bastion-1', service: 'bastion', state: 'running' }],
+      dockerBastion: { name: 'bastion', accessAddress: '192.168.20.11', accessPort: 22004, labSubnet: '10.200.3.0/24', username: 'analyst' } });
+    expect(bastionOf(copy)).toEqual({ name: 'bastion', accessAddress: '192.168.20.11', accessPort: 22004, labSubnet: '10.200.3.0/24',
+      user: 'analyst' });
+    expect(loginUser(copy)).toBe('analyst');
+    expect(bastionPort(copy)).toBe(22004);
+    expect(labDetail(copy, LabStatus.ACTIVE)).toBe('1 of 1 services running. SSH in through the bastion or open its terminal.');
   });
 });

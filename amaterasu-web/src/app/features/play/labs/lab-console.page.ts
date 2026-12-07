@@ -28,11 +28,12 @@ import { LabAccessComponent } from './lab-access.component';
 import { LabActionsService } from './lab-actions.service';
 import { LabFilesComponent } from './lab-files.component';
 import { LabLogsComponent } from './lab-logs.component';
+import { ServiceTerminalComponent } from './service-terminal.component';
 import {
   allowedActions, bastionOf, changedAgo, isRunningState, isVm, labActions, labTypeLabel, loginUser, pauseHelp, serviceName, stopWarning, vmLook,
 } from './lab-view';
 
-type Tab = 'units' | 'logs' | 'files' | 'activity';
+type Tab = 'units' | 'terminal' | 'logs' | 'files' | 'activity';
 
 /**
  * One environment copy: its services or VMs and how to get in. Admins and facilitators also get logs,
@@ -43,7 +44,7 @@ type Tab = 'units' | 'logs' | 'files' | 'activity';
   selector: 'app-lab-console-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, IconComponent, MonoIdComponent, StatusBadgeComponent, EmptyStateComponent, SkeletonComponent,
-    LabLogsComponent, LabFilesComponent, LabAccessComponent],
+    LabLogsComponent, LabFilesComponent, LabAccessComponent, ServiceTerminalComponent],
   templateUrl: './lab-console.page.html',
   styleUrl: './lab-console.page.scss',
   host: { class: 'content' },
@@ -101,8 +102,29 @@ export class LabConsolePage {
   protected readonly vms = computed(() => this.tracker()?.vms ?? []);
   protected readonly bastion = computed(() => bastionOf(this.tracker()));
   /** The SSH block or VM login while the copy runs. */
-  protected readonly showAccess = computed(() => this.vm() && isRunningState(this.state())
+  protected readonly showAccess = computed(() => isRunningState(this.state())
     && (!!this.bastion() || !!loginUser(this.tracker())));
+  /**
+   * Services a terminal can open in: on an agent host while the copy runs, every running service for those who
+   * run the lab, the bastion for everyone else.
+   */
+  protected readonly terminalServices = computed(() => {
+    const tracker = this.tracker();
+    if (!tracker || this.vm() || this.connection() !== 'agent' || !isRunningState(this.state())) return [];
+    const running = this.services().filter(service => service.state === 'running').map(service => serviceName(tracker, service));
+    if (this.session.canRun()) return running;
+    const bastion = tracker.dockerBastion?.name;
+    return bastion && running.includes(bastion) ? [bastion] : [];
+  });
+  protected readonly terminalService = signal<string | null>(null);
+  /** The service the terminal tab shows: the one picked, else the bastion, else the first. */
+  protected readonly terminalTarget = computed(() => {
+    const services = this.terminalServices();
+    const picked = this.terminalService();
+    if (picked && services.includes(picked)) return picked;
+    const bastion = this.tracker()?.dockerBastion?.name;
+    return bastion && services.includes(bastion) ? bastion : services[0] ?? null;
+  });
   protected readonly unitCount = computed(() => (this.vm() ? this.vms().length : this.services().length));
   protected readonly serviceNames = computed(() => {
     const tracker = this.tracker();
@@ -224,6 +246,11 @@ export class LabConsolePage {
 
   protected list(values: string[] | undefined): string {
     return values?.length ? values.join(', ') : '-';
+  }
+
+  protected openTerminal(service: string): void {
+    this.terminalService.set(service);
+    this.tab.set('terminal');
   }
 
   protected showLogs(service: string): void {

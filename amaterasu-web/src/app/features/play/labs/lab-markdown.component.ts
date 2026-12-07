@@ -6,8 +6,8 @@ import { bastionOf, loginUser } from './lab-view';
 import { PasswordChipComponent } from './password-chip.component';
 
 /**
- * Lab Markdown: a scenario or a question. {{address}}, {{username}} and {{subnet}} come from the
- * running environment; {{password}} is a masked chip that reveals on request.
+ * Lab Markdown: a scenario or a question. {{address}}, {{port}}, {{username}} and {{subnet}} come from
+ * the running environment; {{password}} is a masked chip that reveals on request.
  */
 @Component({
   selector: 'app-lab-markdown',
@@ -56,6 +56,11 @@ export class LabMarkdownComponent {
   protected readonly values = computed<Record<string, string | null>>(() => {
     const tracker = this.tracker();
     const bastion = bastionOf(tracker);
-    return { address: bastion?.accessAddress ?? null, username: loginUser(tracker), subnet: bastion?.labSubnet ?? null };
+    return {
+      address: bastion?.accessAddress ?? null,
+      port: bastion ? String(bastion.accessPort ?? 22) : null,
+      username: loginUser(tracker),
+      subnet: bastion?.labSubnet ?? null,
+    };
   });
 }

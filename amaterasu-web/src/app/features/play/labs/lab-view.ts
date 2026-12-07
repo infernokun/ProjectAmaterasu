@@ -26,15 +26,39 @@ const RUNNING = new Set<LabDisplayState>([LabStatus.ACTIVE, LabStatus.DEGRADED, 
 
 export const isRunningState = (state: LabDisplayState) => RUNNING.has(state);
 
-/** The lab's way in from the LAN, if it has one. */
-export function bastionOf(tracker: LabTracker | null | undefined): ProxmoxVM | null {
-  return (tracker?.vms ?? []).find(vm => vm.role === 'bastion') ?? null;
+/** A copy's way in from the LAN: a Proxmox bastion VM or the service a Docker agent published. */
+export interface LabBastion {
+  name?: string;
+  accessAddress?: string | null;
+  /** The SSH port; unset or 22 for the default. */
+  accessPort?: number | null;
+  labSubnet?: string | null;
+  uplinkBridge?: string | null;
+  /** Who logs in with the copy's password. */
+  user?: string | null;
 }
 
-/** The cloud-init user the copy's password is for: the bastion's, else the first VM that has one. */
+/** The lab's way in from the LAN, if it has one. */
+export function bastionOf(tracker: LabTracker | null | undefined): LabBastion | null {
+  const docker = tracker?.dockerBastion;
+  if (docker) {
+    return { name: docker.name, accessAddress: docker.accessAddress, accessPort: docker.accessPort, labSubnet: docker.labSubnet,
+      user: docker.username ?? null };
+  }
+  const vm = (tracker?.vms ?? []).find(machine => machine.role === 'bastion');
+  return vm ? { name: vm.name, accessAddress: vm.accessAddress, accessPort: vm.accessPort, labSubnet: vm.labSubnet,
+    uplinkBridge: vm.uplinkBridge, user: vm.ciuser ?? null } : null;
+}
+
+/** Who the copy's password is for: the bastion's user, else the first VM with a cloud-init user. */
 export function loginUser(tracker: LabTracker | null | undefined): string | null {
-  const bastion = bastionOf(tracker);
-  return bastion?.ciuser ?? (tracker?.vms ?? []).find(vm => vm.ciuser)?.ciuser ?? null;
+  return bastionOf(tracker)?.user ?? (tracker?.vms ?? []).find(vm => vm.ciuser)?.ciuser ?? null;
+}
+
+/** The bastion's SSH port when it is not 22. */
+export function bastionPort(tracker: LabTracker | null | undefined): number | null {
+  const port = bastionOf(tracker)?.accessPort;
+  return port && port !== 22 ? port : null;
 }
 
 /** A running VM whose guest agent has not answered yet is still starting up. */
@@ -130,7 +154,7 @@ export function labDetail(tracker: LabTracker, state: LabDisplayState): string {
   switch (state) {
     case LabStatus.ACTIVE: {
       if (total === 0) return vm ? 'Running. Reach the VMs through the Proxmox console.' : 'Running.';
-      if (!vm) return `${up} of ${total} services running.`;
+      if (!vm) return `${up} of ${total} services running.${bastionOf(tracker) ? ' SSH in through the bastion or open its terminal.' : ''}`;
       const starting = (tracker.vms ?? []).filter(startingUp).length;
       const reach = bastionOf(tracker) ? 'SSH in through the bastion or use the console.' : 'Reach them through the Proxmox console.';
       return `${up} of ${total} VMs running${starting ? `, ${starting} starting up` : ''}. ${reach}`;

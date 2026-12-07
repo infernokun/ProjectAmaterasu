@@ -2,6 +2,7 @@ import { LabStatus } from "../../enums/lab-status.enum";
 import { SimpleFormData, RadioQuestion } from "../simple-form-data.model";
 import { StoredObject } from "../stored-object.model";
 import { Team } from "../team.model";
+import { DockerBastion } from "./docker-bastion.model";
 import { DockerServiceInfo } from "./docker-service-info.model";
 import { Lab } from "./lab.model";
 import { ProxmoxVM } from "./proxmox-vm.model";
@@ -13,6 +14,8 @@ export class LabTracker extends StoredObject {
   labOwner?: Team;
   services?: DockerServiceInfo[];
   vms?: ProxmoxVM[];
+  /** A Docker copy's published bastion; unset without one. */
+  dockerBastion?: DockerBastion | null;
   remoteServer?: RemoteServer;
   bridges?: string[];
   /** The lab a shared copy runs for; unset for a team's copy. */
@@ -31,6 +34,7 @@ export class LabTracker extends StoredObject {
       this.labOwner = serverResult.labOwner;
       this.services = serverResult.services ?? [];
       this.vms = serverResult.vms ?? [];
+      this.dockerBastion = serverResult.dockerBastion ?? null;
       this.remoteServer = serverResult.remoteServer;
       this.bridges = serverResult.bridges ?? [];
       this.roomId = serverResult.roomId ?? null;

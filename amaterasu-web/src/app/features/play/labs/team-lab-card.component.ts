@@ -59,7 +59,7 @@ export class TeamLabCardComponent {
   });
 
   /** SSH access while the copy runs, when it has a bastion. */
-  protected readonly showAccess = computed(() => this.vm() && isRunningState(this.state()) && !!bastionOf(this.tracker()));
+  protected readonly showAccess = computed(() => isRunningState(this.state()) && !!bastionOf(this.tracker()));
 
   protected readonly confirming = signal(false);
 

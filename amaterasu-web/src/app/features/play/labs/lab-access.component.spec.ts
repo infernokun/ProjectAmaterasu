@@ -111,6 +111,39 @@ describe('LabAccessComponent', () => {
     expect(el().textContent).not.toContain('SSH access');
   });
 
+  describe('on a Docker copy', () => {
+    const docker = (bastion: object | null) => new LabTracker({
+      id: 'lt2', labStatus: LabStatus.ACTIVE, labStarted: { name: 'Pivot (Docker)', labType: LabType.DOCKER_COMPOSE },
+      services: [{ name: 'lt2-bastion-1', service: 'bastion', state: 'running' }], dockerBastion: bastion,
+    });
+
+    it('shows the published port in the command and tips, with the lab networks', () => {
+      render(docker({ name: 'bastion', accessAddress: '192.168.20.11', accessPort: 22004, labSubnet: '10.200.3.0/24',
+        username: 'player' }));
+      expect(el().textContent).toContain('SSH access');
+      expect(el().textContent).toContain('through bastion');
+      expect(el().textContent).toContain('ssh -p 22004 player@192.168.20.11');
+      expect(el().textContent).toContain('ssh -J player@192.168.20.11:22004 user@<lab-host>');
+      expect(el().textContent).toContain('ssh -p 22004 -L 8080:<lab-host>:80 player@192.168.20.11');
+      expect(el().textContent).toContain('10.200.3.0/24');
+      expect(el().querySelector('[data-testid="password"]')!.textContent).toContain('••••');
+    });
+
+    it('reveals the copy\'s password only on request', async () => {
+      render(docker({ name: 'bastion', accessAddress: '192.168.20.11', accessPort: 22004, username: 'player' }));
+      expect(api.access).not.toHaveBeenCalled();
+      button('Show')!.click();
+      await settle();
+      expect(api.access).toHaveBeenCalledWith('lt2');
+      expect(el().querySelector('[data-testid="password"]')!.textContent).toContain('k7mq-x3vt-9hwp-r2nd');
+    });
+
+    it('shows nothing while the agent publishes no bastion', () => {
+      render(docker(null));
+      expect(el().textContent?.trim()).toBe('');
+    });
+  });
+
   it('shows nothing for a lab without a login', () => {
     render(tracker(null, [{ vmid: 107, name: 'cirros', status: 'running' }]));
     expect(el().textContent?.trim()).toBe('');

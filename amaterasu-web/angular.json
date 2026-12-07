@@ -56,7 +56,8 @@
                             }
                         ],
                         "styles": [
-                            "src/styles.scss"
+                            "src/styles.scss",
+                            "node_modules/@xterm/xterm/css/xterm.css"
                         ],
                         "stylePreprocessorOptions": {
                             "includePaths": [
@@ -137,7 +138,8 @@
                             "src/assets"
                         ],
                         "styles": [
-                            "src/styles.scss"
+                            "src/styles.scss",
+                            "node_modules/@xterm/xterm/css/xterm.css"
                         ],
                         "scripts": []
                     }
