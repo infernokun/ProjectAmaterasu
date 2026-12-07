@@ -12,18 +12,25 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.utils.AESUtil;
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
-import java.net.InetSocketAddress;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import javax.net.ssl.SSLSocket;
+import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.KeyStore;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -324,26 +331,94 @@ class AgentDockerClientTest {
         assertThat(check.reason()).startsWith("Nothing answered at https://127.0.0.1:" + port);
     }
 
+    /** A TCP server on a free port that runs what it is given for each connection, until closed. */
+    private static ServerSocket fakePort(SocketHandler handler) throws Exception {
+        ServerSocket socket = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+        Thread acceptor = new Thread(() -> {
+            while (!socket.isClosed()) {
+                try (Socket client = socket.accept()) {
+                    handler.handle(client);
+                } catch (Exception ignored) {
+                    // Closed by the test, or the client hung up
+                }
+            }
+        }, "fake-agent-port");
+        acceptor.setDaemon(true);
+        acceptor.start();
+        return socket;
+    }
+
+    private interface SocketHandler {
+        void handle(Socket client) throws Exception;
+    }
+
+    private ServerCheck checkOn(ServerSocket port, Duration timeout) {
+        AgentDockerClient real = new AgentDockerClient(aes, AgentDockerClient.restTemplate(timeout),
+                AgentDockerClient.restTemplate(timeout));
+        server.setIpAddress("127.0.0.1");
+        server.setPort(port.getLocalPort());
+        return real.check(server);
+    }
+
     @Test
     void aPortThatIsNotTlsIsNamedAsATlsFailure() throws Exception {
-        HttpServer plain = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        plain.createContext("/", exchange -> {
-            exchange.sendResponseHeaders(200, 0);
-            exchange.close();
-        });
-        plain.start();
-        try {
-            AgentDockerClient real = new AgentDockerClient(aes, AgentDockerClient.restTemplate(Duration.ofSeconds(5)),
-                    AgentDockerClient.restTemplate(Duration.ofSeconds(5)));
-            server.setIpAddress("127.0.0.1");
-            server.setPort(plain.getAddress().getPort());
-
-            ServerCheck check = real.check(server);
+        // Answers in plain HTTP the moment the client connects, so nothing here depends on timing
+        try (ServerSocket plain = fakePort(client -> {
+            client.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .getBytes(StandardCharsets.US_ASCII));
+            client.getOutputStream().flush();
+        })) {
+            ServerCheck check = checkOn(plain, Duration.ofSeconds(60));
 
             assertThat(check.connected()).isFalse();
             assertThat(check.reason()).contains("TLS handshake").contains("HTTPS port");
-        } finally {
-            plain.stop(0);
+        }
+    }
+
+    @Test
+    void aPortThatSaysNothingIsNamedAsATlsFailureNotASlowAgent() throws Exception {
+        // A plain HTTP server waiting for a request line never answers a TLS hello
+        try (ServerSocket silent = fakePort(client -> Thread.sleep(30_000))) {
+            ServerCheck check = checkOn(silent, Duration.ofSeconds(1));
+
+            assertThat(check.connected()).isFalse();
+            assertThat(check.reason()).contains("TLS handshake").contains("HTTPS port").doesNotContain("did not answer in time");
+        }
+    }
+
+    @Test
+    void anAgentThatTakesTlsButNeverAnswersIsATimeout(@TempDir Path dir) throws Exception {
+        Path keystore = dir.resolve("agent.p12");
+        Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair", "-alias", "agent", "-keyalg", "EC", "-dname", "CN=agent", "-validity", "1",
+                "-storetype", "PKCS12", "-keystore", keystore.toString(), "-storepass", "changeit", "-keypass", "changeit")
+                .redirectErrorStream(true).start();
+        assertThat(keytool.waitFor()).isZero();
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (var in = java.nio.file.Files.newInputStream(keystore)) {
+            store.load(in, "changeit".toCharArray());
+        }
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, "changeit".toCharArray());
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(keys.getKeyManagers(), null, null);
+
+        try (SSLServerSocket hung = (SSLServerSocket) tls.getServerSocketFactory()
+                .createServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread acceptor = new Thread(() -> {
+                try (SSLSocket client = (SSLSocket) hung.accept()) {
+                    client.startHandshake();
+                    Thread.sleep(30_000);
+                } catch (Exception ignored) {
+                    // Closed by the test
+                }
+            }, "hung-agent");
+            acceptor.setDaemon(true);
+            acceptor.start();
+
+            ServerCheck check = checkOn(hung, Duration.ofSeconds(2));
+
+            assertThat(check.reason()).isEqualTo("The agent at https://127.0.0.1:" + hung.getLocalPort() + " did not answer in time");
         }
     }
 

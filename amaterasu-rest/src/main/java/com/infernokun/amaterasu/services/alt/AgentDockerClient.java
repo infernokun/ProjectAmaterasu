@@ -188,12 +188,29 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
             message = "Nothing answered at " + where + ". Check that the agent is running and listens on that address";
         } else if (cause instanceof UnknownHostException) {
             message = "Unknown host " + server.getIpAddress();
+        } else if (cause instanceof SocketTimeoutException && duringHandshake(cause)) {
+            // The agent's TLS answers at once; silence here is a plain HTTP or other service waiting for a request
+            message = "No TLS handshake with " + where + " in time. Check that the port is the agent's HTTPS port, "
+                    + "not SSH or plain HTTP, and that the agent is running";
         } else if (cause instanceof SocketTimeoutException) {
             message = "The agent at " + where + " did not answer in time";
         } else {
             message = "Could not reach the agent at " + where + ": " + cause.getMessage();
         }
         return new AgentException("unreachable", message, List.of());
+    }
+
+    /** Whether a timeout hit while setting up TLS, before any request was sent. */
+    static boolean duringHandshake(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            for (StackTraceElement frame : t.getStackTrace()) {
+                if ("startHandshake".equals(frame.getMethodName())
+                        || frame.getClassName().startsWith("org.apache.hc.client5.http.ssl.")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** The bearer header the agent wants, for its exec websocket. */
