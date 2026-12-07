@@ -1,0 +1,427 @@
+"""Lab copies: one Compose project each, kept in AGENT_DATA_DIR/labs/<project>."""
+
+import asyncio
+import base64
+import datetime
+import errno
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import stat
+
+from . import compose, docker
+from .errors import BadRequest, Conflict, DockerError, ImagesMissing, NotFound
+
+LOGGER = logging.getLogger(__name__)
+MAX_TAIL = 10000
+SERVICE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def parse_inspect(containers):
+    """docker inspect output in the shape of the Amaterasu API's DockerServiceInfo."""
+    services = []
+    for c in containers:
+        networks = (c.get("NetworkSettings") or {}).get("Networks") or {}
+        config = c.get("Config") or {}
+        state = c.get("State") or {}
+        services.append({
+            "name": str(c.get("Name", "")).lstrip("/"),
+            "state": state.get("Status", "unknown"),
+            "service": (config.get("Labels") or {}).get("com.docker.compose.service"),
+            "image": config.get("Image"),
+            "ports": sorted((config.get("ExposedPorts") or {}).keys()),
+            "volumes": [{"hostVolume": m.get("Source", ""), "containerVolume": m.get("Destination", "")}
+                        for m in c.get("Mounts") or []],
+            "ipAddresses": [n.get("IPAddress") for n in networks.values() if n.get("IPAddress")],
+            "networks": list(networks.keys()),
+            "health": (state.get("Health") or {}).get("Status"),
+        })
+    return sorted(services, key=lambda s: (s["service"] or "", s["name"]))
+
+
+def lab_state(meta, services):
+    if not services:
+        return "missing" if meta and meta.get("started") else ("created" if meta else "absent")
+    running = sum(1 for s in services if s["state"] == "running")
+    if running == len(services):
+        return "running"
+    return "partial" if running else "stopped"
+
+
+class Labs:
+    def __init__(self, config):
+        self.config = config
+        self._locks = {}
+        self._port_lock = asyncio.Lock()
+        os.makedirs(config.labs_dir, exist_ok=True)
+
+    # --- paths and state -------------------------------------------------------------------------
+
+    def lock(self, project):
+        return self._locks.setdefault(project, asyncio.Lock())
+
+    def require_project(self, project):
+        if not compose.valid_project(project):
+            raise BadRequest("Project ids are 1-63 lowercase letters, digits, - or _, starting with a letter or digit")
+
+    def dir(self, project):
+        return os.path.join(self.config.labs_dir, project)
+
+    def files_dir(self, project):
+        return os.path.join(self.dir(project), "files")
+
+    def meta(self, project):
+        try:
+            with open(os.path.join(self.dir(project), "meta.json"), encoding="utf-8") as file:
+                return json.load(file)
+        except FileNotFoundError:
+            return None
+
+    def _save_meta(self, project, meta):
+        path = os.path.join(self.dir(project), "meta.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as file:
+            json.dump(meta, file, indent=2)
+        os.replace(path + ".tmp", path)
+
+    def _compose_args(self, project, *args):
+        directory = self.dir(project)
+        return ["compose", "-p", project, "-f", os.path.join(directory, "run.yaml"),
+                "--project-directory", directory, *args]
+
+    async def _containers(self, project, extra_filters=()):
+        result = await docker.check(
+            ["ps", "-aq", "--no-trunc", "--filter", f"label=com.docker.compose.project={project}",
+             "--filter", f"label={compose.MANAGED}=true", "--filter", f"label={compose.TRACKER}={project}",
+             *extra_filters], self.config.cmd_timeout, "Could not list the copy's containers")
+        return result.out.split()
+
+    async def inspect(self, project):
+        ids = await self._containers(project)
+        if not ids:
+            return []
+        result = await docker.check(["inspect", *ids], self.config.cmd_timeout, "Could not inspect containers")
+        return parse_inspect(json.loads(result.out or "[]"))
+
+    async def status(self, project, require=True):
+        self.require_project(project)
+        meta = self.meta(project)
+        services = await self.inspect(project)
+        if meta is None and not services and require:
+            raise NotFound(f"No lab copy {project} on this host")
+        bastion = None
+        if meta and meta.get("bastion") and meta["bastion"].get("port") and self.config.player_address:
+            bastion = {"service": meta["bastion"]["service"], "address": self.config.player_address,
+                       "port": meta["bastion"]["port"]}
+        return {
+            "project": project,
+            "state": lab_state(meta, services),
+            "dir": self.dir(project),
+            "filesDir": self.files_dir(project),
+            "services": services,
+            "bastion": bastion,
+            "createdAt": meta.get("createdAt") if meta else None,
+        }
+
+    async def list(self):
+        projects = set()
+        if os.path.isdir(self.config.labs_dir):
+            projects |= {p for p in os.listdir(self.config.labs_dir)
+                         if compose.valid_project(p) and os.path.isdir(self.dir(p))}
+        result = await docker.check(
+            ["ps", "-a", "--filter", f"label={compose.MANAGED}=true", "--format", "{{json .Labels}}"],
+            self.config.cmd_timeout, "Could not list containers")
+        for line in result.out.splitlines():
+            for pair in json.loads(line).split(","):
+                key, _, value = pair.partition("=")
+                if key == compose.TRACKER and compose.valid_project(value):
+                    projects.add(value)
+        labs = []
+        for project in sorted(projects):
+            status = await self.status(project, require=False)
+            labs.append({"project": project, "state": status["state"], "services": len(status["services"]),
+                         "running": sum(1 for s in status["services"] if s["state"] == "running"),
+                         "createdAt": status["createdAt"], "bastion": status["bastion"]})
+        return labs
+
+    # --- files -----------------------------------------------------------------------------------
+
+    def _write_file(self, project, path, content_b64, mode="0644"):
+        files_dir = self.files_dir(project)
+        if isinstance(path, str) and path.startswith("/"):
+            if not (path + "/").startswith(files_dir + "/"):
+                raise BadRequest(f"{path} is outside the copy's files")
+            path = os.path.relpath(path, files_dir)
+        relative = compose.safe_relative(path)
+        if relative is None:
+            raise BadRequest(f"Invalid file path {path!r}")
+        try:
+            content = base64.b64decode(content_b64 or "", validate=True)
+            mode = int(str(mode or "0644"), 8) & 0o777
+        except (ValueError, TypeError):
+            raise BadRequest(f"{path}: content must be base64 and mode octal")
+        # Walk without following symlinks: containers can plant them in their bind mounts
+        fd = os.open(files_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            parts = relative.split("/")
+            for part in parts[:-1]:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                try:
+                    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                except OSError as e:
+                    if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                        raise BadRequest(f"{path}: {part} is not a plain directory")
+                    raise
+                os.close(fd)
+                fd = child
+            try:
+                if stat.S_ISLNK(os.lstat(parts[-1], dir_fd=fd).st_mode):
+                    raise BadRequest(f"{path} is a symlink")
+            except FileNotFoundError:
+                pass
+            out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode, dir_fd=fd)
+            with os.fdopen(out, "wb") as file:
+                file.write(content)
+            os.chmod(parts[-1], mode, dir_fd=fd)
+        except IsADirectoryError:
+            raise BadRequest(f"{path} is a directory")
+        finally:
+            os.close(fd)
+
+    def _prepare_binds(self, rewrite, written):
+        # Docker makes a directory for a missing bind source, which breaks file mounts
+        for source in rewrite.bind_sources:
+            if os.path.lexists(source) or source in written:
+                continue
+            if compose.looks_like_file(source):
+                os.makedirs(os.path.dirname(source), exist_ok=True)
+                open(source, "a").close()
+            else:
+                os.makedirs(source, exist_ok=True)
+
+    # --- bastion ports ---------------------------------------------------------------------------
+
+    def _used_ports(self, skip):
+        used = set()
+        for project in os.listdir(self.config.labs_dir):
+            if project == skip:
+                continue
+            meta = self.meta(project) if compose.valid_project(project) else None
+            if meta and meta.get("bastion") and meta["bastion"].get("port"):
+                used.add(meta["bastion"]["port"])
+        return used
+
+    def _bindable(self, port):
+        try:
+            with socket.socket(socket.AF_INET6 if ":" in self.config.player_address else socket.AF_INET) as s:
+                s.bind((self.config.player_address, port))
+            return True
+        except OSError as e:
+            # The agent may not share the host's network namespace; then only the agent's own records count
+            return e.errno != errno.EADDRINUSE
+
+    def _allocate_port(self, project):
+        low, high = self.config.bastion_ports
+        used = self._used_ports(project)
+        for port in range(low, high + 1):
+            if port not in used and self._bindable(port):
+                return port
+        raise Conflict(f"No free bastion port left in {low}-{high}")
+
+    # --- operations ------------------------------------------------------------------------------
+
+    async def _check_ownership(self, project):
+        result = await docker.check(
+            ["ps", "-a", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{json .Labels}}"],
+            self.config.cmd_timeout, "Could not list containers")
+        for line in result.out.splitlines():
+            labels = dict(pair.partition("=")[::2] for pair in json.loads(line).split(","))
+            if labels.get(compose.MANAGED) != "true" or labels.get(compose.TRACKER) != project:
+                raise Conflict(f"Compose project {project} exists on this host and was not made by the agent")
+
+    async def put(self, project, body):
+        self.require_project(project)
+        text = body.get("compose")
+        files = body.get("files") or []
+        credentials = body.get("bastion")
+        if not isinstance(files, list) or credentials is not None and not isinstance(credentials, dict):
+            raise BadRequest("files must be a list and bastion an object")
+        async with self.lock(project):
+            meta = self.meta(project)
+            if meta is None:
+                await self._check_ownership(project)
+            directory = self.dir(project)
+            probe = compose.rewrite(text, project, directory, self.config)
+            async with self._port_lock:
+                port = ((meta or {}).get("bastion") or {}).get("port")
+                if probe.bastion_service and self.config.player_address and not port:
+                    port = self._allocate_port(project)
+                if not probe.bastion_service:
+                    port = None
+                if credentials is None and meta and meta.get("bastion"):
+                    credentials = self._stored_credentials(project)
+                rewrite = compose.rewrite(text, project, directory, self.config, port, credentials)
+                os.makedirs(self.files_dir(project), exist_ok=True)
+                os.chmod(directory, 0o700)
+                created = (meta or {}).get("createdAt") or now()
+                new_meta = {"project": project, "createdAt": created, "updatedAt": now(),
+                            "started": bool(meta and meta.get("started")),
+                            "bastion": {"service": rewrite.bastion_service, "port": port} if rewrite.bastion_service else None}
+                self._save_meta(project, new_meta)
+            with open(os.path.join(directory, "compose.yaml"), "w", encoding="utf-8") as file:
+                file.write(text)
+            fd = os.open(os.path.join(directory, "run.yaml"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                file.write(rewrite.yaml)
+            written = set()
+            for item in files:
+                if not isinstance(item, dict):
+                    raise BadRequest("Each file needs a path and content")
+                self._write_file(project, item.get("path"), item.get("content"), item.get("mode"))
+                written.add(os.path.join(self.files_dir(project), compose.safe_relative(item.get("path")) or ""))
+            self._prepare_binds(rewrite, written)
+            status = await self.status(project)
+            status["warnings"] = rewrite.warnings
+            return status
+
+    def _stored_credentials(self, project):
+        # Credentials live only in run.yaml (mode 600); a replace without new ones keeps them
+        try:
+            with open(os.path.join(self.dir(project), "run.yaml"), encoding="utf-8") as file:
+                data = compose.yaml.safe_load(file)
+            meta = self.meta(project)
+            env = compose.env_dict(data["services"][meta["bastion"]["service"]].get("environment")) or {}
+            if "AMATERASU_USER" in env:
+                return {"user": env["AMATERASU_USER"], "password": env.get("AMATERASU_PASSWORD", "")}
+        except (OSError, KeyError, TypeError, compose.yaml.YAMLError):
+            pass
+        return None
+
+    def _require_files(self, project):
+        if self.meta(project) is None or not os.path.exists(os.path.join(self.dir(project), "run.yaml")):
+            raise NotFound(f"No lab copy {project} on this host; PUT it first")
+
+    def _images(self, project):
+        with open(os.path.join(self.dir(project), "run.yaml"), encoding="utf-8") as file:
+            data = compose.yaml.safe_load(file)
+        return list(dict.fromkeys(str(s["image"]) for s in data["services"].values() if s.get("image")))
+
+    async def missing_images(self, images):
+        semaphore = asyncio.Semaphore(8)
+
+        async def present(image):
+            async with semaphore:
+                result = await docker.run(["image", "inspect", "--format", "{{.Id}}", image], self.config.cmd_timeout)
+                return image, result.out.strip() if result.ok else None
+
+        found = await asyncio.gather(*(present(i) for i in images))
+        return {i: d for i, d in found if d}, [i for i, d in found if not d]
+
+    async def up(self, project, recreate=True):
+        self.require_project(project)
+        async with self.lock(project):
+            self._require_files(project)
+            _, missing = await self.missing_images(self._images(project))
+            if missing:
+                raise ImagesMissing(f"{len(missing)} image(s) are not loaded on this host", missing)
+            args = ["up", "-d", "--pull", "never"]
+            args += ["--remove-orphans"] if recreate else ["--no-recreate"]
+            result = await docker.run(self._compose_args(project, *args), self.config.up_timeout)
+            meta = self.meta(project)
+            meta["started"] = True
+            self._save_meta(project, meta)
+            if not result.ok:
+                raise DockerError("docker compose up failed", result.tail())
+            return await self.status(project)
+
+    async def stop(self, project):
+        self.require_project(project)
+        async with self.lock(project):
+            self._require_files(project)
+            await docker.check(self._compose_args(project, "stop"), self.config.down_timeout, "docker compose stop failed")
+            return await self.status(project)
+
+    async def restart(self, project, services):
+        self.require_project(project)
+        for name in services:
+            if not isinstance(name, str) or not SERVICE_NAME.match(name):
+                raise BadRequest(f"Invalid service name {name!r}")
+        async with self.lock(project):
+            self._require_files(project)
+            await docker.check(self._compose_args(project, "restart", *services), self.config.down_timeout,
+                               "docker compose restart failed")
+            return await self.status(project)
+
+    async def logs(self, project, service, tail):
+        self.require_project(project)
+        self._require_files(project)
+        args = ["logs", "--no-color", "--tail", str(max(1, min(tail, MAX_TAIL)))]
+        if service and service != "all":
+            if not SERVICE_NAME.match(service):
+                raise BadRequest(f"Invalid service name {service!r}")
+            args.append(service)
+        result = await docker.run(self._compose_args(project, *args), self.config.cmd_timeout)
+        if not result.ok:
+            if "no such service" in (result.err or "").lower():
+                raise NotFound(f"No service {service} in {project}")
+            raise DockerError("docker compose logs failed", result.tail())
+        return result.out + result.err
+
+    async def write_files(self, project, files, restart):
+        self.require_project(project)
+        if not isinstance(files, list) or not isinstance(restart, list):
+            raise BadRequest("files and restart must be lists")
+        async with self.lock(project):
+            self._require_files(project)
+            for item in files:
+                if not isinstance(item, dict):
+                    raise BadRequest("Each file needs a path and content")
+                self._write_file(project, item.get("path"), item.get("content"), item.get("mode"))
+        if restart:
+            return await self.restart(project, restart)
+        return await self.status(project)
+
+    async def down(self, project):
+        self.require_project(project)
+        async with self.lock(project):
+            directory = self.dir(project)
+            existed = os.path.isdir(directory)
+            if existed and os.path.exists(os.path.join(directory, "run.yaml")):
+                await docker.check(self._compose_args(project, "down", "-v", "--remove-orphans"),
+                                   self.config.down_timeout, "docker compose down failed")
+            removed = await self._remove_leftovers(project)
+            if existed:
+                shutil.rmtree(directory, ignore_errors=True)
+            self._locks.pop(project, None)
+            return {"project": project, "removed": existed or removed}
+
+    async def _remove_leftovers(self, project):
+        filters = ["--filter", f"label={compose.MANAGED}=true", "--filter", f"label={compose.TRACKER}={project}"]
+        removed = False
+        ids = (await docker.check(["ps", "-aq", *filters], self.config.cmd_timeout, "Could not list containers")).out.split()
+        if ids:
+            await docker.check(["rm", "-f", "-v", *ids], self.config.down_timeout, "Could not remove containers")
+            removed = True
+        for kind in ("network", "volume"):
+            names = (await docker.check([kind, "ls", "-q", *filters], self.config.cmd_timeout,
+                                        f"Could not list {kind}s")).out.split()
+            if names:
+                await docker.check([kind, "rm", *names], self.config.cmd_timeout, f"Could not remove {kind}s")
+                removed = True
+        return removed
+
+    async def find_container(self, project, service):
+        self.require_project(project)
+        ids = await self._containers(project, ["--filter", f"label=com.docker.compose.service={service}",
+                                               "--filter", "status=running"])
+        return ids[0] if ids else None
+
