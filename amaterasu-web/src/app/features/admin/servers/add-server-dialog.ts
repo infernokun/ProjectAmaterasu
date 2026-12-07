@@ -32,8 +32,8 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
         <button type="button" [class.on]="kind() === 'SSH'" (click)="pick('SSH')">Docker host over SSH</button>
         <button type="button" [class.on]="kind() === 'PROXMOX'" (click)="pick('PROXMOX')">Proxmox node</button>
       </div>
-      <a class="small" [routerLink]="['/admin/servers/guide', docker() ? 'docker' : 'proxmox']" (click)="ref.close()">
-        How to set up a {{ docker() ? 'Docker server' : 'Proxmox node' }}</a>
+      <a class="small" [routerLink]="['/admin/servers/guide', kind() === 'PROXMOX' ? 'proxmox' : 'docker']" (click)="ref.close()">
+        How to set up a {{ kind() === 'PROXMOX' ? 'Proxmox node' : 'Docker server' }}</a>
       <div class="form-grid">
         <label class="field"><span class="label">Name</span>
           <input class="input mono" [value]="name()" (input)="edit(name, $event)" [placeholder]="kind() === 'PROXMOX' ? 'pve-c' : 'dock-03'" required>
