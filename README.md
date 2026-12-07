@@ -11,6 +11,7 @@ ProjectAmaterasu is a training lab and CTF platform. A lab is a Markdown scenari
 | [`amaterasu-web`](amaterasu-web/README.md) | Angular 22 frontend served by nginx, which also proxies `/api` to the API |
 | [`amaterasu-rest`](amaterasu-rest/README.md) | Spring Boot 3.5 REST API (Java 21). Postgres for storage, Redis for caching |
 | [`amaterasu-proxmox`](amaterasu-proxmox/README.md) | Python helper CLI for Proxmox, and a Proxmox API mock under `mock/` |
+| [`amaterasu-docker-agent`](amaterasu-docker-agent/README.md) | HTTPS agent on each Docker lab host: runs lab copies as Compose projects, offline ([API](amaterasu-docker-agent/API.md)) |
 | [`amaterasu-populate`](amaterasu-populate/README.md) | Scripts that seed sample labs and questions through the API |
 | `amaterasu-dev` | Compose files for local Postgres, pgAdmin, Redis and a Docker-in-Docker SSH host |
 | `amaterasu-sample` | Example lab compose file |
@@ -127,7 +128,7 @@ The root `package.json` wraps the common commands:
 Python requirements are managed with [uv](https://docs.astral.sh/uv/). Each `requirements.in` lists the direct dependencies, and `requirements.txt` is the hash-locked file compiled from it. Edit the `.in` file, then run `npm run deps:lock` from the repo root and commit both. `npm run deps:upgrade` moves everything to the latest versions the `.in` pins allow. CI fails if a `requirements.txt` is out of date with its `.in`.
 
 ```bash
-uv venv && uv pip install --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt
+uv venv && uv pip install --require-hashes -r requirements-dev.txt -r amaterasu-proxmox/requirements.txt -r amaterasu-proxmox/mock/requirements.txt -r amaterasu-docker-agent/requirements.txt
 ```
 
 ## Configuration
@@ -153,13 +154,13 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 
 - `amaterasu-rest`: `./gradlew build`, which compiles and runs the tests
 - `amaterasu-web`: install, production build and unit tests
-- `python`: lockfile check, Ruff, and a smoke run of the Proxmox helper
-- Docker builds of the rest, web and proxmox images, labelled with the commit
+- `python`: lockfile check, Ruff, a smoke run of the Proxmox helper, and the Docker agent's tests (its integration test uses the runner's Docker daemon)
+- Docker builds of the rest, web, proxmox and agent images, labelled with the commit
 
 `.gitlab-ci.yml` runs on the self-hosted GitLab, which mirrors `main`, so every merge deploys to the LAN server. Each job runs only when its module, `docker-compose.yml` or the CI file changed (or with the `force_run` input):
 
-- test: `test-rest`, `test-web`, `test-python` (lockfiles, Ruff, the mock's selftest)
-- build: `build-rest`, `build-web`, `build-mock`, each after its own test job, push `<registry>/<namespace>/<image>:<7-char sha>`
+- test: `test-rest`, `test-web`, `test-python` (lockfiles, Ruff, the mock's selftest, the agent's unit tests)
+- build: `build-rest`, `build-web`, `build-mock`, `build-agent`, each after its own test job, push `<registry>/<namespace>/<image>:<7-char sha>`. The agent image is for the lab hosts and is never deployed to the LAN server
 - deploy: `ci/deploy.sh` on the server rolls only the rebuilt services. It waits while a lab is starting (an open lab action or a VM whose guest agent hasn't answered), dumps the database to `backups/amaterasu-before-<sha>.dump` and stops if that fails, sets `TAG` in `.env`, runs `docker compose up -d --no-deps` and appends to `deploys.log`.
 
 ## Troubleshooting
