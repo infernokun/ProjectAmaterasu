@@ -15,7 +15,8 @@ services:
         condition: service_healthy
 
   amaterasu-db:
-    image: postgres:17.11
+    # The backup service reuses this image, so pg_dump always matches the server
+    image: &postgres-image postgres:17.11
     restart: always
     environment:
       POSTGRES_USER: "${POSTGRES_USER:-amaterasu}"
@@ -94,6 +95,40 @@ services:
       - "${MOCK_SSH_PORT:-2022}:${MOCK_SSH_PORT:-2022}"
     volumes:
       - amaterasu-proxmox-mock:/data
+
+  # Scheduled pg_dump -Fc into BACKUP_DIR (ops/backup/README.md). Opt-in: --profile backup or
+  # COMPOSE_PROFILES=backup.
+  amaterasu-backup:
+    image: *postgres-image
+    profiles: ["backup"]
+    restart: always
+    init: true
+    entrypoint: ["sh", "/backup.sh"]
+    environment:
+      PGHOST: "${POSTGRES_IP:-amaterasu-db}"
+      PGPORT: "${DB_PORT:-5432}"
+      PGUSER: "${POSTGRES_USER:-amaterasu}"
+      PGPASSWORD: "${POSTGRES_PASSWORD:-amaterasu}"
+      PGDATABASE: "${POSTGRES_DB:-amaterasu}"
+      BACKUP_INTERVAL: "${BACKUP_INTERVAL:-1h}"
+      BACKUP_DELAY: "${BACKUP_DELAY:-30s}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-48}"
+      BACKUP_COPY_DIR: "${BACKUP_COPY_DIR:-}"
+    volumes:
+      - ./ops/backup/backup.sh:/backup.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+      # Where removable drives mount, same path inside; rslave so a stick plugged in later shows up
+      - ${BACKUP_COPY_ROOT:-/media}:${BACKUP_COPY_ROOT:-/media}:rslave
+    depends_on:
+      amaterasu-db:
+        condition: service_healthy
+    healthcheck:
+      # Unhealthy once the newest dump is older than two intervals
+      test: ["CMD", "sh", "/backup.sh", "check"]
+      interval: 30s
+      timeout: 10s
+      retries: 2
+      start_period: 5m
 
 volumes:
   amaterasu-db:

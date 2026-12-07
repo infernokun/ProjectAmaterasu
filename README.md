@@ -162,6 +162,10 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 - build: `build-rest`, `build-web`, `build-mock`, each after its own test job, push `<registry>/<namespace>/<image>:<7-char sha>`
 - deploy: `ci/deploy.sh` on the server rolls only the rebuilt services. It waits while a lab is starting (an open lab action or a VM whose guest agent hasn't answered), dumps the database to `backups/amaterasu-before-<sha>.dump` and stops if that fails, sets `TAG` in `.env`, runs `docker compose up -d --no-deps` and appends to `deploys.log`.
 
+## Backups
+
+The `backup` compose profile dumps the database on a schedule (hourly by default, newest 48 kept) into `./backups`, optionally with a second copy on a USB stick; `ops/backup/restore.sh` restores one. See [`ops/backup`](ops/backup/README.md).
+
 ## Troubleshooting
 
 ```bash
