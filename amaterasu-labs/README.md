@@ -1,6 +1,6 @@
 # amaterasu-labs
 
-Demo labs that run on a Docker lab server (a Debian laptop with Docker and the Amaterasu Docker host agent). Each lab is a folder under `docker/`:
+Demo labs that run on a Docker lab server (a Linux laptop with Docker and the Amaterasu Docker host agent). Each lab is a folder under `docker/`:
 
 | File | What it is |
 | ---- | ---------- |

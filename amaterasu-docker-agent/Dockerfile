@@ -1,7 +1,7 @@
 # The official Docker CLI image (Alpine), which carries the compose plugin; Alpine's Python 3.14
 FROM docker:29.9.3-cli
 
-# iptables: the host isolation rules (agent/firewall.py), nft backend like Debian 13
+# iptables: the host isolation rules (agent/firewall.py), nft backend; setup-host.sh makes the host match
 RUN apk add --no-cache python3~3.14 tini iptables
 
 WORKDIR /app

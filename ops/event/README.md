@@ -1,6 +1,6 @@
 # Running Amaterasu at an event
 
-The event has no internet. Everything is built at home, carried in on a USB stick as one bundle of `docker save`d images, and loaded onto the admin laptop (Debian 13 with Docker). Nothing on the laptop ever pulls an image. The examples assume the laptop is `192.168.20.10` on the player Wi-Fi and `192.168.10.10` on the management network that reaches the Proxmox hosts.
+The event has no internet. Everything is built at home, carried in on a USB stick as one bundle of `docker save`d images, and loaded onto the admin laptop (Kubuntu 26.04 with Docker; any Linux that runs Docker works). Nothing on the laptop ever pulls an image. The examples assume the laptop is `192.168.20.10` on the player Wi-Fi and `192.168.10.10` on the management network that reaches the Proxmox hosts.
 
 | File | What it is |
 | ---- | ---------- |
@@ -37,7 +37,7 @@ It pulls `registry.local.infernokun.com/infernokun/project-amaterasu/amaterasu-r
 amaterasu-1a2b3c4.tar.gz  amaterasu-1a2b3c4.tar.gz.sha256  amaterasu.sh
 ```
 
-`--dry-run` lists what would go in. `--lab-server` adds what Docker lab servers need: the Docker packages for Debian 13, the agent image and the lab images (see [Docker lab servers](../docker-host/README.md)). If the registry is out of reach, check out the commit and use `--build`, which builds rest and web from the checkout, the way CI does. The bundle holds every image of every profile except the Proxmox mock, so `tls` and `dns` can be turned on later at the event.
+`--dry-run` lists what would go in. `--lab-server` adds what Docker lab servers need: the Docker packages for each `--host-os` (default `ubuntu-26.04`), the agent image and the lab images (see [Docker lab servers](../docker-host/README.md)). If the registry is out of reach, check out the commit and use `--build`, which builds rest and web from the checkout, the way CI does. The bundle holds every image of every profile except the Proxmox mock, so `tls` and `dns` can be turned on later at the event.
 
 ## Install
 

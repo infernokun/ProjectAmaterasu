@@ -8,6 +8,7 @@ import { ProxmoxGuideComponent, grantsIn } from './proxmox-guide.component';
 import { ServerGuidePage } from './server-guide.page';
 import { SetupFileComponent } from './setup-file.component';
 import { DOCKER_FILES, PROXMOX_FILES, SETUP_BASE } from './setup-files';
+import { HOST_OS } from './host-os';
 
 const SCRIPT = `NODE=pve
 pveum role add AmaterasuVMs --privs "VM.Audit VM.Clone"
@@ -15,6 +16,14 @@ pveum role add AmaterasuNode --privs "Sys.Audit"
 pveum acl modify /vms --users "$APP_USER" --roles AmaterasuVMs
 pveum acl modify "/nodes/$NODE" --users "$APP_USER" --roles AmaterasuNode
 `;
+
+function pickButton(fixture: ComponentFixture<unknown>, label: string): HTMLButtonElement {
+  fixture.detectChanges();
+  const button = [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLButtonElement>('.seg button')]
+    .find(b => b.textContent!.trim() === label);
+  if (!button) throw new Error(`no button ${label}`);
+  return button;
+}
 
 function setup(): HttpTestingController {
   TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting(), provideRouter([])] });
@@ -91,14 +100,49 @@ describe('The guides', () => {
   let http: HttpTestingController;
 
   beforeEach(() => (http = setup()));
+  afterEach(() => localStorage.removeItem('amaterasu.guide.host-os'));
 
-  it('show every Docker setup file and nothing else', () => {
+  it('show every Docker setup file across the systems, and nothing else', () => {
     const fixture = TestBed.createComponent(DockerGuideComponent);
-    fixture.detectChanges();
-    const shown = http.match(() => true).map(r => r.request.url.slice(SETUP_BASE.length)).sort();
-    expect(shown).toEqual(DOCKER_FILES.map(f => f.path).sort());
+    const shown = new Set<string>();
+    for (const os of HOST_OS) {
+      pickButton(fixture, os.label).click();
+      fixture.detectChanges();
+      http.match(() => true).forEach(r => shown.add(r.request.url.slice(SETUP_BASE.length)));
+    }
+    expect([...shown].sort()).toEqual(DOCKER_FILES.map(f => f.path).sort());
     const downloads = [...(fixture.nativeElement as HTMLElement).querySelectorAll('section a[download]')].map(a => a.getAttribute('href'));
     expect(downloads).toEqual(DOCKER_FILES.map(f => SETUP_BASE + f.path));
+  });
+
+  it('give the commands of the picked system and release', () => {
+    const fixture = TestBed.createComponent(DockerGuideComponent);
+    const el = fixture.nativeElement as HTMLElement;
+    const text = () => el.textContent!;
+    pickButton(fixture, 'Ubuntu / Kubuntu').click();
+    fixture.detectChanges();
+    expect(text()).toContain('--host-os ubuntu-26.04');
+    expect(text()).toContain('nmcli connection add');
+    expect(text()).toContain('sudo ufw allow in on enp1s0');
+
+    pickButton(fixture, 'Fedora').click();
+    fixture.detectChanges();
+    pickButton(fixture, '44').click();
+    fixture.detectChanges();
+    expect(text()).toContain('--repofrompath=amaterasu,/opt/amaterasu-lab-server/packages/fedora-44');
+    expect(text()).toContain('iptables-nft');
+    expect(text()).toContain('firewall-cmd');
+    expect(text()).not.toContain('ufw allow');
+
+    pickButton(fixture, 'Alpine').click();
+    fixture.detectChanges();
+    expect(text()).toContain('packages/alpine-3.24');
+    expect(text()).toContain('rc-update add docker default');
+    expect(text()).toContain('iproute2');
+    expect(text()).not.toContain('sudo ');
+    expect(text()).not.toContain('systemctl');
+    expect(pickButton(fixture, 'Alpine').getAttribute('aria-pressed')).toBe('true');
+    http.match(() => true);
   });
 
   it('build the Proxmox privilege table from the served script', async () => {
