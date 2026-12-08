@@ -15,6 +15,14 @@ export class Lab extends StoredObject {
   vmIds?: number[];
   /** Drafts are only listed for authors and cannot be started. */
   published?: boolean;
+  /** A running copy pauses this long after it starts or resumes; unset runs until someone pauses it. */
+  copyLifetimeMinutes?: number | null;
+  /** A copy nobody works in pauses after this long; unset never. */
+  idlePauseMinutes?: number | null;
+  /** What Extend adds; unset offers no Extend. */
+  extendMinutes?: number | null;
+  /** Extends per run, reset when a copy starts fresh. */
+  maxExtensions?: number | null;
 
   constructor(serverResult?: any) {
     if (serverResult) {
@@ -30,6 +38,10 @@ export class Lab extends StoredObject {
       this.ready = serverResult.ready;
       this.vmIds = serverResult.vmIds;
       this.published = serverResult.published;
+      this.copyLifetimeMinutes = serverResult.copyLifetimeMinutes ?? null;
+      this.idlePauseMinutes = serverResult.idlePauseMinutes ?? null;
+      this.extendMinutes = serverResult.extendMinutes ?? null;
+      this.maxExtensions = serverResult.maxExtensions ?? null;
     }
   }
 }

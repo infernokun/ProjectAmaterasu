@@ -16,4 +16,11 @@ public class LabRequest {
     private String dockerFile;
     private String createdBy;
     private List<Integer> vms = new ArrayList<>();
+    /** When set, replaces all four limits; a null or 0 limit is off. Left out, an edit keeps them. */
+    private CopyLifetime copyLifetime;
+
+    /** How long copies run: the lifetime, the idle pause, and Extend's step and limit. */
+    public record CopyLifetime(Integer lifetimeMinutes, Integer idlePauseMinutes, Integer extendMinutes,
+                               Integer maxExtensions) {
+    }
 }

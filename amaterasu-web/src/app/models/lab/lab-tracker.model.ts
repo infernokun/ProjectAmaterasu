@@ -28,6 +28,14 @@ export class LabTracker extends StoredObject {
   solo?: boolean;
   /** A start, pause or stop in progress on the server. */
   pendingAction?: string | null;
+  /** When the running copy pauses for its lifetime (ISO); unset without one. */
+  expiresAt?: string | null;
+  /** The last start, answer or console traffic in the copy (ISO). */
+  lastActivityAt?: string | null;
+  /** Extends used since the copy last started fresh. */
+  extensionsUsed?: number;
+  /** Why the copy was paused automatically, such as "Paused after 1 h". */
+  autoPauseReason?: string | null;
 
   constructor(serverResult?: any) {
     if (serverResult) {
@@ -46,6 +54,10 @@ export class LabTracker extends StoredObject {
       this.roomId = serverResult.roomId ?? null;
       this.solo = !!serverResult.solo;
       this.pendingAction = serverResult.pendingAction ?? null;
+      this.expiresAt = serverResult.expiresAt ?? null;
+      this.lastActivityAt = serverResult.lastActivityAt ?? null;
+      this.extensionsUsed = serverResult.extensionsUsed ?? 0;
+      this.autoPauseReason = serverResult.autoPauseReason ?? null;
     }
   }
 }

@@ -173,6 +173,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/vms/*/console").authenticated()
                         .requestMatchers("/socket-handler/console/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/services/*/terminal").authenticated()
+                        // Extend: the copy's players and those who run it, checked in LabService
+                        .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/extend").authenticated()
                         .requestMatchers("/socket-handler/terminal/**").authenticated()
 
                         .anyRequest().authenticated())

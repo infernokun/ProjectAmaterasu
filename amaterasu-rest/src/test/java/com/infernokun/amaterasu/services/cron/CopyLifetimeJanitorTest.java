@@ -1,0 +1,178 @@
+package com.infernokun.amaterasu.services.cron;
+
+import com.infernokun.amaterasu.components.LabActionGuard;
+import com.infernokun.amaterasu.models.LabActionResult;
+import com.infernokun.amaterasu.models.entities.lab.Lab;
+import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
+import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.services.entity.lab.CopyActivityService;
+import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes;
+import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes.AutoPause;
+import com.infernokun.amaterasu.services.entity.lab.LabService;
+import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.function.Function;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/** Which running copies the janitor pauses, and which it leaves alone. */
+class CopyLifetimeJanitorTest {
+    private static final Instant NOW = Instant.parse("2026-12-08T12:00:00Z");
+
+    private LabTrackerService trackers;
+    private LabService labService;
+    private LabActionGuard guard;
+    private CopyActivityService activity;
+    private CopyLifetimeJanitor janitor;
+
+    @BeforeEach
+    void setUp() {
+        trackers = mock(LabTrackerService.class);
+        labService = mock(LabService.class);
+        guard = new LabActionGuard();
+        activity = mock(CopyActivityService.class);
+        when(activity.lastActivity(any())).thenAnswer(call -> ((LabTracker) call.getArgument(0)).getLastActivityAt());
+        when(labService.autoPause(any(), any())).thenReturn(new LabActionResult(true, null, "paused"));
+        janitor = new CopyLifetimeJanitor(trackers, labService, guard, activity, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private static RemoteServer server(LabStatus status) {
+        RemoteServerStats stats = new RemoteServerStats();
+        stats.setStatus(status);
+        RemoteServer server = RemoteServer.builder().name("pve-a").build();
+        server.setRemoteServerStats(stats);
+        return server;
+    }
+
+    private static Lab lab(Integer lifetime, Integer idle, Integer extend, Integer max) {
+        return Lab.builder().name("Hunt").labType(LabType.VIRTUAL_MACHINE).copyLifetimeMinutes(lifetime)
+                .idlePauseMinutes(idle).extendMinutes(extend).maxExtensions(max).build();
+    }
+
+    private static LabTracker copy(String id, Lab lab, LabStatus status, Instant expiresAt, Instant lastActivity) {
+        LabTracker tracker = LabTracker.builder().labStarted(lab).labStatus(status).remoteServer(server(LabStatus.ACTIVE))
+                .expiresAt(expiresAt).lastActivityAt(lastActivity).extensionsUsed(0).build();
+        tracker.setId(id);
+        return tracker;
+    }
+
+    @Test
+    void anExpiredCopyPausesWithHowLongItRan() {
+        LabTracker tracker = copy("t1", lab(60, null, 15, 2), LabStatus.ACTIVE, NOW.minusSeconds(1), NOW);
+        assertThat(CopyLifetimeJanitor.decide(tracker, NOW, NOW, false))
+                .contains(new AutoPause(CopyLifetimes.LIFETIME, "Paused after 1 h"));
+
+        tracker.setExtensionsUsed(2);
+        assertThat(CopyLifetimeJanitor.decide(tracker, NOW, NOW, false).map(AutoPause::reason)).contains("Paused after 1 h 30 m");
+    }
+
+    @Test
+    void aCopyBeforeItsDeadlineKeepsRunning() {
+        LabTracker tracker = copy("t1", lab(60, null, null, null), LabStatus.DEGRADED, NOW.plusSeconds(60), NOW);
+        assertThat(CopyLifetimeJanitor.decide(tracker, NOW, NOW, false)).isEmpty();
+    }
+
+    @Test
+    void anIdleCopyPausesAndAnActiveOneDoesNot() {
+        Lab lab = lab(null, 30, null, null);
+        LabTracker tracker = copy("t1", lab, LabStatus.ACTIVE, null, NOW.minus(Duration.ofMinutes(30)));
+        assertThat(CopyLifetimeJanitor.decide(tracker, tracker.getLastActivityAt(), NOW, false))
+                .contains(new AutoPause(CopyLifetimes.IDLE, "Paused after 30 m idle"));
+        // Activity this instance saw but has not written yet counts too
+        assertThat(CopyLifetimeJanitor.decide(tracker, NOW.minusSeconds(20), NOW, false)).isEmpty();
+    }
+
+    @Test
+    void aCopyWithAnActionInProgressIsLeftAlone() {
+        LabTracker tracker = copy("t1", lab(60, 30, null, null), LabStatus.ACTIVE, NOW.minusSeconds(1), NOW.minus(Duration.ofHours(2)));
+        assertThat(CopyLifetimeJanitor.decide(tracker, tracker.getLastActivityAt(), NOW, true)).isEmpty();
+
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(tracker));
+        guard.tryAcquire("t1", LabActionGuard.STARTING);
+        janitor.pauseDueCopies();
+        verify(labService, never()).autoPause(any(), any());
+    }
+
+    @Test
+    void onlyRunningCopiesOnOnlineServersPause() {
+        Lab lab = lab(60, 30, null, null);
+        Instant old = NOW.minus(Duration.ofHours(2));
+        for (LabStatus status : List.of(LabStatus.PAUSED, LabStatus.STOPPED, LabStatus.FAILED, LabStatus.DELETED, LabStatus.NONE)) {
+            assertThat(CopyLifetimeJanitor.decide(copy("t1", lab, status, old, old), old, NOW, false)).as(status.name()).isEmpty();
+        }
+        LabTracker offline = copy("t2", lab, LabStatus.ACTIVE, old, old);
+        offline.setRemoteServer(server(LabStatus.OFFLINE));
+        assertThat(CopyLifetimeJanitor.decide(offline, old, NOW, false)).isEmpty();
+        LabTracker mixed = copy("t3", lab, LabStatus.ACTIVE, old, old);
+        mixed.setPeerServer(server(LabStatus.OFFLINE));
+        assertThat(CopyLifetimeJanitor.decide(mixed, old, NOW, false)).isEmpty();
+    }
+
+    @Test
+    void aCopyWithoutLimitsRunsUntilSomeonePausesIt() {
+        Instant old = NOW.minus(Duration.ofDays(3));
+        LabTracker tracker = copy("t1", lab(null, null, null, null), LabStatus.ACTIVE, old, old);
+        assertThat(CopyLifetimeJanitor.decide(tracker, old, NOW, false)).isEmpty();
+        // A lifetime removed from the environment no longer pauses copies that still carry a deadline
+        tracker.getLabStarted().setCopyLifetimeMinutes(0);
+        assertThat(CopyLifetimeJanitor.decide(tracker, old, NOW, false)).isEmpty();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void pausesDueCopiesAndChecksAgainOnceItHoldsThem() {
+        LabTracker due = copy("due", lab(60, null, 15, 1), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW);
+        LabTracker fine = copy("fine", lab(60, null, 15, 1), LabStatus.ACTIVE, NOW.plusSeconds(600), NOW);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(due, fine));
+
+        janitor.pauseDueCopies();
+
+        ArgumentCaptor<Function<LabTracker, String>> recheck = ArgumentCaptor.forClass(Function.class);
+        verify(labService).autoPause(eq("due"), recheck.capture());
+        verify(labService, never()).autoPause(eq("fine"), any());
+        assertThat(recheck.getValue().apply(due)).isEqualTo("Paused after 1 h");
+        // Extended between the sweep and the pause
+        LabTracker extended = copy("due", lab(60, null, 15, 1), LabStatus.ACTIVE, NOW.plusSeconds(900), NOW);
+        assertThat(recheck.getValue().apply(extended)).isNull();
+    }
+
+    @Test
+    void aCopyRunningSinceBeforeActivityWasKeptStartsItsIdleClock() {
+        LabTracker tracker = copy("t1", lab(null, 30, null, null), LabStatus.ACTIVE, null, null);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(tracker));
+
+        janitor.pauseDueCopies();
+
+        verify(activity).touch("t1");
+        verify(labService, never()).autoPause(any(), any());
+    }
+
+    @Test
+    void oneFailedPauseDoesNotStopTheRest() {
+        LabTracker first = copy("a", lab(60, null, null, null), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW);
+        LabTracker second = copy("b", lab(60, null, null, null), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(first, second));
+        when(labService.autoPause(eq("a"), any())).thenThrow(new IllegalStateException("node gone"));
+
+        janitor.pauseDueCopies();
+
+        verify(labService).autoPause(eq("b"), any());
+    }
+}

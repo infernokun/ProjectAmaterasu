@@ -49,6 +49,14 @@ public class Lab extends StoredObject {
     /** Drafts are hidden from teams and cannot be started until an author publishes them. */
     @Builder.Default
     private Boolean published = false;
+    /** A running copy pauses this long after it starts or resumes; null runs until someone pauses it. */
+    private Integer copyLifetimeMinutes;
+    /** A running copy nobody works in pauses after this long; null never. */
+    private Integer idlePauseMinutes;
+    /** What Extend adds to a copy's lifetime; null or 0 offers no Extend. */
+    private Integer extendMinutes;
+    /** Extends per run, reset when a copy starts fresh. */
+    private Integer maxExtensions;
 
     public String toJsonString() throws JsonProcessingException {
         ObjectMapper objectMapper = new ObjectMapper();

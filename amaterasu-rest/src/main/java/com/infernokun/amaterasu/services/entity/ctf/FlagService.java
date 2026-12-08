@@ -8,6 +8,7 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomOverview.ChallengeState;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
+import com.infernokun.amaterasu.websocket.AnswerSubmittedEvent;
 import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import com.infernokun.amaterasu.models.entities.ctf.*;
@@ -175,6 +176,7 @@ public class FlagService {
         }
         ctfEntityAnswer = ctfAnswerService.saveAnsweredCTFEntity(ctfEntityAnswer);
         events.publishEvent(new RoomActivityEvent(room.getId()));
+        events.publishEvent(new AnswerSubmittedEvent(room.getId(), user.getId()));
 
         // Build response
         CTFEntityAnswerResponse response = modelMapper.map(ctfEntityAnswer, CTFEntityAnswerResponse.class);

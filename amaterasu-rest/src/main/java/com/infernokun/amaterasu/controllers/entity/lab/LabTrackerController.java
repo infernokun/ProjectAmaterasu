@@ -16,6 +16,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
@@ -96,6 +97,14 @@ public class LabTrackerController extends BaseController {
                 .message(result.getOutput())
                 .data(result)
                 .build());
+    }
+
+    /** Pushes the copy's automatic pause back by its environment's extend step. */
+    @PostMapping("{labTrackerId}/extend")
+    public ResponseEntity<ApiResponse<LabTracker>> extend(@PathVariable String labTrackerId) {
+        LabTracker extended = labService.extend(labTrackerId);
+        return createSuccessResponse(extended, "Extended by "
+                + CopyLifetimes.duration(extended.getLabStarted().getExtendMinutes()));
     }
 
     @GetMapping("{labTrackerId}")
