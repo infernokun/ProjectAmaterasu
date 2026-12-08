@@ -24,12 +24,13 @@ describe('RoomEditorPage', () => {
     auth = new FakeAuthService();
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
       'updateRoom',
     ]);
     api.files.and.returnValue(of([]));
     api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
-      scenario: '## Situation\nA quiet range.', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+      scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    api.adminScenario.and.returnValue(of(''));
     api.challenges.and.returnValue(of([challenge('SQLi Login Bypass', { labId: 'lab1' }), challenge('Kerberoast'), challenge('Memory Lane')]));
     api.players.and.returnValue(of(38));
     api.facilitators.and.returnValue(of([{ id: 'u1', username: 'dkim' }]));
@@ -106,12 +107,46 @@ describe('RoomEditorPage', () => {
     fixture.detectChanges();
 
     api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
-      scenario: '## Situation\nA quiet range.', environmentMode: 'SHARED' as const, environmentId: 'lab1', teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+      scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'SHARED' as const, environmentId: 'lab1', teamCredit: 'SEE_TEAMMATES' as const, published: true }));
     [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!.click();
     await fixture.whenStable();
     expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({
       environmentMode: 'SHARED', environmentId: 'lab1', scenario: '## Situation\nA quiet range.',
     }));
+  });
+
+  const saveLab = async (adminScenario = '') => {
+    api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
+      scenario: '## Situation\nA quiet range.', adminScenario, environmentMode: 'NONE' as const, environmentId: null,
+      teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!.click();
+    await fixture.whenStable();
+  };
+
+  it('edits the staff-only admin scenario under the scenario', async () => {
+    const fields = el().querySelectorAll('app-scenario-field');
+    expect(fields.length).toBe(2);
+    expect(fields[1].querySelector('.label')!.textContent).toBe('Admin scenario (staff only)');
+    expect(fields[1].querySelector('.help')!.textContent).toContain('Only admins, creators and the lab\'s facilitators see this');
+
+    const notes = fields[1].querySelector<HTMLTextAreaElement>('textarea')!;
+    notes.value = 'pgAdmin through ssh -L 5050: admin / hunter2 ';
+    notes.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await saveLab();
+    expect(api.updateRoom.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({
+      adminScenario: 'pgAdmin through ssh -L 5050: admin / hunter2',
+    }));
+  });
+
+  it('leaves the admin scenario out of a save that did not touch it', async () => {
+    const name = el().querySelector<HTMLInputElement>('.room-form input')!;
+    name.value = 'Winter Range 2027';
+    name.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await saveLab();
+    expect(api.updateRoom).toHaveBeenCalled();
+    expect(Object.keys(api.updateRoom.calls.mostRecent().args[1])).not.toContain('adminScenario');
   });
 
   it('opened from the lab, goes back to it instead of offering View as player, and after saving', async () => {
@@ -129,7 +164,7 @@ describe('RoomEditorPage', () => {
     name.dispatchEvent(new Event('input'));
     fixture.detectChanges();
     api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2027', surroundTag: 'AMA{x}', updatedAt: null,
-      scenario: '## Situation\nA quiet range.', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+      scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
     [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!.click();
     await fixture.whenStable();
     expect(navigate).toHaveBeenCalledWith(['/labs', 'r1'], { queryParams: {} });
@@ -165,10 +200,10 @@ describe('RoomEditorPage steps', () => {
     const auth = new FakeAuthService();
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'files', 'createRoom', 'updateRoom',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'files', 'createRoom', 'updateRoom',
     ]);
     api.labs.and.returnValue(of([{ id: 'lab1', name: 'Hunt', published: true }]));
-    api.createRoom.and.returnValue(of({ id: 'r9', name: 'Night Shift', surroundTag: 'CTF{x}', updatedAt: null, scenario: 'x',
+    api.createRoom.and.returnValue(of({ id: 'r9', name: 'Night Shift', surroundTag: 'CTF{x}', updatedAt: null, scenario: 'x', adminScenario: '',
       environmentMode: 'NONE' as const, environmentId: null,
       teamCredit: 'SEE_TEAMMATES' as const, published: false }));
     TestBed.configureTestingModule({

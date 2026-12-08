@@ -1,6 +1,7 @@
 package com.infernokun.amaterasu.models.entities.ctf.dto.play;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
 import com.infernokun.amaterasu.models.enums.TeamMode;
@@ -22,10 +23,13 @@ public record RoomOverview(
         EnvironmentView environment,
         List<LabFileView> files) {
 
-    /** {@code canRun} is true for the lab's facilitators and admins. */
+    /**
+     * {@code canRun} is true for the lab's facilitators and admins. {@code adminScenario} is only set for
+     * those CurrentUser.canSeeAdminScenario lets read it, and left out of the JSON otherwise.
+     */
     public record RoomInfo(String id, String name, String surroundTag, String creator, List<String> facilitators,
                            String scenario, EnvironmentMode environmentMode, boolean canRun, TeamCredit teamCredit,
-                           TeamMode teamMode) {
+                           TeamMode teamMode, @JsonInclude(JsonInclude.Include.NON_NULL) String adminScenario) {
     }
 
     /** The viewer's standing in this lab and their team, if they are on one. Rank is 0 before they score. */

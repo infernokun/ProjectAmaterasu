@@ -120,6 +120,17 @@ public class RoomService {
         return scenario.strip();
     }
 
+    /** Blank clears the admin scenario. */
+    public String adminScenario(String adminScenario) {
+        if (adminScenario == null || adminScenario.isBlank()) {
+            return null;
+        }
+        if (adminScenario.length() > ScenarioText.MAX_LENGTH) {
+            throw new IllegalArgumentException("Keep the admin scenario under " + ScenarioText.MAX_LENGTH + " characters");
+        }
+        return adminScenario.strip();
+    }
+
     /** Sets a new lab's environment: none, or a lab definition run shared or per team. */
     public void applyEnvironment(Room room, EnvironmentMode mode, String environmentId) {
         if (mode == EnvironmentMode.NONE) {

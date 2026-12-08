@@ -50,6 +50,16 @@
 
         <app-scenario-card [scenario]="o.room.scenario" [environment]="o.environment" [canSeeLogin]="true" />
 
+        @if (o.room.adminScenario) {
+          <section class="card stack tight admin-scenario" aria-labelledby="admin-scenario-h">
+            <div class="row between">
+              <h2 class="h2 row" id="admin-scenario-h"><app-icon name="lock" size="sm" />Admin scenario</h2>
+              <span class="tag">Staff only, players do not see this</span>
+            </div>
+            <app-lab-markdown [source]="o.room.adminScenario" [environment]="o.environment" [canSeeLogin]="true" />
+          </section>
+        }
+
         @if (o.files.length) {
           <section class="card stack tight" aria-labelledby="files-h">
             <h2 class="h2" id="files-h">Files</h2>

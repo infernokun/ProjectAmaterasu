@@ -40,6 +40,10 @@ public class Room extends StoredObject {
     /** Markdown: the situation, objectives, how to get in and the rules. */
     @Column(columnDefinition = "TEXT")
     private String scenario;
+    /** Markdown for staff only (CurrentUser.canSeeAdminScenario); never serialized with the room. */
+    @Column(columnDefinition = "TEXT")
+    @JsonIgnore
+    private String adminScenario;
     /** The lab definition players work in; null for a plain CTF. */
     @ManyToOne
     @JoinColumn(name = "environment_id")

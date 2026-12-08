@@ -31,11 +31,12 @@ describe('LabQuickEditPage', () => {
     const auth = new FakeAuthService();
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'files', 'update', 'updateRoom',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'files', 'update', 'updateRoom',
     ]);
-    const room = { id: 'r1', name: 'On Call', surroundTag: 'AMA{x}', updatedAt: null, scenario: 'The shop is down.',
+    const room = { id: 'r1', name: 'On Call', surroundTag: 'AMA{x}', updatedAt: null, scenario: 'The shop is down.', adminScenario: '',
       environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true };
     api.room.and.returnValue(of(room));
+    api.adminScenario.and.returnValue(of(''));
     api.challenges.and.returnValue(of([challenge('Find the log'), challenge('Read the dump', { points: 200 })]));
     api.players.and.returnValue(of(3));
     api.facilitators.and.returnValue(of([]));
@@ -101,6 +102,20 @@ describe('LabQuickEditPage', () => {
     button('Save scenario').click();
     await fixture.whenStable();
     expect(api.updateRoom).toHaveBeenCalledWith('r1', { scenario: 'The shop is down again.' });
+    expect(lab.reload).toHaveBeenCalled();
+  });
+
+  it('saves the admin scenario on its own', async () => {
+    expect(button('Save admin scenario').disabled).toBeTrue();
+    expect(el().textContent).toContain('Admin scenario (staff only)');
+    const notes = el().querySelectorAll<HTMLTextAreaElement>('app-scenario-field textarea')[1];
+    notes.value = 'pgAdmin: admin / hunter2';
+    notes.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(await fixture.componentInstance.canLeave()).toBeFalse();
+    button('Save admin scenario').click();
+    await fixture.whenStable();
+    expect(api.updateRoom).toHaveBeenCalledWith('r1', { adminScenario: 'pgAdmin: admin / hunter2' });
     expect(lab.reload).toHaveBeenCalled();
   });
 
