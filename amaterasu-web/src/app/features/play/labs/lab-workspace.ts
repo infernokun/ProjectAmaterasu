@@ -39,10 +39,10 @@ export function labViews(
   labId: string,
   environment: EnvironmentView | null,
   can: { build: boolean; run: boolean },
-  challenge?: string | null,
 ): LabView[] {
+  // No ?challenge= here: on the board it opens that question's popup, so a link back would reopen it
   const views: LabView[] = [
-    { key: '', label: 'Questions', icon: 'flag', commands: ['/labs', labId], queryParams: challenge ? { challenge } : {} },
+    { key: '', label: 'Questions', icon: 'flag', commands: ['/labs', labId], queryParams: {} },
   ];
   if (environment) {
     views.push({ key: 'details', label: 'Details', icon: 'layers', ...labDetailsLink(labId) });

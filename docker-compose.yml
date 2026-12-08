@@ -61,6 +61,8 @@ services:
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env, for example: openssl rand -base64 32}"
       # Used once, when the admin account is created; blank generates one and logs it
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # The banner above and below every page: NONE, UNCLASSIFIED, CUI, CONFIDENTIAL, SECRET, TOP_SECRET, TOP_SECRET_SCI
+      AMATERASU_CLASSIFICATION: "${AMATERASU_CLASSIFICATION:-UNCLASSIFIED}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-}"
       PLACEMENT_HEADROOM_GB: "${PLACEMENT_HEADROOM_GB:-1}"
       PLACEMENT_CHECK_MEMORY: "${PLACEMENT_CHECK_MEMORY:-true}"

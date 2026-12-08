@@ -83,7 +83,6 @@ class MemberAuthorizationIntegrationTest extends IntegrationSupport {
                 call("DELETE", "/api/team/" + team.getId()),
                 // Audit log, settings, servers
                 call("GET", "/api/audit"),
-                call("PUT", "/api/application-info/classification", Map.of("level", "SECRET")),
                 call("GET", "/actuator/env"),
                 call("GET", "/api/remote-server"),
                 call("GET", "/api/remote-server/" + s),

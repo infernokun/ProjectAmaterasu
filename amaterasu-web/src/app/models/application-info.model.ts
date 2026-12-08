@@ -5,6 +5,8 @@ export class ApplicationInfo extends StoredObject {
   name: string = 'unknown';
   description: string = 'unknown';
   settings: string = '{}';
+  /** The banner marking the server runs with (AMATERASU_CLASSIFICATION). */
+  classification: string | null = null;
 
   constructor(serverResult?: any) {
     if (serverResult) {
@@ -12,6 +14,7 @@ export class ApplicationInfo extends StoredObject {
       this.name = serverResult.name;
       this.description = serverResult.description;
       this.settings = serverResult.settings;
+      this.classification = serverResult.classification ?? null;
     }
   }
 }

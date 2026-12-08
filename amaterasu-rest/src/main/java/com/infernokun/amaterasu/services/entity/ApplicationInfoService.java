@@ -3,10 +3,11 @@ package com.infernokun.amaterasu.services.entity;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.ApplicationInfo;
 import com.infernokun.amaterasu.repositories.ApplicationInfoRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -16,24 +17,46 @@ import java.util.Map;
 
 @Service
 public class ApplicationInfoService extends BaseService {
-    /** Banner markings an admin can pick; NONE hides the banner. The web app holds their colors. */
+    /** Banner markings AMATERASU_CLASSIFICATION may name; NONE hides the banner. The web app holds their colors. */
     public static final List<String> CLASSIFICATIONS = List.of("NONE", "UNCLASSIFIED", "CUI", "CONFIDENTIAL",
             "SECRET", "TOP_SECRET", "TOP_SECRET_SCI");
-    public static final String CLASSIFICATION_KEY = "classification";
+    public static final String DEFAULT_CLASSIFICATION = "UNCLASSIFIED";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final ApplicationInfoRepository applicationInfoRepository;
-    private final AuditService auditService;
+    private final String classification;
 
-    public ApplicationInfoService(ApplicationInfoRepository applicationInfoRepository, AuditService auditService) {
+    public ApplicationInfoService(ApplicationInfoRepository applicationInfoRepository,
+                                  @Value("${AMATERASU_CLASSIFICATION:" + DEFAULT_CLASSIFICATION + "}") String classification) {
         this.applicationInfoRepository = applicationInfoRepository;
-        this.auditService = auditService;
+        this.classification = classificationOf(classification);
+    }
+
+    /** "top secret", "Top_Secret" and "TOP-SECRET" all name TOP_SECRET; anything unknown is UNCLASSIFIED. */
+    static String classificationOf(String value) {
+        String key = value == null ? "" : value.trim().toUpperCase().replaceAll("[\\s-]+", "_");
+        if (key.isEmpty()) {
+            return DEFAULT_CLASSIFICATION;
+        }
+        if (!CLASSIFICATIONS.contains(key)) {
+            LoggerFactory.getLogger(ApplicationInfoService.class).warn("AMATERASU_CLASSIFICATION={} is not one of {}; showing {}", value, CLASSIFICATIONS, DEFAULT_CLASSIFICATION);
+            return DEFAULT_CLASSIFICATION;
+        }
+        return key;
+    }
+
+    public String classification() {
+        return classification;
     }
 
     public ApplicationInfo getApplicationInfo() {
         List<ApplicationInfo> appInfo = applicationInfoRepository.findAll();
-        return appInfo.size() == 1 ? appInfo.getFirst() : null;
+        ApplicationInfo info = appInfo.size() == 1 ? appInfo.getFirst() : null;
+        if (info != null) {
+            info.setClassification(classification);
+        }
+        return info;
     }
 
     public ApplicationInfo createApplicationInfo(ApplicationInfo applicationInfo) {
@@ -45,26 +68,6 @@ public class ApplicationInfoService extends BaseService {
     public ApplicationInfo updateApplicationInfo(ApplicationInfo applicationInfo) {
         applicationInfo.setUpdatedAt(LocalDateTime.now());
         return applicationInfoRepository.save(applicationInfo);
-    }
-
-    /** Stores the banner marking in the settings JSON, keeping every other setting. */
-    public ApplicationInfo setClassification(String classification) {
-        String value = classification == null ? "" : classification.trim().toUpperCase();
-        if (!CLASSIFICATIONS.contains(value)) {
-            throw new IllegalArgumentException("Pick one of " + String.join(", ", CLASSIFICATIONS));
-        }
-        ApplicationInfo info = getApplicationInfo();
-        if (info == null) {
-            throw new ResourceNotFoundException("Finish the first-run setup before changing the banner");
-        }
-        Map<String, Object> settings = settingsOf(info);
-        Object previous = settings.getOrDefault(CLASSIFICATION_KEY, "UNCLASSIFIED");
-        settings.put(CLASSIFICATION_KEY, value);
-        info.setSettings(settings);
-        ApplicationInfo saved = updateApplicationInfo(info);
-        auditService.record("CLASSIFICATION_CHANGED", "SETTINGS", saved.getId(), "Classification banner", null,
-                previous + " to " + value);
-        return saved;
     }
 
     /** The settings JSON as a map; older installs may hold it as a JSON string of JSON. */

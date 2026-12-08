@@ -1,8 +1,7 @@
 import { computed, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { signalStore, withComputed, withMethods, withProps } from '@ngrx/signals';
-import { firstValueFrom } from 'rxjs';
-import { Classification, classificationOf } from '../classification';
+import { signalStore, withComputed, withProps } from '@ngrx/signals';
+import { classificationOf } from '../classification';
 import { ApplicationInfo } from '../../models/application-info.model';
 import { AppInitService } from '../../services/app-init.service';
 import { EnvironmentService } from '../../services/environment.service';
@@ -40,13 +39,8 @@ export const AppInfoStore = signalStore(
     /** Developer pages such as /dev/code are only routed when the environment turns them on. */
     devTools: computed(() => _environment.settings?.devTools === true),
   })),
-  withComputed(({ settings }) => ({
-    /** The banner shown above and below every page, set by an admin. */
-    classification: computed(() => classificationOf(settings()['classification'])),
-  })),
-  withMethods(({ _init }) => ({
-    async setClassification(value: Classification): Promise<void> {
-      await firstValueFrom(_init.setClassification(value));
-    },
+  withComputed(({ _info }) => ({
+    /** The banner shown above and below every page, from the server's AMATERASU_CLASSIFICATION. */
+    classification: computed(() => classificationOf(_info().classification)),
   })),
 );

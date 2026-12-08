@@ -39,7 +39,7 @@ describe('AuthInterceptorService', () => {
     expect(headerFor('POST', '/api/auth/login')).toBeNull();
     expect(headerFor('GET', '/api/application-info')).toBeNull();
     expect(headerFor('POST', '/api/application-info')).toBeNull();
-    expect(headerFor('PUT', '/api/application-info/classification')).toBe('Bearer token-1');
+    expect(headerFor('PUT', '/api/user/team/bulk')).toBe('Bearer token-1');
     expect(headerFor('GET', '/api/labs')).toBe('Bearer token-1');
   });
 });

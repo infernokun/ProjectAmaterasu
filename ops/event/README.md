@@ -73,6 +73,8 @@ It generates a password with `openssl rand`, writes it to `.env` as `ADMIN_PASSW
 
 When `ADMIN_PASSWORD` is set, the API applies it to `amaterasu_admin` on every start, so `.env` wins: a password changed in the UI for that account is overwritten at the next start (or `upgrade`) while `ADMIN_PASSWORD` is set. To keep a password changed in the UI instead, blank `ADMIN_PASSWORD` in `.env`. Setting `ADMIN_PASSWORD` by hand and running `docker compose --project-directory ~/amaterasu up -d --pull never amaterasu-rest` works too.
 
+**Classification banner.** Every page shows a marking above and below it, `UNCLASSIFIED` unless `.env` sets `AMATERASU_CLASSIFICATION` (`NONE` hides it; also `CUI`, `CONFIDENTIAL`, `SECRET`, `TOP_SECRET`, `TOP_SECRET_SCI`). Change it with `docker compose --project-directory ~/amaterasu up -d --pull never amaterasu-rest`.
+
 ## Upgrade
 
 Build a bundle of the new commit at home, carry it in the same way, check it, then:
