@@ -186,6 +186,32 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
         }
     }
 
+    /** Sends a posted or deleted announcement to everyone who can see its lab, or everyone signed in. */
+    @TransactionalEventListener(fallbackExecution = true)
+    public void onAnnouncement(AnnouncementEvent event) {
+        String message;
+        try {
+            ObjectNode node = objectMapper.createObjectNode();
+            node.put("type", "announcement");
+            node.put("action", event.removed() ? "removed" : "posted");
+            node.set("announcement", objectMapper.valueToTree(event.announcement()));
+            message = objectMapper.writeValueAsString(node);
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            log.warn("WEBSOCKET Could not serialize announcement {}: {}", event.announcement().getId(), e.getMessage());
+            return;
+        }
+        Map<String, Optional<User>> users = new HashMap<>();
+        for (WebSocketSession session : this.currentSessions) {
+            if (!session.isOpen() || !(session.getAttributes().get(USER_ID) instanceof String userId)) {
+                continue;
+            }
+            Optional<User> user = users.computeIfAbsent(userId, userRepository::findById);
+            if (user.isPresent() && user.get().isEnabled() && event.audience().test(user.get())) {
+                send(session, message);
+            }
+        }
+    }
+
     private void send(WebSocketSession session, String message) {
         try {
             session.sendMessage(new TextMessage(message));

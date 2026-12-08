@@ -5,6 +5,8 @@
   <a class="btn primary" routerLink="/labs"><app-icon name="flask" />Browse labs</a>
 </app-page-header>
 
+<app-announcements-strip [canManageAll]="session.isAdmin()" />
+
 
 <div class="kpis">
   <div class="card">

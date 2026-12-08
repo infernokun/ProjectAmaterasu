@@ -3,6 +3,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { MatDialog } from '@angular/material/dialog';
 import { provideRouter } from '@angular/router';
 import { Observable, Subject, of, throwError } from 'rxjs';
+import { AnnouncementsService } from '../../../../core/services/announcements.service';
 import { AuthService } from '../../../../services/auth.service';
 import { WebsocketService } from '../../../../services/websocket.service';
 import { ToastService } from '../../../../shared/services/toast.service';
@@ -87,6 +88,7 @@ describe('LabManagePage', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']) },
         { provide: WebsocketService, useValue: { getMessage: () => socket.asObservable() } },
         { provide: PlayApiService, useValue: jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy']) },
+        { provide: AnnouncementsService, useValue: { list: () => of([]), post: jasmine.createSpy('post') } },
       ],
     });
     fixture = TestBed.createComponent(LabManagePage);
@@ -234,6 +236,21 @@ describe('LabManagePage', () => {
     await new Promise(resolve => setTimeout(resolve, 900));
     await settle();
     expect(api.overview).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a compose box for this lab, with Everyone only for admins', async () => {
+    await create();
+    expect(el().querySelector('app-announcement-compose')).toBeNull();
+    button('Announce').click();
+    await settle();
+    expect(el().querySelector('app-announcement-compose textarea')!.getAttribute('placeholder')).toContain('Winter Range');
+    expect(el().querySelector('[aria-label="Send to"]')).toBeNull();
+
+    TestBed.resetTestingModule();
+    await create('ADMIN');
+    button('Announce').click();
+    await settle();
+    expect(el().querySelector('[aria-label="Send to"]')!.textContent).toContain('Everyone');
   });
 
   it('tells people who do not run the lab', async () => {

@@ -15,6 +15,7 @@ export function notificationLook(type: string): { icon: IconName; tone: StatusTo
     case 'TEAM_CHANGED': return { icon: 'users', tone: 'work' };
     case 'SERVER_OFFLINE': return { icon: 'server', tone: 'bad' };
     case 'SERVER_ONLINE': return { icon: 'server', tone: 'active' };
+    case 'ANNOUNCEMENT': return { icon: 'compose', tone: 'accent' };
     default: return { icon: 'bell', tone: null };
   }
 }

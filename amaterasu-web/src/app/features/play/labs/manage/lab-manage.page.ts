@@ -2,8 +2,11 @@ import { ChangeDetectionStrategy, Component, effect, inject, input, signal, untr
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { roomActivity } from '../../../../core/room-activity';
+import { SessionStore } from '../../../../core/stores/session.store';
 import { WebsocketService } from '../../../../services/websocket.service';
+import { AnnouncementComposeComponent } from '../../../../shared/ui/announcement-compose.component';
 import { EmptyStateComponent } from '../../../../shared/ui/empty-state.component';
+import { IconComponent } from '../../../../shared/ui/icon.component';
 import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LabManageApi } from './lab-manage-api.service';
 import { ManageActions, ManageTab } from './manage-actions.service';
@@ -29,8 +32,8 @@ const TABS: { value: ManageTab; label: string }[] = [
 @Component({
   selector: 'app-lab-manage-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [EmptyStateComponent, ManageOverviewComponent, ManageSubmissionsComponent, ManagePlayersComponent,
-    ManageQuestionsComponent, ManageActivityComponent],
+  imports: [EmptyStateComponent, IconComponent, AnnouncementComposeComponent, ManageOverviewComponent, ManageSubmissionsComponent,
+    ManagePlayersComponent, ManageQuestionsComponent, ManageActivityComponent],
   providers: [ManageActions],
   template: `
     @if (denied() || lab?.overview()?.room?.canRun === false) {
@@ -38,9 +41,16 @@ const TABS: { value: ManageTab; label: string }[] = [
     } @else {
       <div class="stack">
         <header class="head">
-          <div class="row"><h2 class="h2">Manage</h2><span class="chip s-active"><span class="dot pulse"></span>Live</span></div>
+          <div class="row"><h2 class="h2">Manage</h2><span class="chip s-active"><span class="dot pulse"></span>Live</span>
+            <span class="grow"></span>
+            <button type="button" class="btn sm" [attr.aria-expanded]="composing()" (click)="composing.set(!composing())">
+              <app-icon name="compose" size="sm" />Announce</button>
+          </div>
           @if (actions.roomName()) {<p class="small muted">{{ actions.roomName() }}</p>}
         </header>
+        @if (composing()) {
+          <app-announcement-compose [roomId]="labId()" [roomName]="actions.roomName()" [canEveryone]="session.isAdmin()" />
+        }
         <div class="tabs" role="tablist" aria-label="Manage the lab">
           @for (option of tabs; track option.value) {
             <button type="button" class="tab" role="tab" [id]="'mt-' + option.value" [class.on]="actions.tab() === option.value"
@@ -81,6 +91,8 @@ export class LabManagePage {
 
   protected readonly tabs = TABS;
   protected readonly denied = signal<string | null>(null);
+  protected readonly composing = signal(false);
+  protected readonly session = inject(SessionStore);
 
   constructor() {
     effect(() => {
