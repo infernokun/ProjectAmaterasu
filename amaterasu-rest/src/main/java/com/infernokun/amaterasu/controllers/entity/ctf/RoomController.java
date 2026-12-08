@@ -23,6 +23,7 @@ import com.infernokun.amaterasu.services.entity.ctf.RoomPointsService;
 import com.infernokun.amaterasu.services.entity.ctf.RoomService;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.services.entity.ctf.RoomUserService;
+import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
@@ -52,6 +53,7 @@ public class RoomController {
     private final CurrentUser currentUser;
     private final AuditService auditService;
     private final RoomPointsService roomPointsService;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<Room>>> getAllRooms(@RequestParam(required = false)
@@ -205,6 +207,7 @@ public class RoomController {
         roomService.applyEnvironment(room, request.environmentMode() == null ? EnvironmentMode.NONE : request.environmentMode(),
                 request.environmentId());
         roomService.applyTeamCredit(room, request.teamCredit());
+        roomService.applyRules(room, request.rules());
         room.setTeamMode(request.teamMode() == null ? TeamMode.SITE : request.teamMode());
         room.setPublished(!Boolean.FALSE.equals(request.published()));
         room.setCreator(currentUser.user());
@@ -274,6 +277,7 @@ public class RoomController {
                     request.environmentId() != null ? request.environmentId() : existingRoom.getEnvironmentId());
         }
         roomService.applyTeamCredit(existingRoom, request.teamCredit());
+        roomService.applyRules(existingRoom, request.rules());
         if (request.teamMode() != null) {
             roomService.changeTeamMode(existingRoom, request.teamMode());
         }
@@ -283,6 +287,10 @@ public class RoomController {
         existingRoom.setUpdatedAt(LocalDateTime.now());
         Room updatedRoom = this.roomService.saveRoom(existingRoom);
         auditService.record("ROOM_UPDATED", "ROOM", id, updatedRoom.getName(), null, null);
+        if (request.rules() != null) {
+            // Boards reload, so a new clock or freeze shows without a refresh
+            events.publishEvent(new RoomActivityEvent(id));
+        }
         return ResponseEntity.ok(
                 ApiResponse.<Room>builder()
                         .code(HttpStatus.OK.value())

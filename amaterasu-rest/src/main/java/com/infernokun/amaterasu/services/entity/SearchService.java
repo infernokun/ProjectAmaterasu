@@ -115,11 +115,13 @@ public class SearchService {
         String jpql = "SELECT c FROM CTFEntity c WHERE c.room IS NOT NULL"
                 + " AND (LOWER(c.question) LIKE :q ESCAPE '\\' OR LOWER(c.category) LIKE :q ESCAPE '\\')"
                 + (author ? "" : " AND (c.room.published IS NULL OR c.room.published = true) AND (c.visible IS NULL OR c.visible = true)"
-                + " AND (c.isActive IS NULL OR c.isActive = true) AND (c.releaseDate IS NULL OR c.releaseDate <= :now)")
+                + " AND (c.isActive IS NULL OR c.isActive = true) AND (c.releaseDate IS NULL OR c.releaseDate <= :now)"
+                + " AND (c.room.opensAt IS NULL OR c.room.opensAt <= :opened)")
                 + " ORDER BY c.question";
         TypedQuery<CTFEntity> typed = entityManager.createQuery(jpql, CTFEntity.class).setParameter("q", pattern);
         if (!author) {
             typed.setParameter("now", LocalDateTime.now());
+            typed.setParameter("opened", java.time.Instant.now());
         }
         LocalDateTime now = LocalDateTime.now();
         return ranked(list(typed, max), CTFEntity::getQuestion, query, max).stream()

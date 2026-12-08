@@ -211,6 +211,59 @@ describe('LabPage', () => {
       fixture.detectChanges();
       expect(tiles().map(t => t.querySelector('.tile-title')!.textContent)).toEqual(['Find the log']);
     });
+
+    it('shows a question held back by another as "After" it, and opens it to say what to solve first', async () => {
+      await render({ challenges: [question('q1', 'Find the log'),
+        { ...question('q2', 'Read the dump'), state: 'LOCKED', description: null, requires: [{ id: 'q1', title: 'Find the log' }] }] });
+      await showChallenges();
+      expect(tiles()[1].classList).toContain('locked');
+      expect(tiles()[1].querySelector('.tile-note')!.textContent).toBe('After Find the log');
+      expect(tiles()[1].getAttribute('aria-label')).toBe('Read the dump, 100 points, After Find the log');
+      fixture.componentRef.setInput('challenge', 'q2');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(popup()!.textContent).toContain('Solve Find the log first');
+      expect(popup()!.querySelector('input#flag-in')).toBeNull();
+    });
+  });
+
+  describe('lab rules', () => {
+    const room = (patch: Partial<RoomOverview['room']>): RoomOverview['room'] => ({ id: 'r1', name: 'On Call', surroundTag: null,
+      creator: null, facilitators: [], scenario: null, environmentMode: 'NONE', canRun: false, teamCredit: 'SEE_TEAMMATES', ...patch });
+
+    it('shows a countdown to the close in the header', async () => {
+      const closesAt = new Date(Date.now() + (2 * 60 + 14) * 60_000 - 1000).toISOString();
+      await render({ room: room({ phase: 'OPEN', closesAt, serverTime: new Date().toISOString() }) });
+      expect(el().querySelector('app-lab-clock')!.textContent).toContain('2 h 14 m left');
+    });
+
+    it('says when a lab opens instead of listing questions, and when it closed', async () => {
+      const opensAt = new Date(Date.now() + 35 * 60_000).toISOString();
+      await render({ room: room({ phase: 'UPCOMING', opensAt }), challenges: [] });
+      await showChallenges();
+      expect(el().querySelector('app-lab-clock')!.textContent).toContain('Opens in 35 m');
+      expect(el().textContent).toContain('The questions show here when the lab opens.');
+      TestBed.resetTestingModule();
+      await render({ room: room({ phase: 'CLOSED', closesAt: new Date(Date.now() - 60_000).toISOString() }) });
+      expect(el().querySelector('app-lab-clock')!.textContent).toContain('Closed');
+      expect(el().textContent).toContain('Answers are no longer accepted.');
+    });
+
+    it('shows paused submissions on the board and keeps the answer box closed', async () => {
+      await render({ room: room({ phase: 'OPEN', submissionsPaused: true }) });
+      expect(el().querySelector('.banner.warn')!.textContent).toContain('Submissions are paused.');
+      fixture.componentRef.setInput('challenge', 'q1');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(popup()!.querySelector('input#flag-in')).toBeNull();
+      expect(popup()!.textContent).toContain('Submissions are paused');
+    });
+
+    it('notes a frozen scoreboard in the header', async () => {
+      const freezeAt = new Date(Date.now() - 60_000).toISOString();
+      await render({ room: room({ frozen: true, freezeAt }) });
+      expect(el().querySelector('.lab-head')!.textContent).toContain('Scoreboard frozen at');
+    });
   });
 
   it('forwards an old copy console address to the copy under its lab', async () => {

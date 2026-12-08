@@ -36,6 +36,9 @@ export interface ChallengeDialogData {
         @if (tab() === 'challenge') {
           <app-challenge-detail [challenge]="c" [inDialog]="true" />
         } @else {
+          @if (store.overview()?.room?.frozen && store.overview()?.room?.freezeAt) {
+            <p class="small muted frozen">Scoreboard frozen at {{ fmt.clock(store.overview()!.room.freezeAt) }}. Later solves show once it is lifted.</p>
+          }
           @if (solves(); as list) {
             @if (list.length) {
               <ol class="solves" aria-label="Solves, first first">
@@ -79,6 +82,7 @@ export interface ChallengeDialogData {
     .place.first { color: var(--warn); font-weight: 600; }
     .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .empty { padding: 18px 0; margin: 0; text-align: center; }
+    .frozen { margin: 0 0 6px; }
   `,
 })
 export class ChallengeDialogComponent {

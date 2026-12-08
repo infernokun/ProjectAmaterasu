@@ -1,5 +1,8 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
+import { errorMessage } from '../../../core/http-error';
 import { IconComponent } from '../../../shared/ui/icon.component';
+import { AuthoringService } from './authoring.service';
 import { DIFFICULTIES, wrapperParts } from './difficulties';
 import { RoomEditorStore } from './room-editor.store';
 
@@ -18,11 +21,14 @@ import { RoomEditorStore } from './room-editor.store';
     .toggle-row { min-height: 40px; }
     .seg { flex-wrap: wrap; }
     .ed-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 120px 40px; gap: 10px; align-items: center; }
-    .fl-row { display: grid; grid-template-columns: minmax(0, 1fr) 104px 96px 80px 40px; gap: 12px; align-items: center; }
-    .fl-row > :nth-child(2), .fl-row > :nth-child(3) { justify-self: center; }
+    .fl-row { display: grid; grid-template-columns: 88px minmax(0, 1fr) 104px 96px 80px 40px; gap: 12px; align-items: center; }
+    .fl-row > :nth-child(3), .fl-row > :nth-child(4) { justify-self: center; }
+    .test-row { flex-wrap: nowrap; align-items: center; }
+    .pick[disabled] { opacity: .5; cursor: not-allowed; }
     /* A narrow pane or phone: the small columns shrink to fit */
     @container (max-width: 520px) {
-      .fl-row { grid-template-columns: minmax(0, 1fr) 44px 44px 64px 40px; gap: 8px; }
+      .fl-row { grid-template-columns: 72px minmax(0, 1fr) 44px 44px 64px 40px; gap: 8px; }
+      .test-row { flex-wrap: wrap; }
       .ed-row { grid-template-columns: minmax(0, 1fr) 64px 72px 40px; gap: 8px; }
     }
     .card-body { container-type: inline-size; }
@@ -30,6 +36,7 @@ import { RoomEditorStore } from './room-editor.store';
 })
 export class ChallengeFormComponent {
   protected readonly store = inject(RoomEditorStore);
+  private readonly api = inject(AuthoringService);
 
   /** Leaves out the schedule, files and solution notes. */
   readonly quick = input(false);
@@ -55,6 +62,64 @@ export class ChallengeFormComponent {
     const names = new Set(this.store.files().map(file => file.name));
     return (this.store.draft()?.attachments ?? []).filter(name => !names.has(name));
   });
+
+  protected readonly hasRegex = computed(() => (this.store.draft()?.flags ?? []).some(flag => flag.type === 'REGEX'));
+
+  /** The lab's other questions, which this one can wait on. */
+  protected readonly others = computed(() => this.store.challenges().filter(other => other.id && other.id !== this.store.draft()?.id));
+  protected readonly requires = computed(() => this.store.draft()?.requires ?? []);
+  /** Questions that already wait on this one, directly or through others; picking one would make a loop. */
+  protected readonly waitsOnThis = computed(() => {
+    const id = this.store.draft()?.id;
+    const waiting = new Set<string>();
+    if (!id) return waiting;
+    const challenges = this.store.challenges();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const other of challenges) {
+        if (!other.id || waiting.has(other.id)) continue;
+        if ((other.requires ?? []).some(required => required === id || waiting.has(required))) {
+          waiting.add(other.id);
+          grew = true;
+        }
+      }
+    }
+    return waiting;
+  });
+
+  protected readonly testAnswer = signal('');
+  protected readonly testing = signal(false);
+  protected readonly testResult = signal<{ ok: boolean; text: string } | null>(null);
+
+  constructor() {
+    effect(() => {
+      this.store.draft()?.id;
+      untracked(() => {
+        this.testAnswer.set('');
+        this.testResult.set(null);
+      });
+    });
+  }
+
+  /** Checks the answer against the flags as they are in the form, on the server, as answering would. */
+  protected async runTest(): Promise<void> {
+    const draft = this.store.draft();
+    const answer = this.testAnswer().trim();
+    if (!draft || !answer) return;
+    const flags = draft.flags.filter(flag => flag.flag.trim());
+    this.testing.set(true);
+    try {
+      const result = await firstValueFrom(this.api.testAnswer(this.store.room()?.id || null, flags, answer));
+      this.testResult.set(result.matches
+        ? { ok: true, text: flags.length > 1 ? `Accepted by flag ${(result.flagIndex ?? 0) + 1}` : 'Accepted' }
+        : { ok: false, text: 'Not accepted' });
+    } catch (error) {
+      this.testResult.set({ ok: false, text: errorMessage(error) ?? 'The answer could not be tested.' });
+    } finally {
+      this.testing.set(false);
+    }
+  }
 
   protected value(event: Event): string {
     return (event.target as HTMLInputElement).value;

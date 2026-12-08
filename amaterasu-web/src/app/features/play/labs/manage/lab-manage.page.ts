@@ -11,6 +11,7 @@ import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LabManageApi } from './lab-manage-api.service';
 import { ManageActions, ManageTab } from './manage-actions.service';
 import { ManageActivityComponent } from './manage-activity.component';
+import { ManageControlsComponent } from './manage-controls.component';
 import { ManageOverviewComponent } from './manage-overview.component';
 import { ManagePlayersComponent } from './manage-players.component';
 import { ManageQuestionsComponent } from './manage-questions.component';
@@ -33,7 +34,7 @@ const TABS: { value: ManageTab; label: string }[] = [
   selector: 'app-lab-manage-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [EmptyStateComponent, IconComponent, AnnouncementComposeComponent, ManageOverviewComponent, ManageSubmissionsComponent,
-    ManagePlayersComponent, ManageQuestionsComponent, ManageActivityComponent],
+    ManagePlayersComponent, ManageQuestionsComponent, ManageActivityComponent, ManageControlsComponent],
   providers: [ManageActions],
   template: `
     @if (denied() || lab?.overview()?.room?.canRun === false) {
@@ -48,6 +49,7 @@ const TABS: { value: ManageTab; label: string }[] = [
           </div>
           @if (actions.roomName()) {<p class="small muted">{{ actions.roomName() }}</p>}
         </header>
+        <app-manage-controls />
         @if (composing()) {
           <app-announcement-compose [roomId]="labId()" [roomName]="actions.roomName()" [canEveryone]="session.isAdmin()" />
         }

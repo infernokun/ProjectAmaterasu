@@ -131,8 +131,13 @@ public class CTFEntityService {
         validateCTFEntity(ctfEntity);
         ctfEntity.setLabId(blankToNull(ctfEntity.getLabId()));
         requireLab(ctfEntity.getLabId());
+        requireValidFlags(ctfEntity.getFlags());
         if (ctfEntity.getRoom() != null && ctfEntity.getRoom().getId() != null) {
             ctfEntity.setSortOrder(nextPosition(ctfEntity.getRoom().getId()));
+            ctfEntity.setRelatedChallengeIds(Prerequisites.require(null, ctfEntity.getRelatedChallengeIds(),
+                    ctfEntityRepository.findByRoomId(ctfEntity.getRoom().getId())));
+        } else {
+            ctfEntity.setRelatedChallengeIds(new ArrayList<>());
         }
 
         if (!CollectionUtils.isEmpty(ctfEntity.getHints())) {
@@ -181,6 +186,9 @@ public class CTFEntityService {
             }
             entity.setId(null);
             entity.setVersioning(null);
+            requireValidFlags(entity.getFlags());
+            // Ids from another lab or install point at nothing here
+            entity.setRelatedChallengeIds(new ArrayList<>());
             // A lab id from another install would point at nothing here
             String labId = blankToNull(entity.getLabId());
             entity.setLabId(labId != null && labRepository.existsById(labId) ? labId : null);
@@ -219,6 +227,12 @@ public class CTFEntityService {
         CTFEntity existingEntity = findCTFEntityById(id);
         String labId = blankToNull(updatedEntity.getLabId());
         requireLab(labId);
+        requireValidFlags(updatedEntity.getFlags());
+        if (updatedEntity.getRelatedChallengeIds() != null) {
+            updatedEntity.setRelatedChallengeIds(existingEntity.getRoom() == null ? new ArrayList<>()
+                    : Prerequisites.require(id, updatedEntity.getRelatedChallengeIds(),
+                    ctfEntityRepository.findByRoomId(existingEntity.getRoom().getId())));
+        }
 
         // Update fields
         updateEntityFields(existingEntity, updatedEntity);
@@ -316,6 +330,12 @@ public class CTFEntityService {
 
     // Private helper methods
 
+    private static void requireValidFlags(List<Flag> flags) {
+        if (flags != null) {
+            flags.forEach(FlagMatcher::requireValid);
+        }
+    }
+
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
     }
@@ -374,6 +394,7 @@ public class CTFEntityService {
                 flag.setSurroundWithTag(source.getSurroundWithTag());
                 flag.setCaseSensitive(source.getCaseSensitive());
                 flag.setWeight(source.getWeight());
+                flag.setType(source.effectiveType());
                 flag.setCtfEntity(existingEntity);
                 existingEntity.getFlags().add(flag);
             });

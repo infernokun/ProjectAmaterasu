@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.models.entities.ctf.dto.play;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabPhase;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 
@@ -25,11 +26,19 @@ public record RoomOverview(
 
     /**
      * {@code canRun} is true for the lab's facilitators and admins. {@code adminScenario} is only set for
-     * those CurrentUser.canSeeAdminScenario lets read it, and left out of the JSON otherwise.
+     * those CurrentUser.canSeeAdminScenario lets read it, and left out of the JSON otherwise. {@code frozen}
+     * says the viewer sees standings and solves as of {@code freezeAt}. {@code serverTime} lets a countdown
+     * correct for the viewer's clock.
      */
     public record RoomInfo(String id, String name, String surroundTag, String creator, List<String> facilitators,
                            String scenario, EnvironmentMode environmentMode, boolean canRun, TeamCredit teamCredit,
-                           TeamMode teamMode, @JsonInclude(JsonInclude.Include.NON_NULL) String adminScenario) {
+                           TeamMode teamMode, @JsonInclude(JsonInclude.Include.NON_NULL) String adminScenario,
+                           LabPhase phase,
+                           @JsonFormat(shape = JsonFormat.Shape.STRING) Instant opensAt,
+                           @JsonFormat(shape = JsonFormat.Shape.STRING) Instant closesAt,
+                           @JsonFormat(shape = JsonFormat.Shape.STRING) Instant freezeAt,
+                           boolean frozen, boolean submissionsPaused, Integer answersPerMinute,
+                           @JsonFormat(shape = JsonFormat.Shape.STRING) Instant serverTime) {
     }
 
     /** The viewer's standing in this lab and their team, if they are on one. Rank is 0 before they score. */
@@ -58,7 +67,13 @@ public record RoomOverview(
             boolean solved,
             @JsonFormat(shape = JsonFormat.Shape.STRING) Instant solvedAt,
             /* Teammates who solved it; with SHARED_SOLVES that solves it for the viewer too. */
-            List<String> solvedByTeammates) {
+            List<String> solvedByTeammates,
+            /* Questions to solve before this one opens for the viewer; empty when it is not held back. */
+            List<Requirement> requires) {
+    }
+
+    /** A question that has to be solved first. */
+    public record Requirement(String id, String title) {
     }
 
     /** Who solved a question and when, first solve first. A teammate's shared credit is not a solve of its own. */

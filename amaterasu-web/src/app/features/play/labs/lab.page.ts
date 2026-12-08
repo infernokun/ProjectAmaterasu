@@ -8,7 +8,7 @@ import { CrumbsService } from '../../../core/crumbs.service';
 import { KEEP_SCROLL, PageData } from '../../../core/page';
 import { SessionStore } from '../../../core/stores/session.store';
 import { PreferencesStore } from '../../../core/theme/preferences.store';
-import { ordinal, points } from '../../../shared/format';
+import { clock, dateTime, ordinal, points } from '../../../shared/format';
 import { AnnouncementsStripComponent } from '../../../shared/ui/announcements-strip.component';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
@@ -24,6 +24,7 @@ import { LifetimeWarnings } from './copy-lifetime';
 import { EnvironmentBarComponent } from './environment-bar.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
 import { LabFileDownload, fileSize } from './lab-file-download';
+import { LabClockComponent } from './lab-clock.component';
 import { LabLeaderboardComponent } from './lab-leaderboard.component';
 import { LabMarkdownComponent } from './lab-markdown.component';
 import { LAB_SPLIT, SubPage, labCrumbs, labViews } from './lab-workspace';
@@ -42,7 +43,8 @@ const DIFFICULTY_DOTS: Record<string, number> = { BEGINNER: 1, EASY: 2, MEDIUM: 
   selector: 'app-lab-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterOutlet, TitleCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
-    EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent, AnnouncementsStripComponent],
+    EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent, LabClockComponent,
+    AnnouncementsStripComponent],
   providers: [RoomPlayStore],
   templateUrl: './lab.page.html',
   styleUrl: './lab.page.scss',
@@ -71,7 +73,7 @@ export class LabPage {
   readonly full = input<string>();
 
   private readonly files = inject(LabFileDownload);
-  protected readonly fmt = { ordinal, points };
+  protected readonly fmt = { clock, dateTime, ordinal, points };
   protected readonly size = fileSize;
   protected readonly keepScroll = KEEP_SCROLL;
   protected readonly statuses: { value: StatusFilter; label: string }[] = [
@@ -228,7 +230,8 @@ export class LabPage {
   /** Opens the question's popup; the address keeps it, so Back closes it again. */
   protected pick(id: string): void {
     const item = this.store.challenges().find(challenge => challenge.id === id);
-    if (!item || item.state === 'LOCKED') return;
+    // A question held back by its prerequisites opens to say which to solve first
+    if (!item || (item.state === 'LOCKED' && !item.requires?.length)) return;
     this.store.select(id);
     this.router.navigate([], { queryParams: { challenge: id }, queryParamsHandling: 'merge', info: KEEP_SCROLL });
   }

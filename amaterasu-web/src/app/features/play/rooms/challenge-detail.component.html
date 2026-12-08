@@ -20,7 +20,9 @@
     </div>
     }
 
-    @if (challenge().state === 'LOCKED') {
+    @if (requires().length) {
+      <div class="banner"><app-icon name="lock" /><div>Solve <strong>{{ requiresLabel() }}</strong> first. This question opens once {{ requires().length === 1 ? 'it is' : 'they are' }} solved.</div></div>
+    } @else if (challenge().state === 'LOCKED') {
       <div class="banner"><app-icon name="clock" /><div>This question opens {{ fmt.dateTime(challenge().releaseDate) }}. It will appear here automatically.</div></div>
     } @else {
       @if (challenge().description) {
@@ -75,6 +77,9 @@
         }
         <span class="help">{{ challenge().maxAttempts ? 'Answers are checked as typed. Wrong answers count toward the attempt limit.' : 'Answers are checked as typed. There is no limit on attempts.' }}</span>
       </form>
+    }
+    @if (labBlock() && challenge().state === 'OPEN' && !challenge().solved && !teamSolved()) {
+      <div class="banner warn" role="status"><app-icon name="pause" /><div>{{ labBlock() }}</div></div>
     }
     @if (outOfAttempts()) {
       <div class="banner bad"><app-icon name="lock" /><div>No attempts left on this question. Ask a facilitator if you think this is a mistake.</div></div>

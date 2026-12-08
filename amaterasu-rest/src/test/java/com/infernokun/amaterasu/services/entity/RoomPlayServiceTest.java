@@ -94,4 +94,44 @@ class RoomPlayServiceTest {
         assertThat(standings.teams().getFirst().teamSize()).isEqualTo(3);
         assertThat(standings.openedAt()).isEqualTo(room.getCreatedAt().atZone(java.time.ZoneId.systemDefault()).toInstant());
     }
+
+    @Test
+    void afterTheFreezePlayersSeeStandingsAsOfTheFreeze() {
+        LocalDateTime joined = LocalDateTime.of(2026, 11, 4, 9, 0);
+        // Totals at 9:00 and 9:01; late joins after the freeze
+        RoomUser early = player("early", null, joined, 100, 300);
+        RoomUser steady = player("steady", null, joined, 200);
+        RoomUser late = player("late", null, joined.plusMinutes(30), 500);
+        Room room = Room.builder().name("Winter Range").build();
+        room.setId("r1");
+        room.setFreezeAt(joined.plusSeconds(30).atZone(java.time.ZoneId.systemDefault()).toInstant());
+        when(roomService.findByRoomId("r1")).thenReturn(room);
+        when(roomUserService.findByRoomIdOrderByPointsDesc("r1")).thenReturn(List.of(late, early, steady));
+        when(answers.findByRoomUserRoomId("r1")).thenReturn(List.of());
+        when(users.findAll()).thenReturn(List.of(early.getUser(), steady.getUser(), late.getUser()));
+
+        RoomStandings standings = service.standings("r1");
+
+        assertThat(standings.frozenAt()).isEqualTo(room.getFreezeAt());
+        assertThat(standings.players()).extracting(RoomStandings.Player::username).containsExactly("steady", "early");
+        assertThat(standings.players()).extracting(RoomStandings.Player::points).containsExactly(200, 100);
+        assertThat(standings.players().get(1).history()).allMatch(point -> !point.at().isAfter(room.getFreezeAt()));
+    }
+
+    @Test
+    void withoutAFreezeStandingsAreLive() {
+        Room room = Room.builder().name("Open Range").build();
+        room.setId("r2");
+        room.setFreezeAt(java.time.Instant.now().plusSeconds(3600));
+        RoomUser one = player("one", null, LocalDateTime.of(2026, 11, 4, 9, 0), 100, 300);
+        when(roomService.findByRoomId("r2")).thenReturn(room);
+        when(roomUserService.findByRoomIdOrderByPointsDesc("r2")).thenReturn(List.of(one));
+        when(answers.findByRoomUserRoomId("r2")).thenReturn(List.of());
+        when(users.findAll()).thenReturn(List.of(one.getUser()));
+
+        RoomStandings standings = service.standings("r2");
+
+        assertThat(standings.frozenAt()).isNull();
+        assertThat(standings.players().getFirst().points()).isEqualTo(300);
+    }
 }

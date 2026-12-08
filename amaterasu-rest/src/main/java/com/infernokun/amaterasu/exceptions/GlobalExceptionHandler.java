@@ -205,6 +205,17 @@ public class GlobalExceptionHandler {
         return buildResponse(HttpStatus.CONFLICT, ex.getMessage());
     }
 
+    @ExceptionHandler(AnswerRateLimitException.class)
+    public ResponseEntity<ApiResponse<java.util.Map<String, Long>>> handleAnswerRateLimit(AnswerRateLimitException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .body(ApiResponse.<java.util.Map<String, Long>>builder()
+                        .code(HttpStatus.TOO_MANY_REQUESTS.value())
+                        .message(ex.getMessage())
+                        .data(java.util.Map.of("retryAfterSeconds", ex.getRetryAfterSeconds()))
+                        .build());
+    }
+
     @ExceptionHandler(TooManyAttemptsException.class)
     public ResponseEntity<ApiResponse<String>> handleTooManyAttempts(TooManyAttemptsException ex) {
         return buildResponse(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());

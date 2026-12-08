@@ -25,13 +25,13 @@ describe('RoomEditorPage', () => {
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
       'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
-      'updateRoom',
+      'updateRoom', 'testAnswer',
     ]);
     api.files.and.returnValue(of([]));
     api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
       scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
     api.adminScenario.and.returnValue(of(''));
-    api.challenges.and.returnValue(of([challenge('SQLi Login Bypass', { labId: 'lab1' }), challenge('Kerberoast'), challenge('Memory Lane')]));
+    api.challenges.and.returnValue(of([challenge('SQLi Login Bypass', { labId: 'lab1' }), challenge('Kerberoast'), challenge('Memory Lane', { requires: ['SQLi Login Bypass'] })]));
     api.players.and.returnValue(of(38));
     api.facilitators.and.returnValue(of([{ id: 'u1', username: 'dkim' }]));
     api.facilitatorCandidates.and.returnValue(of([{ id: 'u1', username: 'dkim' }, { id: 'u2', username: 'rhale' }]));
@@ -188,6 +188,60 @@ describe('RoomEditorPage', () => {
     fixture.detectChanges();
     expect(input.placeholder).toBe('Unlimited');
     expect(el().textContent).not.toContain('Allow at least one attempt');
+  });
+
+  it('sets the lab clock and answer rate under Teams and scoring and saves them as rules', async () => {
+    goTo('teams');
+    [...el().querySelectorAll<HTMLButtonElement>('app-lab-rules-fields .seg button')].find(b => b.textContent!.trim() === 'Open for…')!.click();
+    fixture.detectChanges();
+    const amount = el().querySelector<HTMLInputElement>('[aria-label="How long"]')!;
+    amount.value = '90';
+    amount.dispatchEvent(new Event('input'));
+    const rate = [...el().querySelectorAll('app-lab-rules-fields label.field')]
+      .find(f => f.querySelector('.label')?.textContent === 'Answers per minute')!.querySelector<HTMLInputElement>('input')!;
+    rate.value = '5';
+    rate.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    await saveLab();
+    const sent = api.updateRoom.calls.mostRecent().args[1].rules!;
+    expect(Date.parse(sent.closesAt!) - Date.parse(sent.opensAt!)).toBe(90 * 60_000);
+    expect(sent.answersPerMinute).toBe(5);
+    expect(sent.freezeAt).toBeNull();
+  });
+
+  it('gives a flag a type, tries an answer against the flags and picks the questions it opens after', async () => {
+    goTo('questions');
+    const type = el().querySelector<HTMLSelectElement>('[aria-label="Flag type"]')!;
+    type.value = 'REGEX';
+    type.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(el().textContent).toContain('A regex flag must match the whole answer');
+
+    api.testAnswer.and.returnValue(of({ matches: true, flagIndex: 0 }));
+    const answer = el().querySelector<HTMLInputElement>('[aria-label="Answer to test"]')!;
+    answer.value = 'f';
+    answer.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Test')!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(api.testAnswer).toHaveBeenCalledWith('r1', [jasmine.objectContaining({ flag: 'f', type: 'REGEX' })], 'f');
+    expect(el().querySelector('.test-row [role="status"]')!.textContent).toContain('Accepted');
+
+    const picks = () => [...el().querySelectorAll<HTMLButtonElement>('[aria-labelledby="requires-label"] .pick')];
+    expect(picks().map(p => p.textContent!.trim())).toEqual(['Kerberoast', 'Memory Lane']);
+    // Memory Lane already waits on this question, so picking it would make a loop
+    expect(picks()[1].disabled).toBeTrue();
+    picks()[0].click();
+    fixture.detectChanges();
+    expect(picks()[0].getAttribute('aria-pressed')).toBe('true');
+
+    api.update.and.callFake(saved => of(saved));
+    [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save' && b.closest('.editor-card'))!.click();
+    await fixture.whenStable();
+    expect(api.update).toHaveBeenCalledWith(jasmine.objectContaining({
+      requires: ['Kerberoast'], flags: [jasmine.objectContaining({ type: 'REGEX' })],
+    }));
   });
 });
 

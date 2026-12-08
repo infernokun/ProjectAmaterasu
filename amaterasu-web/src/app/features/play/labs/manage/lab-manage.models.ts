@@ -253,3 +253,9 @@ export interface ResetResult {
   questionsReset: number;
   pointsChange: number;
 }
+
+/** A lab's live controls, from GET /manage/controls. Times are ISO instants. */
+export interface LabControls {
+  rules: { opensAt: string | null; closesAt: string | null; freezeAt: string | null; answersPerMinute: number | null };
+  submissionsPaused: boolean;
+}

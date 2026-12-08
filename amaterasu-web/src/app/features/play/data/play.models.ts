@@ -3,6 +3,14 @@ import { ServerAvailability } from '../../admin/servers/availability';
 /** Shapes returned by the room, scoreboard and live event endpoints. Dates are ISO strings. */
 
 export type ChallengeState = 'OPEN' | 'LOCKED' | 'EXPIRED';
+/** Where a lab's clock is; a lab without one is always OPEN. */
+export type LabPhase = 'UPCOMING' | 'OPEN' | 'CLOSED';
+
+/** A question to solve before another opens. */
+export interface Requirement {
+  id: string;
+  title: string;
+}
 
 export interface HintView {
   id: string;
@@ -51,6 +59,8 @@ export interface ChallengeView {
   solvedAt: string | null;
   /** Teammates who solved it; with SHARED_SOLVES that solves it for the viewer too. */
   solvedByTeammates: string[];
+  /** Questions to solve first; while any are left it is LOCKED and its details are held back. */
+  requires?: Requirement[];
 }
 
 export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM';
@@ -145,6 +155,17 @@ export interface RoomOverview {
     scenario: string | null; environmentMode: EnvironmentMode; canRun: boolean; teamCredit: TeamCredit;
     /** Staff-only Markdown; the server leaves it out for everyone else. */
     adminScenario?: string | null;
+    phase?: LabPhase;
+    opensAt?: string | null;
+    closesAt?: string | null;
+    freezeAt?: string | null;
+    /** The viewer sees standings and solves as of freezeAt. */
+    frozen?: boolean;
+    submissionsPaused?: boolean;
+    /** Null or 0 is no limit. */
+    answersPerMinute?: number | null;
+    /** The server's clock when the overview was made, so countdowns can correct for the viewer's. */
+    serverTime?: string | null;
   };
   playerCount: number;
   teamCount: number;
@@ -198,6 +219,8 @@ export interface RoomStandings {
   openedAt?: string | null;
   players: PlayerStanding[];
   teams: TeamStanding[];
+  /** Set when these are the standings as of the scoreboard freeze, not live. */
+  frozenAt?: string | null;
 }
 
 export type FeedKind = 'SOLVE' | 'HINT' | 'AWARD';

@@ -8,10 +8,12 @@ import java.util.Map;
 
 /**
  * Players and teams in a room, ranked by points; ties go to whoever reached the score first.
- * {@code openedAt} is when the room was created, where the points chart starts.
+ * {@code openedAt} is when the room was created, where the points chart starts. {@code frozenAt} is set when
+ * the standings are as of the lab's scoreboard freeze rather than live.
  */
 public record RoomStandings(String roomId, String roomName, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant openedAt,
-                            List<Player> players, List<TeamRow> teams) {
+                            List<Player> players, List<TeamRow> teams,
+                            @JsonFormat(shape = JsonFormat.Shape.STRING) Instant frozenAt) {
 
     public record Point(@JsonFormat(shape = JsonFormat.Shape.STRING) Instant at, int total) {
     }

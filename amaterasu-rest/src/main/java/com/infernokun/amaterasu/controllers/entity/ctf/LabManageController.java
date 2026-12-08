@@ -21,11 +21,20 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.infernokun.amaterasu.models.entities.ctf.dto.RoomRules;
+import com.infernokun.amaterasu.services.entity.AuditService;
+import com.infernokun.amaterasu.websocket.RoomActivityEvent;
+import org.springframework.context.ApplicationEventPublisher;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static com.infernokun.amaterasu.utils.AmaterasuConstants.buildSuccessResponse;
@@ -44,6 +53,8 @@ public class LabManageController {
     private final RoomPointsService roomPointsService;
     private final CTFAnswerRepository answerRepository;
     private final CurrentUser currentUser;
+    private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
     /**
      * Credit for a question: either {@code submissionId} ("answerId:index", from the submissions list)
@@ -70,6 +81,56 @@ public class LabManageController {
 
     /** What an award did: the player's new total, or the team award. */
     public record Awarded(String userId, String teamId, int points, Integer total) {
+    }
+
+    public record PauseRequest(Boolean paused) {
+    }
+
+    /** A null {@code freezeAt} unfreezes the scoreboard. */
+    public record FreezeRequest(@JsonFormat(shape = JsonFormat.Shape.STRING) Instant freezeAt) {
+    }
+
+    /** The lab's live controls: its rules and whether submissions are paused. */
+    public record Controls(RoomRules rules, boolean submissionsPaused) {
+        static Controls of(Room room) {
+            return new Controls(RoomRules.of(room), room.isPaused());
+        }
+    }
+
+    @GetMapping("/controls")
+    public ResponseEntity<ApiResponse<Controls>> controls(@PathVariable String roomId) {
+        return buildSuccessResponse("Controls", Controls.of(runnable(roomId)), HttpStatus.OK);
+    }
+
+    /** Pauses or resumes answers in the lab. Refused answers are not attempts. */
+    @PutMapping("/pause")
+    public ResponseEntity<ApiResponse<Controls>> pause(@PathVariable String roomId, @RequestBody PauseRequest request) {
+        Room room = runnable(roomId);
+        if (request == null || request.paused() == null) {
+            throw new IllegalArgumentException("Say whether to pause or resume submissions");
+        }
+        room.setSubmissionsPaused(request.paused());
+        Room saved = saveControls(room, request.paused() ? "SUBMISSIONS_PAUSED" : "SUBMISSIONS_RESUMED", null);
+        return buildSuccessResponse(request.paused() ? "Submissions paused" : "Submissions resumed", Controls.of(saved), HttpStatus.OK);
+    }
+
+    /** Freezes the scoreboard players see at a time, or unfreezes it. */
+    @PutMapping("/freeze")
+    public ResponseEntity<ApiResponse<Controls>> freeze(@PathVariable String roomId, @RequestBody FreezeRequest request) {
+        Room room = runnable(roomId);
+        Instant freezeAt = request == null ? null : request.freezeAt();
+        room.setFreezeAt(freezeAt);
+        Room saved = saveControls(room, freezeAt != null ? "SCOREBOARD_FROZEN" : "SCOREBOARD_UNFROZEN",
+                freezeAt != null ? "As of " + freezeAt : null);
+        return buildSuccessResponse(freezeAt != null ? "Scoreboard freeze set" : "Scoreboard unfrozen", Controls.of(saved), HttpStatus.OK);
+    }
+
+    private Room saveControls(Room room, String action, String detail) {
+        room.setUpdatedAt(LocalDateTime.now());
+        Room saved = roomService.saveRoom(room);
+        auditService.record(action, "ROOM", saved.getId(), saved.getName(), null, detail);
+        events.publishEvent(new RoomActivityEvent(saved.getId()));
+        return saved;
     }
 
     @GetMapping("/overview")

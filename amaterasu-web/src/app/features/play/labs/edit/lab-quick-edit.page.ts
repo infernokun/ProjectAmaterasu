@@ -9,6 +9,8 @@ import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { ChallengeFormComponent } from '../../../build/rooms/challenge-form.component';
 import { RoomEditorStore } from '../../../build/rooms/room-editor.store';
 import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from '../../../build/rooms/scenario-field.component';
+import { LabRulesFieldsComponent } from '../../../build/rooms/lab-rules-fields.component';
+import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem } from '../../../build/rooms/lab-rules';
 import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LeavesEdits } from './leave-edit.guard';
 
@@ -19,7 +21,8 @@ import { LeavesEdits } from './leave-edit.guard';
 @Component({
   selector: 'app-lab-quick-edit-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, SkeletonComponent, EmptyStateComponent, ChallengeFormComponent, ScenarioFieldComponent],
+  imports: [RouterLink, IconComponent, SkeletonComponent, EmptyStateComponent, ChallengeFormComponent, ScenarioFieldComponent,
+    LabRulesFieldsComponent],
   providers: [RoomEditorStore],
   host: { class: 'stack loose' },
   template: `
@@ -82,10 +85,25 @@ import { LeavesEdits } from './leave-edit.guard';
         <app-scenario-field label="Admin scenario (staff only)" [help]="adminScenarioHelp" [(value)]="adminScenario" />
       </section>
 
+      <section class="card stack" aria-labelledby="qe-rules-h">
+        <div class="row between">
+          <h2 class="h2" id="qe-rules-h">Schedule and rules</h2>
+          <div class="row">
+            @if (rulesDirty()) { <span class="chip s-warn"><span class="dot"></span>Unsaved</span> }
+            <button type="button" class="btn sm primary" [disabled]="!rulesDirty() || !!rulesProblem() || savingRules()"
+                    [title]="rulesProblem() ?? ''" (click)="saveRules()">
+              @if (savingRules()) { <app-icon name="spinner" size="sm" [spin]="true" /> }
+              Save rules</button>
+          </div>
+        </div>
+        @if (rulesDirty() && rulesProblem()) { <div class="small s-warn">{{ rulesProblem() }}</div> }
+        <app-lab-rules-fields [(value)]="rules" />
+      </section>
+
       <div class="row">
         <a class="btn" [routerLink]="['/build/labs', labId()]" [queryParams]="{ from: 'lab', step: 'questions' }">
           <app-icon name="edit" />Open full editor</a>
-        <span class="small muted">New questions, the schedule, files, environment, teams and publishing are there.</span>
+        <span class="small muted">New questions, question schedules, files, environment, teams and publishing are there.</span>
       </div>
     }
   `,
@@ -115,6 +133,10 @@ export class LabQuickEditPage implements LeavesEdits {
   });
   protected readonly savingAdminScenario = signal(false);
   protected readonly adminScenarioHelp = ADMIN_SCENARIO_HELP;
+  protected readonly rules = linkedSignal<RulesDraft>(() => rulesDraft(this.store.room()));
+  protected readonly rulesDirty = computed(() => !!this.store.room() && rulesChanged(this.rules(), this.store.room()));
+  protected readonly rulesProblem = computed(() => rulesProblem(this.rules()));
+  protected readonly savingRules = signal(false);
 
   constructor() {
     effect(() => {
@@ -177,8 +199,21 @@ export class LabQuickEditPage implements LeavesEdits {
     }
   }
 
+  protected async saveRules(): Promise<void> {
+    this.savingRules.set(true);
+    try {
+      await this.store.saveRoom({ rules: rulesFrom(this.rules()) });
+      this.toast.success('Schedule and rules saved');
+      await this.lab?.reload();
+    } catch (error) {
+      this.toast.error('The schedule and rules could not be saved.', error);
+    } finally {
+      this.savingRules.set(false);
+    }
+  }
+
   canLeave(): boolean | Promise<boolean> {
-    if (!this.store.dirty() && !this.scenarioDirty() && !this.adminScenarioDirty()) return true;
+    if (!this.store.dirty() && !this.scenarioDirty() && !this.adminScenarioDirty() && !this.rulesDirty()) return true;
     return this.discard('Your edits on this page are not saved and are lost if you leave.');
   }
 

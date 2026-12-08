@@ -44,6 +44,7 @@ export function toDraft(challenge: AuthorChallenge): Draft {
     flags: challenge.flags.map(f => ({ ...f })),
     hints: challenge.hints.map(h => ({ ...h })),
     attachments: [...(challenge.attachments ?? [])],
+    requires: [...(challenge.requires ?? [])],
     opens: toLocalInput(releaseDate),
     closes: toLocalInput(expirationDate),
   };
@@ -155,7 +156,7 @@ export const RoomEditorStore = signalStore(
           draft: {
             roomId: store.room()?.id ?? null, labId: null, question: '', category: store.categories()[0] ?? '', difficultyLevel: DifficultyLevel.EASY,
             points: 100, maxAttempts: null, description: '', visible: true, solutionExplanation: '', author, attachments: [],
-            flags: [{ flag: '', caseSensitive: true, surroundWithTag: true, weight: 1 }], hints: [],
+            flags: [{ flag: '', caseSensitive: true, surroundWithTag: true, weight: 1 }], hints: [], requires: [],
             solveCount: 0, attemptCount: 0, opens: toLocalInput(new Date()), closes: '',
           },
         });
@@ -249,6 +250,15 @@ export const RoomEditorStore = signalStore(
       async deleteFile(file: LabFileView): Promise<void> {
         await firstValueFrom(api.deleteFile(store.room()!.id, file.id));
         patchState(store, { files: store.files().filter(f => f.id !== file.id) });
+      },
+      /** Adds or removes a question this one waits on. */
+      toggleRequirement(id: string): void {
+        const draft = store.draft();
+        if (draft) {
+          const current = draft.requires ?? [];
+          const requires = current.includes(id) ? current.filter(other => other !== id) : [...current, id];
+          patchState(store, { draft: { ...draft, requires }, dirty: true });
+        }
       },
       toggleAttachment(name: string): void {
         const draft = store.draft();

@@ -248,6 +248,10 @@
       </div>
         </div>
       </section>
+      <section class="card stack" aria-labelledby="rules-h">
+        <h2 class="h2" id="rules-h">Schedule and rules</h2>
+        <app-lab-rules-fields [(value)]="rules" />
+      </section>
     }
     @case ('publish') {
       <section class="card stack" aria-labelledby="ready-h">

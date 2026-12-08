@@ -21,9 +21,17 @@ import lombok.RequiredArgsConstructor;
 import org.modelmapper.ModelMapper;
 import org.springframework.stereotype.Service;
 
+import com.infernokun.amaterasu.models.enums.LabPhase;
+import com.infernokun.amaterasu.services.alt.AnswerThrottle;
+
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -40,41 +48,23 @@ public class FlagService {
     private final AuditService auditService;
     private final CurrentUser currentUser;
     private final TeamResolver teamResolver;
+    private final AnswerThrottle answerThrottle;
 
     public Flag saveFlag(Flag flag) {
         return this.flagRepository.save(flag);
     }
 
-    /**
-     * A flag matches as written, trimmed, honouring its case setting. A flag marked surroundWithTag
-     * also matches when the player wraps it in the lab's flag wrapper, e.g. CTF{answer} for "answer".
-     */
+    /** Whether the answer matches one of the question's flags; see {@link FlagMatcher}. */
     public boolean validateFlag(CTFEntityAnswerRequest ctfEntityAnswerRequest) {
         List<Flag> challengeFlags = getFlagsByCtfEntityId(ctfEntityAnswerRequest.getQuestionId());
-
-        String submitted = ctfEntityAnswerRequest.getFlag() == null
-                ? "" : ctfEntityAnswerRequest.getFlag().trim();
-        String[] wrapper = challengeFlags.stream().anyMatch(flag -> Boolean.TRUE.equals(flag.getSurroundWithTag()))
-                ? wrapperOf(ctfEntityAnswerRequest.getQuestionId()) : null;
-
-        return challengeFlags.stream().anyMatch(flag -> {
-            String expected = flag.getFlag() == null ? "" : flag.getFlag().trim();
-            if (matches(expected, submitted, flag)) {
-                return true;
-            }
-            return wrapper != null && Boolean.TRUE.equals(flag.getSurroundWithTag())
-                    && matches(wrapper[0] + expected + wrapper[1], submitted, flag);
-        });
+        String surroundTag = challengeFlags.stream().anyMatch(flag -> Boolean.TRUE.equals(flag.getSurroundWithTag()))
+                ? surroundTagOf(ctfEntityAnswerRequest.getQuestionId()) : null;
+        return challengeFlags.stream().anyMatch(flag -> FlagMatcher.accepts(flag, ctfEntityAnswerRequest.getFlag(), surroundTag));
     }
 
-    private static boolean matches(String expected, String submitted, Flag flag) {
-        return Boolean.TRUE.equals(flag.getCaseSensitive()) ? expected.equals(submitted) : expected.equalsIgnoreCase(submitted);
-    }
-
-    /** The text before and after the answer in the lab's wrapper: "CTF{x}" gives "CTF{" and "}". */
-    private String[] wrapperOf(String questionId) {
+    private String surroundTagOf(String questionId) {
         CTFEntity challenge = ctfEntityService.findCTFEntityByIdWithFlags(questionId);
-        return wrapperParts(challenge != null && challenge.getRoom() != null ? challenge.getRoom().getSurroundTag() : null);
+        return challenge != null && challenge.getRoom() != null ? challenge.getRoom().getSurroundTag() : null;
     }
 
     /** A lab's flag format split around the answer: "CTF{x}" gives "CTF{" and "}"; null when it has none. */
@@ -88,19 +78,33 @@ public class FlagService {
 
     /** Whether a submitted answer matches one flag, as answering checks it. */
     public static boolean accepts(Flag flag, String submitted, String surroundTag) {
-        String answer = submitted == null ? "" : submitted.trim();
-        String expected = flag.getFlag() == null ? "" : flag.getFlag().trim();
-        if (matches(expected, answer, flag)) {
-            return true;
-        }
-        String[] wrapper = Boolean.TRUE.equals(flag.getSurroundWithTag()) ? wrapperParts(surroundTag) : null;
-        return wrapper != null && matches(wrapper[0] + expected + wrapper[1], answer, flag);
+        return FlagMatcher.accepts(flag, submitted, surroundTag);
+    }
+
+    private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm 'UTC'", Locale.ENGLISH)
+            .withZone(ZoneOffset.UTC);
+
+    private record Answering(User user, Room room, CTFEntity ctfEntity, RoomUser roomUser) {
+    }
+
+    /**
+     * Answers a question: every check, then the lab's rate limit, then the flags. An answer refused by a
+     * check or the rate limit is not an attempt.
+     */
+    @Transactional
+    public CTFEntityAnswerResponse submit(String userId, CTFEntityAnswerRequest request) {
+        Answering answering = prepare(userId, request);
+        answerThrottle.check(answering.room(), answering.user().getId());
+        return record(answering, request, validateFlag(request));
     }
 
     @Transactional
     public CTFEntityAnswerResponse addAnsweredCTFEntity(String userId, CTFEntityAnswerRequest ctfEntityAnswerRequest,
                                                         boolean correct) {
-        // Fetch required entities
+        return record(prepare(userId, ctfEntityAnswerRequest), ctfEntityAnswerRequest, correct);
+    }
+
+    private Answering prepare(String userId, CTFEntityAnswerRequest ctfEntityAnswerRequest) {
         User user = userService.findUserById(userId);
         Room room = roomService.findByRoomId(ctfEntityAnswerRequest.getRoomId());
         CTFEntity ctfEntity = ctfEntityService.findCTFEntityByIdWithFlags(ctfEntityAnswerRequest.getQuestionId());
@@ -113,6 +117,7 @@ public class FlagService {
                 || seat.getRoomUserStatus() == RoomUserStatus.BANNED).orElse(false)) {
             throw new IllegalStateException("You can no longer answer in this lab");
         }
+        requireOpen(room, Instant.now());
         RoomUser roomUser = roomUserService.seatFor(user, room);
         ChallengeState state = RoomPlayService.stateOf(ctfEntity, LocalDateTime.now());
         if (state == ChallengeState.LOCKED) {
@@ -121,12 +126,49 @@ public class FlagService {
         if (state == ChallengeState.EXPIRED) {
             throw new IllegalStateException("This challenge has closed");
         }
+        requirePrerequisites(room, ctfEntity, roomUser);
         if (room.effectiveTeamCredit() == TeamCredit.SHARED_SOLVES) {
             ctfAnswerService.solvedByTeammate(roomUser, ctfEntity).ifPresent(answer -> {
                 throw new IllegalStateException(answer.getRoomUser().getUser().getUsername()
                         + " already solved this for your team");
             });
         }
+        return new Answering(user, room, ctfEntity, roomUser);
+    }
+
+    /** Refuses answers outside the lab's clock and while staff have paused submissions. */
+    public static void requireOpen(Room room, Instant now) {
+        LabPhase phase = room.phaseAt(now);
+        if (phase == LabPhase.UPCOMING) {
+            throw new IllegalStateException("This lab opens at " + WHEN.format(room.getOpensAt()));
+        }
+        if (phase == LabPhase.CLOSED) {
+            throw new IllegalStateException("This lab closed at " + WHEN.format(room.getClosesAt()));
+        }
+        if (room.isPaused()) {
+            throw new IllegalStateException("Submissions are paused in this lab. Try again once the facilitators resume them.");
+        }
+    }
+
+    /** Refuses a question whose prerequisites the player (or, with shared solves, their team) has not solved. */
+    public void requirePrerequisites(Room room, CTFEntity ctfEntity, RoomUser roomUser) {
+        if (ctfEntity.getRelatedChallengeIds() == null || ctfEntity.getRelatedChallengeIds().isEmpty()) {
+            return;
+        }
+        Map<String, CTFEntity> playable = RoomPlayService.playable(ctfEntityService.findCTFEntitiesByRoomId(room.getId())).stream()
+                .collect(Collectors.toMap(CTFEntity::getId, question -> question, (a, b) -> a));
+        List<String> unmet = Prerequisites.unmet(ctfEntity, ctfAnswerService.solvedIds(roomUser, room), playable.keySet());
+        if (!unmet.isEmpty()) {
+            throw new IllegalStateException("Solve " + unmet.stream().map(id -> playable.get(id).getQuestion())
+                    .collect(Collectors.joining(" and ")) + " first");
+        }
+    }
+
+    private CTFEntityAnswerResponse record(Answering answering, CTFEntityAnswerRequest ctfEntityAnswerRequest, boolean correct) {
+        User user = answering.user();
+        Room room = answering.room();
+        CTFEntity ctfEntity = answering.ctfEntity();
+        RoomUser roomUser = answering.roomUser();
 
         // Get or create answer record
         RoomUser finalRoomUser = roomUser;

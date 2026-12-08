@@ -8,12 +8,19 @@ import com.infernokun.amaterasu.models.enums.TeamMode;
  * Creates or edits a lab. On an edit, a null field is left as it is. {@code environmentId} is a
  * lab definition from /api/labs, required unless the mode is NONE.
  * A new lab is published unless {@code published} is false. A blank {@code adminScenario} clears it.
+ * {@code rules}, when sent, replaces the clock, freeze and answer rate as a whole.
  */
 public record RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
                           String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
-                          String adminScenario) {
+                          String adminScenario, RoomRules rules) {
+    public RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
+                       String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
+                       String adminScenario) {
+        this(name, surroundTag, scenario, environmentMode, environmentId, teamCredit, published, teamMode, adminScenario, null);
+    }
+
     public RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
                        String environmentId, TeamCredit teamCredit, Boolean published) {
-        this(name, surroundTag, scenario, environmentMode, environmentId, teamCredit, published, null, null);
+        this(name, surroundTag, scenario, environmentMode, environmentId, teamCredit, published, null, null, null);
     }
 }

@@ -50,6 +50,19 @@ describe('ScoreboardPage team points', () => {
     fixture.detectChanges();
   });
 
+  it('says the scoreboard is frozen instead of live while it is', async () => {
+    standings.frozenAt = at(45);
+    try {
+      await new Promise(resolve => setTimeout(resolve));
+      fixture.detectChanges();
+      const head = (fixture.nativeElement as HTMLElement).querySelector('.page-head')!.textContent!;
+      expect(head).toContain('Scoreboard frozen at');
+      expect(head).not.toContain('Live');
+    } finally {
+      delete standings.frozenAt;
+    }
+  });
+
   async function teamsView(): Promise<HTMLElement> {
     await new Promise(resolve => setTimeout(resolve));
     fixture.detectChanges();

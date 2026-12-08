@@ -185,6 +185,40 @@ public class CTFEntityController {
         );
     }
 
+    /** Flags as the question editor holds them, and an answer to try against them. */
+    public record TestAnswerRequest(String roomId, String answer, List<FlagRequest> flags) {
+    }
+
+    /** {@code flagIndex} is the first flag that accepts the answer. */
+    public record TestAnswerResult(boolean matches, Integer flagIndex) {
+    }
+
+    /** Tries an answer against unsaved flags, as answering would check it. Invalid regex flags are a 400. */
+    @PostMapping("/test-answer")
+    public ResponseEntity<ApiResponse<TestAnswerResult>> testAnswer(@RequestBody TestAnswerRequest request) {
+        if (request == null || request.flags() == null) {
+            throw new IllegalArgumentException("Send the flags and an answer to try");
+        }
+        String surroundTag = request.roomId() != null && !request.roomId().isBlank()
+                ? roomService.findByRoomId(request.roomId()).getSurroundTag() : null;
+        for (int i = 0; i < request.flags().size(); i++) {
+            FlagRequest source = request.flags().get(i);
+            if (source == null) {
+                continue;
+            }
+            Flag flag = new Flag();
+            flag.setFlag(source.getFlag());
+            flag.setType(source.getType());
+            flag.setCaseSensitive(source.getCaseSensitive());
+            flag.setSurroundWithTag(source.getSurroundWithTag());
+            FlagMatcher.requireValid(flag);
+            if (FlagMatcher.accepts(flag, request.answer(), surroundTag)) {
+                return buildSuccessResponse("Accepted", new TestAnswerResult(true, i), HttpStatus.OK);
+            }
+        }
+        return buildSuccessResponse("Not accepted", new TestAnswerResult(false, null), HttpStatus.OK);
+    }
+
     @PostMapping("/use-hint")
     public ResponseEntity<ApiResponse<CTFEntityHintResponse>> useHint(
             @RequestParam String hintId,

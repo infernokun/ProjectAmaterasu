@@ -10,8 +10,12 @@ import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import com.infernokun.amaterasu.models.enums.TeamCredit;
+
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Optional;
 
@@ -51,6 +55,30 @@ public class CTFAnswerService {
                         && teams.get(answer.getRoomUser().getUser().getId()) != null
                         && teams.get(answer.getRoomUser().getUser().getId()).getId().equals(team.getId()))
                 .findFirst();
+    }
+
+    /** Questions the player solved in the room, with their team's when the room shares solves. */
+    public Set<String> solvedIds(RoomUser roomUser, Room room) {
+        Set<String> solved = new HashSet<>();
+        if (roomUser.getId() != null) {
+            ctfAnswerRepository.findByRoomUserId(roomUser.getId()).stream()
+                    .filter(answer -> Boolean.TRUE.equals(answer.getCorrect()))
+                    .forEach(answer -> solved.add(answer.getCtfEntity().getId()));
+        }
+        if (room.effectiveTeamCredit() == TeamCredit.SHARED_SOLVES) {
+            Team team = teamResolver.teamOf(room, roomUser.getUser());
+            if (team != null) {
+                Map<String, Team> teams = teamResolver.teamsByUser(room);
+                ctfAnswerRepository.findByRoomUserRoomId(room.getId()).stream()
+                        .filter(answer -> Boolean.TRUE.equals(answer.getCorrect()) && answer.getRoomUser().getUser() != null)
+                        .filter(answer -> {
+                            Team other = teams.get(answer.getRoomUser().getUser().getId());
+                            return other != null && other.getId().equals(team.getId());
+                        })
+                        .forEach(answer -> solved.add(answer.getCtfEntity().getId()));
+            }
+        }
+        return solved;
     }
 
     public List<CTFEntityAnswer> findByRoomUserId(RoomUser roomUser) {

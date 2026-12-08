@@ -136,11 +136,9 @@ public class CTFAnswerController {
 
         final String userId = SecurityContextHolder.getContext().getAuthentication().getName();
 
-        boolean isAnswerCorrect = flagService.validateFlag(ctfEntityAnswerRequest);
-        CTFEntityAnswerResponse response = flagService
-                .addAnsweredCTFEntity(userId, ctfEntityAnswerRequest, isAnswerCorrect);
+        CTFEntityAnswerResponse response = flagService.submit(userId, ctfEntityAnswerRequest);
 
-        String message = isAnswerCorrect ? "Correct answer!" : "Incorrect answer";
+        String message = Boolean.TRUE.equals(ctfEntityAnswerRequest.getCorrect()) ? "Correct answer!" : "Incorrect answer";
         return buildSuccessResponse(message, response, HttpStatus.OK);
     }
 }

@@ -32,6 +32,7 @@ public class HintService {
     private final ModelMapper modelMapper;
     private final ApplicationEventPublisher events;
     private final CurrentUser currentUser;
+    private final FlagService flagService;
 
     public Hint getHintById(String hintId) {
         return hintRepository.findById(hintId).orElseThrow(()
@@ -60,7 +61,8 @@ public class HintService {
         if (ctfEntity.getRoom() == null || !ctfEntity.getRoom().getId().equals(room.getId())) {
             throw new IllegalArgumentException("That question is not in this lab");
         }
-        if (RoomPlayService.stateOf(ctfEntity, LocalDateTime.now()) != ChallengeState.OPEN) {
+        if (RoomPlayService.stateOf(ctfEntity, LocalDateTime.now()) != ChallengeState.OPEN
+                || room.phaseAt(java.time.Instant.now()) != com.infernokun.amaterasu.models.enums.LabPhase.OPEN) {
             throw new IllegalStateException("Hints are only available while the challenge is open");
         }
 
@@ -70,6 +72,7 @@ public class HintService {
             throw new IllegalStateException("Not enough points to use this hint");
         }
         roomUser = roomUser != null ? roomUser : roomUserService.seatFor(user, room);
+        flagService.requirePrerequisites(room, ctfEntity, roomUser);
         validateUserHasEnoughPoints(roomUser, hint);
 
         // Get or create CTF answer
