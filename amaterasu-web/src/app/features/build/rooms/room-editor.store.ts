@@ -7,7 +7,7 @@ import { RoomsStore } from '../../../core/stores/rooms.store';
 import { RequestState, initialRequestState } from '../../../core/stores/request-status';
 import { fromLocalInput, toDate, toLocalInput } from '../../../core/time';
 import {
-  AuthorChallenge, AuthorFlag, AuthorHint, AuthorRoom, AuthoringService, LabFileView, LabOption, Person, RoomChanges,
+  AuthorChallenge, AuthorFlag, AuthorHint, AuthorRoom, AuthoringService, CHECK_ID, LabFileView, LabOption, Person, RoomChanges,
 } from './authoring.service';
 import { exportChallenges, parseImport } from './challenge-io';
 import { SCENARIO_TEMPLATE } from '../../../shared/markdown';
@@ -68,8 +68,11 @@ export function draftProblem(draft: Draft): string | null {
   if (!draft.question.trim()) {
     return 'Give the question a title.';
   }
-  if (!draft.flags.some(f => f.flag.trim())) {
+  if (draft.kind === 'FLAG' && !draft.flags.some(f => f.flag.trim())) {
     return 'Add at least one flag players can submit.';
+  }
+  if (draft.kind !== 'FLAG' && !CHECK_ID.test(draft.checkId.trim())) {
+    return 'Give the check id the lab\'s runner knows: lowercase letters, digits and -.';
   }
   if (!(draft.points >= 0)) {
     return 'Points cannot be negative.';
@@ -154,6 +157,7 @@ export const RoomEditorStore = signalStore(
           selectedId: NEW_ID,
           dirty: true,
           draft: {
+            kind: 'FLAG', language: null, starterCode: '', checkId: '',
             roomId: store.room()?.id ?? null, labId: null, question: '', category: store.categories()[0] ?? '', difficultyLevel: DifficultyLevel.EASY,
             points: 100, maxAttempts: null, description: '', visible: true, solutionExplanation: '', author, attachments: [],
             flags: [{ flag: '', caseSensitive: true, surroundWithTag: true, weight: 1 }], hints: [], requires: [],

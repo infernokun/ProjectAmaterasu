@@ -1,8 +1,9 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
+import { CodeEditorComponent } from '../../../shared/ui/code-editor.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
-import { AuthoringService } from './authoring.service';
+import { AuthoringService, QuestionKind } from './authoring.service';
 import { DIFFICULTIES, wrapperParts } from './difficulties';
 import { RoomEditorStore } from './room-editor.store';
 
@@ -13,7 +14,7 @@ import { RoomEditorStore } from './room-editor.store';
 @Component({
   selector: 'app-challenge-form',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent],
+  imports: [IconComponent, CodeEditorComponent],
   templateUrl: './challenge-form.component.html',
   styles: `
     :host { display: block; }
@@ -42,6 +43,16 @@ export class ChallengeFormComponent {
   readonly quick = input(false);
 
   protected readonly difficulties = DIFFICULTIES;
+  protected readonly kinds: { value: QuestionKind; label: string }[] = [
+    { value: 'FLAG', label: 'Flag' }, { value: 'CODE', label: 'Code' }, { value: 'CHECK', label: 'Check' },
+  ];
+  protected readonly kindHelp = computed(() => {
+    switch (this.store.draft()?.kind) {
+      case 'CODE': return 'Players write code in the question; the lab\'s checker runs it in their own copy and judges what it does.';
+      case 'CHECK': return 'Players press Check my work; the lab\'s checker inspects their copy.';
+      default: return 'Players type a flag they found.';
+    }
+  });
   protected readonly wrapper = computed(() => wrapperParts(this.store.room()?.surroundTag ?? 'CTF{x}'));
   protected readonly visibility = computed(() => {
     const draft = this.store.draft();
@@ -119,6 +130,12 @@ export class ChallengeFormComponent {
     } finally {
       this.testing.set(false);
     }
+  }
+
+  protected setKind(kind: QuestionKind): void {
+    const draft = this.store.draft();
+    if (!draft || draft.kind === kind) return;
+    this.store.patch({ kind, language: kind === 'CODE' ? draft.language ?? 'python' : draft.language });
   }
 
   protected value(event: Event): string {

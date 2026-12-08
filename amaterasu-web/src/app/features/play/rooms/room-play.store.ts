@@ -11,7 +11,7 @@ import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { SessionStore } from '../../../core/stores/session.store';
 import { WebsocketService } from '../../../services/websocket.service';
 import { PlayApiService } from '../data/play-api.service';
-import { ChallengeView, EnvironmentView, HintView, RoomOverview } from '../data/play.models';
+import { ChallengeView, EnvironmentView, HintView, RoomOverview, RunResult } from '../data/play.models';
 import { withTrackerChange } from '../labs/environment-status';
 
 export type StatusFilter = 'all' | 'open' | 'solved';
@@ -140,6 +140,22 @@ export const RoomPlayStore = signalStore(
           return { correct: !!result.correct, points: challenge.points };
         } catch (error) {
           patchState(store, { answerError: errorMessage(error) ?? 'That flag could not be checked. Try again.' });
+          return null;
+        } finally {
+          patchState(store, { submitting: false });
+        }
+      },
+      /** Runs the lab's checker for a CODE or CHECK question; null when it could not judge (answerError says why). */
+      async run(challenge: ChallengeView, code: string | null): Promise<RunResult | null> {
+        const roomId = store.roomId();
+        if (!roomId) return null;
+        patchState(store, { submitting: true, wrongFor: null, answerError: null });
+        try {
+          const result = await firstValueFrom(api.run(roomId, challenge.id, code));
+          await reload();
+          return result;
+        } catch (error) {
+          patchState(store, { answerError: errorMessage(error) ?? 'The checker could not be reached. Try again.' });
           return null;
         } finally {
           patchState(store, { submitting: false });

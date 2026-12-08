@@ -7,7 +7,7 @@ import { NEW_ID, RoomEditorStore, draftProblem, toDraft } from './room-editor.st
 import { wrapperParts } from './room-editor.page';
 
 const challenge = (id: string, patch: Partial<AuthorChallenge> = {}): AuthorChallenge => ({
-  id, roomId: 'r1', labId: null, question: id, category: 'Web', difficultyLevel: DifficultyLevel.EASY, points: 100, maxAttempts: 5,
+  id, kind: 'FLAG', language: null, starterCode: '', checkId: '', roomId: 'r1', labId: null, question: id, category: 'Web', difficultyLevel: DifficultyLevel.EASY, points: 100, maxAttempts: 5,
   description: '', visible: true, releaseDate: '2026-11-04 09:00:00', expirationDate: null, solutionExplanation: '', author: null,
   flags: [{ flag: 'f', caseSensitive: true, surroundWithTag: true, weight: 1 }], hints: [], solveCount: 0, attemptCount: 0, attachments: [], ...patch,
 });
@@ -200,6 +200,14 @@ describe('challenge drafts', () => {
   it('needs closing after opening', () => {
     const draft = { ...toDraft(challenge('x')), opens: '2026-11-05T10:00', closes: '2026-11-05T09:00' };
     expect(draftProblem(draft)).toBe('It has to close after it opens.');
+  });
+
+  it('code and check questions need a check id instead of flags', () => {
+    const draft = { ...toDraft(challenge('x', { kind: 'CODE', flags: [] })) };
+    expect(draftProblem(draft)).toContain('check id');
+    expect(draftProblem({ ...draft, checkId: 'Bad Id' })).toContain('check id');
+    expect(draftProblem({ ...draft, checkId: 'get-hero' })).toBeNull();
+    expect(draftProblem({ ...draft, kind: 'FLAG', checkId: 'get-hero' })).toContain('flag');
   });
 
   it('splits flag wrappers around the placeholder', () => {

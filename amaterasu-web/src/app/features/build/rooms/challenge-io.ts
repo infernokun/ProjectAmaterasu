@@ -19,6 +19,11 @@ export interface PortableChallenge {
   hints: { hint: string; cost: number; unlockAfterAttempts: number; orderIndex: number }[];
   /** Names of lab files players download for it. */
   attachments: string[];
+  /** Left out for flag questions. */
+  ctfType?: 'CODE' | 'CHECK';
+  language?: string | null;
+  starterCode?: string | null;
+  checkId?: string;
 }
 
 export function exportChallenges(challenges: AuthorChallenge[]): PortableChallenge[] {
@@ -36,6 +41,11 @@ export function exportChallenges(challenges: AuthorChallenge[]): PortableChallen
     flags: c.flags.map(f => ({ ...f })),
     hints: c.hints.map((h, orderIndex) => ({ hint: h.hint, cost: h.cost, unlockAfterAttempts: h.unlockAfterAttempts, orderIndex })),
     attachments: [...(c.attachments ?? [])],
+    ...(c.kind !== 'FLAG' ? {
+      ctfType: c.kind,
+      checkId: c.checkId,
+      ...(c.kind === 'CODE' ? { language: c.language ?? 'python', starterCode: c.starterCode || null } : {}),
+    } : {}),
   }));
 }
 
@@ -94,10 +104,25 @@ export function parseImport(text: string, roomId: string): ImportResult {
         : isRecord(h) ? { hint: String(h['hint'] ?? ''), cost: Number(h['cost']) || 0, unlockAfterAttempts: Number(h['unlockAfterAttempts']) || 0, orderIndex } : null))
         .filter((h): h is PortableChallenge['hints'][number] => !!h && !!h.hint),
       attachments: Array.isArray(raw['attachments']) ? raw['attachments'].filter(a => typeof a === 'string' && a.trim()).map(a => a.trim()) : [],
+      ...runner(raw),
       room: { id: roomId },
     });
   }
   return { challenges, error: null };
+}
+
+/** A code or check question's runner fields; nothing for a flag question. */
+function runner(raw: Record<string, any>): Partial<PortableChallenge> {
+  const type = String(raw['ctfType'] ?? raw['type'] ?? '').toUpperCase();
+  if (type !== 'CODE' && type !== 'CHECK') return {};
+  return {
+    ctfType: type,
+    checkId: String(raw['checkId'] ?? raw['check'] ?? ''),
+    ...(type === 'CODE' ? {
+      language: String(raw['language'] ?? 'python'),
+      starterCode: typeof (raw['starterCode'] ?? raw['starter']) === 'string' ? raw['starterCode'] ?? raw['starter'] : null,
+    } : {}),
+  };
 }
 
 /** Any date the file has, as the API's "yyyy-MM-dd HH:mm:ss" in UTC. */

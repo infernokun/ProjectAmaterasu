@@ -62,7 +62,25 @@ const PAGE_SIZE = 50;
                 <tbody>
                   @for (item of p.items; track item.id) {
                     <tr [class.near]="!!item.nearMiss">
-                      <td class="lead"><code class="answer">{{ item.flag }}</code>
+                      <td class="lead">
+                        @if (item.kind === 'CODE' || item.kind === 'CHECK') {
+                          <details class="run">
+                            <summary><span class="chip">{{ item.kind === 'CODE' ? 'Code run' : 'Check' }}</span>
+                              @if (item.kind === 'CODE') {<span class="small muted">{{ lines(item.code) }}</span>}
+                              @if (item.message) {<span class="small dim"> · {{ item.message }}</span>}</summary>
+                            @if (item.code) {
+                              <span class="small muted">Code</span>
+                              <pre class="run-text" tabindex="0" aria-label="Code that ran">{{ item.code }}</pre>
+                            }
+                            @if (item.output) {
+                              <span class="small muted">Output</span>
+                              <pre class="run-text" tabindex="0" aria-label="Program output">{{ item.output }}</pre>
+                            }
+                            @if (!item.code && !item.output) {<span class="small muted">No output.</span>}
+                          </details>
+                        } @else {
+                          <code class="answer">{{ item.flag }}</code>
+                        }
                         @if (item.nearMiss; as near) {
                           <div class="row reasons small"><span class="chip s-warn">Near miss</span>{{ near.reasons.join(' · ') }}</div>
                         }</td>
@@ -85,7 +103,9 @@ const PAGE_SIZE = 50;
                               <button type="button" class="btn sm" [class.primary]="!!item.nearMiss" (click)="credit(item)">
                                 <app-icon name="check" size="sm" />Give credit</button>
                             }
-                            <button type="button" class="btn sm" (click)="accept(item)">Accept this answer</button>
+                            @if (!item.kind || item.kind === 'FLAG') {
+                              <button type="button" class="btn sm" (click)="accept(item)">Accept this answer</button>
+                            }
                           </div>
                         }
                       </td>
@@ -113,6 +133,13 @@ const PAGE_SIZE = 50;
     </div>
   `,
   styleUrls: ['./manage-shared.scss'],
+  styles: `
+    .run summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .run[open] summary { margin-bottom: 6px; }
+    .run-text { margin: 2px 0 8px; max-height: 240px; max-width: 70ch; overflow: auto; padding: 8px 10px; border: 1px solid var(--border);
+      border-radius: var(--radius); background: var(--surface-2); font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
+      white-space: pre; }
+  `,
 })
 export class ManageSubmissionsComponent {
   private readonly api = inject(LabManageApi);
@@ -144,6 +171,11 @@ export class ManageSubmissionsComponent {
       this.actions.version();
       if (id) untracked(() => this.loadOptions(id));
     });
+  }
+
+  protected lines(code: string | null | undefined): string {
+    const count = code ? code.split('\n').filter(line => line.trim()).length : 0;
+    return `${count} ${count === 1 ? 'line' : 'lines'}`;
   }
 
   protected value(event: Event): string | null {

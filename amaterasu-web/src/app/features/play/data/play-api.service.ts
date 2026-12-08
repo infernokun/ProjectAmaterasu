@@ -9,7 +9,7 @@ import { Team } from '../../../models/team.model';
 import { EnvironmentService } from '../../../services/environment.service';
 import {
   AnswerResult, ChallengeSolve, EnvironmentActionResult, EnvironmentView, LabAccess, LabCard, LabChallenge, LabFiles, RoomLive, RoomOverview,
-  RoomStandings,
+  RoomStandings, RunResult,
 } from './play.models';
 
 /** HTTP for the Play and Run screens. */
@@ -73,6 +73,19 @@ export class PlayApiService {
 
   submitFlag(roomId: string, challengeId: string, flag: string): Observable<AnswerResult> {
     return this.data(this.http.post<ApiResponse<AnswerResult>>(this.url('/answer'), { roomId, questionId: challengeId, flag }));
+  }
+
+  /** Runs the lab's checker in the player's copy: with code for a CODE question, without for a CHECK one. */
+  run(roomId: string, challengeId: string, code: string | null): Observable<RunResult> {
+    return this.data(this.http.post<ApiResponse<RunResult>>(this.url('/answer/run'),
+      { roomId, questionId: challengeId, ...(code !== null ? { code } : {}) }));
+  }
+
+  /** The code the player last ran for a question, or null. */
+  lastCode(roomId: string, challengeId: string): Observable<string | null> {
+    const params = new HttpParams().set('roomId', roomId).set('questionId', challengeId);
+    return this.http.get<ApiResponse<{ code: string | null }>>(this.url('/answer/code'), { params })
+      .pipe(map(response => response.data?.code ?? null));
   }
 
   unlockHint(roomId: string, userId: string, challengeId: string, hintId: string): Observable<unknown> {

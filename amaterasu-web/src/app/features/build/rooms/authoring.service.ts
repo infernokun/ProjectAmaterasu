@@ -87,8 +87,18 @@ export interface LabOption {
   labType?: string | null;
 }
 
+/** FLAG: players submit a flag. CODE: they write code the lab's runner judges. CHECK: the runner inspects their copy. */
+export type QuestionKind = 'FLAG' | 'CODE' | 'CHECK';
+export const CHECK_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
 export interface AuthorChallenge {
   id?: string;
+  kind: QuestionKind;
+  /** CODE: only python for now. */
+  language: string | null;
+  starterCode: string;
+  /** CODE and CHECK: passed to the lab's amaterasu-check. */
+  checkId: string;
   roomId: string | null;
   /** The lab players use for it, or null. */
   labId: string | null;
@@ -246,8 +256,13 @@ export class AuthoringService {
 }
 
 function writable(challenge: AuthorChallenge) {
+  const runs = challenge.kind !== 'FLAG';
   return {
     question: challenge.question,
+    ctfType: runs ? challenge.kind : 'TEXT',
+    language: challenge.kind === 'CODE' ? challenge.language ?? 'python' : null,
+    starterCode: challenge.kind === 'CODE' && challenge.starterCode ? challenge.starterCode : null,
+    checkId: runs ? challenge.checkId.trim() : null,
     category: challenge.category,
     difficultyLevel: challenge.difficultyLevel,
     points: challenge.points,
@@ -259,7 +274,7 @@ function writable(challenge: AuthorChallenge) {
     solutionExplanation: challenge.solutionExplanation,
     labId: challenge.labId,
     attachments: challenge.attachments,
-    flags: challenge.flags,
+    flags: runs ? [] : challenge.flags,
     hints: challenge.hints,
     // Left out, the API keeps what the question has
     ...(challenge.requires ? { relatedChallengeIds: challenge.requires } : {}),
@@ -281,9 +296,17 @@ export function toRoom(raw: any): AuthorRoom {
   };
 }
 
+export function kindOf(ctfType: unknown): QuestionKind {
+  return ctfType === 'CODE' || ctfType === 'CHECK' ? ctfType : 'FLAG';
+}
+
 export function toChallenge(raw: any): AuthorChallenge {
   return {
     id: raw.id,
+    kind: kindOf(raw.ctfType),
+    language: raw.language ?? null,
+    starterCode: raw.starterCode ?? '',
+    checkId: raw.checkId ?? '',
     roomId: raw.room?.id ?? null,
     labId: raw.labId ?? null,
     question: raw.question ?? '',

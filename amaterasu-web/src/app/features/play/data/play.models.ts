@@ -61,6 +61,22 @@ export interface ChallengeView {
   solvedByTeammates: string[];
   /** Questions to solve first; while any are left it is LOCKED and its details are held back. */
   requires?: Requirement[];
+  /** FLAG: answered with a flag. CODE: code the lab's checker runs in the player's copy. CHECK: the checker inspects the copy. */
+  kind?: QuestionKind;
+  language?: string | null;
+  /** CODE: what the editor starts with; held back while locked. */
+  starterCode?: string | null;
+}
+
+export type QuestionKind = 'FLAG' | 'CODE' | 'CHECK';
+
+/** A run the lab's checker judged; it counted as an attempt. */
+export interface RunResult {
+  passed: boolean;
+  message: string;
+  output: string;
+  durationMs: number;
+  answer?: AnswerResult;
 }
 
 export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM';
