@@ -95,8 +95,13 @@ need_tools() {
 # Compose file, .env.example and ops/ from the bundle, so they match its images
 copy_files() {
   cp "$SRC/docker-compose.yml" "$SRC/.env.example" "$SRC/VERSION" "$DIR/"
-  mkdir -p "$DIR/ops"
-  cp -R "$SRC/ops/." "$DIR/ops/"
+  # Into a new folder, then swapped in: upgrade usually runs from $DIR/ops/event/amaterasu.sh itself, and bash
+  # reads a script as it goes, so rewriting that file in place breaks the rest of the run
+  rm -rf "$DIR/ops.new" "$DIR/ops.old"
+  cp -R "$SRC/ops" "$DIR/ops.new"
+  [ ! -d "$DIR/ops" ] || mv "$DIR/ops" "$DIR/ops.old"
+  mv "$DIR/ops.new" "$DIR/ops"
+  rm -rf "$DIR/ops.old"
 }
 
 new_env() {
