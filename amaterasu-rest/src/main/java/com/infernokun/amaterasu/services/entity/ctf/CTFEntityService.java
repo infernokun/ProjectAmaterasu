@@ -7,9 +7,11 @@ import com.infernokun.amaterasu.models.entities.ctf.Hint;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
 import com.infernokun.amaterasu.repositories.ctf.CTFEntityHintUsageRepository;
 import com.infernokun.amaterasu.repositories.ctf.CTFEntityRepository;
+import com.infernokun.amaterasu.repositories.ctf.CodeDraftRepository;
 import com.infernokun.amaterasu.repositories.ctf.HintRepository;
 import com.infernokun.amaterasu.repositories.ctf.FlagRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
+import com.infernokun.amaterasu.models.enums.CTFType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -37,6 +39,7 @@ public class CTFEntityService {
     private final CTFAnswerRepository ctfAnswerRepository;
     private final CTFEntityHintUsageRepository hintUsageRepository;
     private final LabRepository labRepository;
+    private final CodeDraftRepository codeDraftRepository;
 
     public CTFEntity findCTFEntityById(String id) {
         log.info("Fetching CTF entity with id: {}", id);
@@ -129,6 +132,7 @@ public class CTFEntityService {
         log.info("Flags before processing: {}", ctfEntity.getFlags() != null ? ctfEntity.getFlags().size() : "null");
 
         validateCTFEntity(ctfEntity);
+        normalizeRunner(ctfEntity);
         ctfEntity.setLabId(blankToNull(ctfEntity.getLabId()));
         requireLab(ctfEntity.getLabId());
         requireValidFlags(ctfEntity.getFlags());
@@ -186,6 +190,7 @@ public class CTFEntityService {
             }
             entity.setId(null);
             entity.setVersioning(null);
+            normalizeRunner(entity);
             requireValidFlags(entity.getFlags());
             // Ids from another lab or install point at nothing here
             entity.setRelatedChallengeIds(new ArrayList<>());
@@ -236,6 +241,7 @@ public class CTFEntityService {
 
         // Update fields
         updateEntityFields(existingEntity, updatedEntity);
+        normalizeRunner(existingEntity);
         // Like the expiry, an update without a lab clears it
         existingEntity.setLabId(labId);
 
@@ -267,6 +273,7 @@ public class CTFEntityService {
 
         // Answers point at the challenge; their hint usages go with them
         ctfAnswerRepository.deleteAll(ctfAnswerRepository.findByCtfEntityId(id));
+        codeDraftRepository.deleteByCtfEntityIdIn(List.of(id));
         ctfEntityRepository.deleteById(id);
         log.info("Successfully deleted CTF entity with id: {}", id);
     }
@@ -289,6 +296,9 @@ public class CTFEntityService {
     public List<CTFEntity> deleteByRoomId(String roomId) {
         List<CTFEntity> challenges = ctfEntityRepository.findByRoomId(roomId);
         challenges.forEach(challenge -> ctfAnswerRepository.deleteAll(ctfAnswerRepository.findByCtfEntityId(challenge.getId())));
+        if (!challenges.isEmpty()) {
+            codeDraftRepository.deleteByCtfEntityIdIn(challenges.stream().map(CTFEntity::getId).toList());
+        }
         ctfEntityRepository.deleteAll(challenges);
         return challenges;
     }
@@ -336,6 +346,41 @@ public class CTFEntityService {
         }
     }
 
+    public static final java.util.regex.Pattern CHECK_ID = java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
+    public static final Set<String> LANGUAGES = Set.of("python");
+    public static final int MAX_CODE_BYTES = 64 * 1024;
+
+    /** CODE and CHECK questions need a check id (and CODE a language); other types carry none of it. */
+    static void normalizeRunner(CTFEntity challenge) {
+        if (!challenge.runsInLab()) {
+            challenge.setLanguage(null);
+            challenge.setStarterCode(null);
+            challenge.setCheckId(null);
+            return;
+        }
+        String checkId = blankToNull(challenge.getCheckId());
+        if (checkId == null || !CHECK_ID.matcher(checkId).matches()) {
+            throw new IllegalArgumentException("A code or check question needs a check id: lowercase letters, digits and -, up to 64");
+        }
+        challenge.setCheckId(checkId);
+        if (challenge.getCtfType() == CTFType.CHECK) {
+            challenge.setLanguage(null);
+            challenge.setStarterCode(null);
+            return;
+        }
+        String language = blankToNull(challenge.getLanguage());
+        language = language == null ? "python" : language.toLowerCase(java.util.Locale.ROOT);
+        if (!LANGUAGES.contains(language)) {
+            throw new IllegalArgumentException("Code questions are written in python for now");
+        }
+        challenge.setLanguage(language);
+        String starter = challenge.getStarterCode();
+        if (starter != null && starter.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_CODE_BYTES) {
+            throw new IllegalArgumentException("Starter code is limited to 64 KiB");
+        }
+        challenge.setStarterCode(starter == null || starter.isBlank() ? null : starter);
+    }
+
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.trim();
     }
@@ -368,7 +413,13 @@ public class CTFEntityService {
         Optional.ofNullable(updatedEntity.getDescription()).ifPresent(existingEntity::setDescription);
         Optional.ofNullable(updatedEntity.getCategory()).ifPresent(existingEntity::setCategory);
         Optional.ofNullable(updatedEntity.getDifficultyLevel()).ifPresent(existingEntity::setDifficultyLevel);
-        Optional.ofNullable(updatedEntity.getCtfType()).ifPresent(existingEntity::setCtfType);
+        // A client that sends no type keeps the question's type and runner fields
+        if (updatedEntity.getCtfType() != null) {
+            existingEntity.setCtfType(updatedEntity.getCtfType());
+            existingEntity.setLanguage(updatedEntity.getLanguage());
+            existingEntity.setStarterCode(updatedEntity.getStarterCode());
+            existingEntity.setCheckId(updatedEntity.getCheckId());
+        }
         Optional.ofNullable(updatedEntity.getPoints()).ifPresent(existingEntity::setPoints);
         Optional.ofNullable(updatedEntity.getAuthor()).ifPresent(existingEntity::setAuthor);
         Optional.ofNullable(updatedEntity.getTags()).ifPresent(existingEntity::setTags);

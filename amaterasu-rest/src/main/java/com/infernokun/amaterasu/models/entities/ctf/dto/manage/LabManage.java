@@ -75,7 +75,12 @@ public final class LabManage {
             boolean correct,
             String creditedBy,
             boolean questionSolved,
-            NearMissView nearMiss) {
+            NearMissView nearMiss,
+            /* FLAG, CODE or CHECK; code questions keep the code that ran, and both the checker's message and output. */
+            String kind,
+            String code,
+            String message,
+            String output) {
     }
 
     public record SubmissionPage(List<Submission> items, int page, int size, long total, int nearMisses) {

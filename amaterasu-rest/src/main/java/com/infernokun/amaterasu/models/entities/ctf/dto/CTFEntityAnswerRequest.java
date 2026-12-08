@@ -37,4 +37,15 @@ public class CTFEntityAnswerRequest {
     /** Username of the admin or facilitator who gave credit for this attempt. Set by the server. */
     @Transient
     private String creditedBy;
+
+    /** CODE attempts: what the player ran. Set by the server. */
+    @Transient
+    private String code;
+
+    /** CODE and CHECK attempts: the checker's message and the program's output. Set by the server. */
+    @Transient
+    private String message;
+
+    @Transient
+    private String output;
 }

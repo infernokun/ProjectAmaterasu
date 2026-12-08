@@ -69,7 +69,12 @@ public record RoomOverview(
             /* Teammates who solved it; with SHARED_SOLVES that solves it for the viewer too. */
             List<String> solvedByTeammates,
             /* Questions to solve before this one opens for the viewer; empty when it is not held back. */
-            List<Requirement> requires) {
+            List<Requirement> requires,
+            /* FLAG, CODE (the player writes code the lab's runner judges) or CHECK (the runner inspects their copy). */
+            String kind,
+            /* CODE: the language and the editor's starting code; left out while the challenge is locked. */
+            String language,
+            String starterCode) {
     }
 
     /** A question that has to be solved first. */
