@@ -55,6 +55,7 @@ public class DataMigrations implements ApplicationRunner {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         // Plain SQL on columns the entities no longer map, so it runs on its own first
         transaction.executeWithoutResult(status -> siteWideTeams());
+        transaction.executeWithoutResult(status -> widenDescriptions());
         transaction.executeWithoutResult(status -> {
             publishExistingLabs();
             publishExistingRooms();
@@ -281,6 +282,18 @@ public class DataMigrations implements ApplicationRunner {
         jdbc.execute("ALTER TABLE team DROP COLUMN room_id");
         jdbc.execute("ALTER TABLE room DROP COLUMN IF EXISTS team_mode");
         jdbc.execute("ALTER TABLE room DROP COLUMN IF EXISTS max_team_size");
+    }
+
+    /** Descriptions were varchar(255), so a longer one failed to save; ddl-auto never widens a column. */
+    void widenDescriptions() {
+        for (String table : List.of("lab", "team")) {
+            List<String> types = jdbc.queryForList("SELECT data_type FROM information_schema.columns"
+                    + " WHERE LOWER(table_name) = ? AND LOWER(column_name) = 'description'", String.class, table);
+            if (types.stream().anyMatch(type -> type != null && type.equalsIgnoreCase("character varying"))) {
+                jdbc.execute("ALTER TABLE " + table + " ALTER COLUMN description TYPE TEXT");
+                log.info("Widened {}.description to TEXT", table);
+            }
+        }
     }
 
     private boolean columnExists(String table, String column) {
