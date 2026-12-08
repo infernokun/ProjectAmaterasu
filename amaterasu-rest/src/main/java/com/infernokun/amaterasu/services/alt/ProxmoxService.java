@@ -433,6 +433,8 @@ public class ProxmoxService extends BaseService {
 
     private static final Pattern IFACE_LINE = Pattern.compile("^iface\\s+(\\S+)");
     private static final Pattern AUTO_LINE = Pattern.compile("^(?:auto|allow-\\S+)\\s+(.+)$");
+    // How Proxmox lists a NIC it detects (Wi-Fi, a spare port) whenever it rewrites the file
+    private static final Pattern DETECTED_NIC = Pattern.compile("^iface\\s+\\S+\\s+inet6?\\s+manual$");
     /** Stands for changed lines whose stanza the diff does not show. */
     static final String UNKNOWN_INTERFACE = "?";
 
@@ -467,7 +469,8 @@ public class ProxmoxService extends BaseService {
             Matcher auto = AUTO_LINE.matcher(text);
             if (iface.find()) {
                 stanza = iface.group(1);
-                if (changed) {
+                // An added bare stanza brings nothing up; options or an auto line under it still count
+                if (changed && !(kind == '+' && DETECTED_NIC.matcher(text).matches())) {
                     touched.add(stanza);
                 }
             } else if (auto.find()) {
