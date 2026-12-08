@@ -336,7 +336,7 @@ def _add_labels(definition, project):
     definition["labels"] = labels
 
 
-def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None):
+def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None, segments=()):
     """The submitted file made safe to run as one copy; raises PolicyViolation or InvalidCompose."""
     data = load(text)
     problems = check_policy(data, config)
@@ -419,6 +419,9 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
 
     for name, definition in (data.get("networks") or {}).items():
         definition.setdefault("driver_opts", {})["com.docker.network.bridge.name"] = bridge_name(project, name)
+        if name in segments:
+            # VXLAN's 50-byte header inside the management network's 1500
+            definition["driver_opts"]["com.docker.network.driver.mtu"] = "1450"
 
     outside = [b for b in binds if not (b + "/").startswith(files_dir + "/")]
     if outside:

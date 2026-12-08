@@ -2,7 +2,8 @@
 FROM docker:29.9.3-cli
 
 # iptables: the host isolation rules (agent/firewall.py), nft backend; setup-host.sh makes the host match
-RUN apk add --no-cache python3~3.14 tini iptables
+# iproute2: VXLAN ports for shared segments (agent/segments.py); busybox ip has no fdb
+RUN apk add --no-cache python3~3.14 tini iptables iproute2
 
 WORKDIR /app
 COPY requirements.txt .

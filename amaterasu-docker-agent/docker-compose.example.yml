@@ -19,6 +19,7 @@ services:
       AGENT_HOST_FIREWALL: ${AGENT_HOST_FIREWALL:-true}
       AGENT_BASTION_PORTS: ${AGENT_BASTION_PORTS:-22000-22999}
       AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
+      AGENT_VXLAN_PEERS: ${AGENT_VXLAN_PEERS:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path on both sides: bind sources are host paths the daemon resolves

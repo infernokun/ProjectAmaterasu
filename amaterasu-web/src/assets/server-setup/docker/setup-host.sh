@@ -4,13 +4,14 @@
 # Debian, Fedora, RHEL/Rocky/Alma and Alpine; the bundle needs the packages for this release.
 #
 #   sudo sh setup-host.sh BUNDLE.tar.gz --management-address 192.168.10.11 --player-address 192.168.20.11
-#        [--bastion-ports 22000-22999] [--os KEY] [--no-firewall] [--dry-run]
+#        [--bastion-ports 22000-22999] [--vxlan-peers 192.168.10.11,192.168.10.12] [--os KEY] [--no-firewall] [--dry-run]
 #
 # Installs Docker from the bundle's packages, writes /etc/docker/daemon.json, keeps the laptop awake
 # with the lid shut, loads the agent and lab images, starts the agent on the management address, and
 # adds firewall rules. The files it installs are the ones the web app's server guide shows
 # (lab-server/setup/ in the bundle). --os picks the bundle's package set (e.g. ubuntu-26.04) when this
-# system is not recognised. Safe to run again, e.g. with a newer bundle.
+# system is not recognised. --vxlan-peers lists the Proxmox hosts whose labs may share networks with
+# this server's (mixed labs, over VXLAN UDP 4789). Safe to run again, e.g. with a newer bundle.
 set -eu
 
 AGENT_PORT=8443
@@ -20,7 +21,7 @@ AGENT_DATA=/var/lib/amaterasu-agent
 AGENT_TOKEN_FILE=$AGENT_CONFIG/token
 INSTALL_DIR=/opt/amaterasu-lab-server
 
-BUNDLE='' MGMT='' PLAYER='' PORTS=22000-22999 OS='' FIREWALL=true DRY=false
+BUNDLE='' MGMT='' PLAYER='' PORTS=22000-22999 PEERS='' OS='' FIREWALL=true DRY=false
 die() { echo "setup-host: $*" >&2; exit 1; }
 warn() { echo "setup-host: warning, $*" >&2; }
 say() { echo "== $*"; }
@@ -36,10 +37,11 @@ while [ $# -gt 0 ]; do
     --management-address) MGMT=${2:?}; shift ;;
     --player-address) PLAYER=${2:?}; shift ;;
     --bastion-ports) PORTS=${2:?}; shift ;;
+    --vxlan-peers) PEERS=${2:?}; shift ;;
     --os) OS=${2:?}; shift ;;
     --no-firewall) FIREWALL=false ;;
     --dry-run) DRY=true ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$BUNDLE" ] || die "one bundle only"; BUNDLE=$1 ;;
   esac
@@ -51,6 +53,7 @@ done
 is_ip() { echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; }
 is_ip "$MGMT" || die "bad management address $MGMT"
 is_ip "$PLAYER" || die "bad player address $PLAYER"
+for peer in $(echo "$PEERS" | tr , " "); do is_ip "$peer" || die "bad VXLAN peer $peer"; done
 echo "$PORTS" | grep -Eq '^[0-9]+-[0-9]+$' && [ "${PORTS%-*}" -lt "${PORTS#*-}" ] || die "bad port range $PORTS"
 $DRY || [ "$(id -u)" = 0 ] || die "run as root (sudo)"
 [ "$(uname -m)" = x86_64 ] || die "the packages are for amd64"
@@ -203,6 +206,7 @@ AGENT_LISTEN=$MGMT
 AGENT_PLAYER_ADDRESS=$PLAYER
 AGENT_BASTION_PORTS=$PORTS
 AGENT_PORT=$AGENT_PORT
+AGENT_VXLAN_PEERS=$PEERS
 AGENT_TLS_SANS=$(cat /proc/sys/kernel/hostname)" "$AGENT_DIR/.env"
 run docker compose -f "$AGENT_DIR/compose.yml" up -d --pull never --wait
 
@@ -230,10 +234,19 @@ BASTION_PORTS=$PORTS" /etc/default/amaterasu-firewall
     zone=$(firewall-cmd --get-zone-of-interface="$MGMT_IF" 2>/dev/null || firewall-cmd --get-default-zone)
     echo "firewalld: opening $AGENT_PORT/tcp in zone $zone"
     run firewall-cmd -q --permanent --zone="$zone" --add-port="$AGENT_PORT/tcp"
+    for peer in $(echo "$PEERS" | tr , " "); do
+      echo "firewalld: VXLAN (udp/4789) from $peer"
+      run firewall-cmd -q --permanent --zone="$zone" \
+        --add-rich-rule="rule family=ipv4 source address=$peer port port=4789 protocol=udp accept"
+    done
     run firewall-cmd -q --reload
   elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
     echo "ufw: allowing $AGENT_PORT/tcp in on $MGMT_IF"
     run ufw allow in on "$MGMT_IF" to any port "$AGENT_PORT" proto tcp
+    for peer in $(echo "$PEERS" | tr , " "); do
+      echo "ufw: allowing VXLAN (udp/4789) from $peer"
+      run ufw allow in on "$MGMT_IF" from "$peer" to "$MGMT" port 4789 proto udp
+    done
   fi
 fi
 
