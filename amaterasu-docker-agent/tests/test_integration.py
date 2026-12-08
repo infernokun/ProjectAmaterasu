@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 import uuid
 
@@ -175,6 +176,46 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
         networks = subprocess.run(["docker", "network", "ls", "-q", "--filter", f"label=amaterasu.tracker={self.project}"],
                                   capture_output=True, text=True).stdout.strip()
         self.assertEqual("", networks)
+
+    async def test_check_runs_in_the_runner(self):
+        base = f"/v1/labs/{self.project}"
+        checker = textwrap.dedent("""\
+            #!/bin/sh
+            case "$1" in
+              echo) code=$(cat); echo noise
+                    printf '{"pass": true, "message": "%s", "output": "%s"}\\n' "$(id -u):$AMATERASU_PLAYER:$AMATERASU_TEAM" "$code";;
+              slow) sleep 30;;
+              *) echo '{"pass": false, "message": "Unknown check"}';;
+            esac
+            """)
+        compose = textwrap.dedent(f"""\
+            services:
+              runner:
+                image: {IMAGE}
+                init: true
+                labels:
+                  amaterasu.runner: "true"
+                command: ["sleep", "3600"]
+                volumes:
+                  - ./runner/amaterasu-check:/usr/local/bin/amaterasu-check:ro
+            """)
+        await self.call("PUT", base, json={"compose": compose, "files": [
+            {"path": "runner/amaterasu-check", "content": b64(checker), "mode": "0755"}]})
+        await self.call("POST", base + "/check", expect=404, json={"checkId": "echo"})
+        await self.call("POST", base + "/up")
+
+        result = await self.call("POST", base + "/check", json={"checkId": "echo", "code": "hello", "player": "ana",
+                                                               "team": "Red Team"})
+        self.assertEqual({"pass": True, "message": "0:ana:Red Team", "output": "hello"},
+                         {k: result[k] for k in ("pass", "message", "output")})
+        unknown = await self.call("POST", base + "/check", json={"checkId": "nope"})
+        self.assertFalse(unknown["pass"])
+
+        await self.call("POST", base + "/check", expect=504, json={"checkId": "slow", "timeoutSeconds": 2})
+        runner = subprocess.run(["docker", "ps", "-q", "--filter", f"label=amaterasu.tracker={self.project}"],
+                                capture_output=True, text=True).stdout.split()[0]
+        left = subprocess.run(["docker", "exec", runner, "ps"], capture_output=True, text=True).stdout
+        self.assertNotIn("sleep 30", left)
 
     async def test_missing_images_and_foreign_projects(self):
         base = f"/v1/labs/{self.project}"

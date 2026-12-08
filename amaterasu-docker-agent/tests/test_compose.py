@@ -87,6 +87,11 @@ class PolicyTest(unittest.TestCase):
                 "  b:\n    image: x\n    labels: ['amaterasu.bastion=true']\n")
         self.assertTrue(any("only one service" in p for p in problems(text)))
 
+    def test_one_runner(self):
+        text = ("services:\n  a:\n    image: x\n    labels: {amaterasu.runner: 'true'}\n"
+                "  b:\n    image: x\n    labels: ['amaterasu.runner=True']\n")
+        self.assertTrue(any("only one service may be labelled amaterasu.runner" in p for p in problems(text)))
+
     def test_unknown_key_refused(self):
         self.assertTrue(any("not supported" in p for p in problems(service("frobnicate: 1"))))
 
@@ -115,6 +120,10 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual("p1", result.data["volumes"]["data"]["labels"]["amaterasu.tracker"])
         self.assertEqual(2, len(result.warnings))
         self.assertEqual(["nginx:1"], result.images)
+
+    def test_runner_label_kept(self):
+        result = self.rewrite(service("labels: {amaterasu.runner: 'True'}"))
+        self.assertEqual("true", result.data["services"]["web"]["labels"]["amaterasu.runner"])
 
     def test_binds_move_into_files(self):
         text = service("volumes:\n  - ./site:/srv:ro\n  - /etc/app/conf.ini:/c.ini\n  - ~/x:/x\n"
