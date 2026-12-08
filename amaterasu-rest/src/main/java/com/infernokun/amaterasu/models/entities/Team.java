@@ -16,6 +16,7 @@ import java.util.List;
 @Table(name = "team")
 public class Team extends StoredObject {
     private String name;
+    @Column(columnDefinition = "TEXT")
     private String description;
     /** The lab (room) a lab team belongs to; null for a site team. */
     @Column(name = "scope_room_id")

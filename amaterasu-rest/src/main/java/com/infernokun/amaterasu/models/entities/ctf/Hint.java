@@ -15,6 +15,7 @@ import java.time.LocalDateTime;
 @AllArgsConstructor
 @Table(name = "hints")
 public class Hint extends StoredObject {
+    @Column(columnDefinition = "TEXT")
     private String hint;
     private Integer orderIndex;
     private Integer cost = 0;

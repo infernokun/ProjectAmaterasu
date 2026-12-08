@@ -22,6 +22,7 @@ import java.util.List;
 @Table(name = "lab")
 public class Lab extends StoredObject {
     private String name;
+    @Column(columnDefinition = "TEXT")
     private String description;
     @Builder.Default
     @Enumerated(EnumType.STRING)
