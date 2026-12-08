@@ -17,6 +17,7 @@ import com.infernokun.amaterasu.services.entity.lab.RemoteServerStatsService;
 import jakarta.annotation.PostConstruct;
 import jakarta.transaction.Transactional;
 import org.hibernate.StaleObjectStateException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 @Service
 public class RemoteStatsService extends BaseService {
@@ -110,12 +112,10 @@ public class RemoteStatsService extends BaseService {
 
     /** Stores a check made before looking for the stats row, so a new server's first row holds a real answer. */
     private void applyFreshStats(RemoteServer server, RemoteServerStats fresh) {
-        Optional<RemoteServerStats> existingStats = remoteServerStatsRepository.findByRemoteServerId(server.getId());
-        if (existingStats.isEmpty()) {
-            createNewStats(server, fresh);
-            return;
-        }
-        RemoteServerStats stats = existingStats.get();
+        saveStats(server, fresh, stats -> updateFreshStats(stats, fresh, server));
+    }
+
+    private void updateFreshStats(RemoteServerStats stats, RemoteServerStats fresh, RemoteServer server) {
         stats.setUpdatedAt(LocalDateTime.now());
         stats.setStatus(fresh.getStatus());
         stats.setWarning(fresh.getWarning());
@@ -189,21 +189,32 @@ public class RemoteStatsService extends BaseService {
     }
 
     private void updateServerStats(RemoteServer remoteServer, RemoteServerStats statsFromJson) {
-        RemoteServerStats existingStats = remoteServer.getRemoteServerStats();
+        saveStats(remoteServer, statsFromJson, stats -> updateStats(stats, statsFromJson, remoteServer));
+    }
 
-        if (existingStats != null && existingStats.getId() != null) {
-            remoteServerStatsRepository.findById(existingStats.getId())
-                    .ifPresentOrElse(
-                            stats -> updateStats(stats, statsFromJson, remoteServer),
-                            () -> createNewStats(remoteServer, statsFromJson)
-                    );
-        } else {
-            // The server entity may predate its stats row; look it up so a second row is never made
-            remoteServerStatsRepository.findByRemoteServerId(remoteServer.getId())
-                    .ifPresentOrElse(
-                            stats -> updateStats(stats, statsFromJson, remoteServer),
-                            () -> createNewStats(remoteServer, statsFromJson)
-                    );
+    /**
+     * Updates the server's stats row, or creates it when there is none. The lock above only covers
+     * this instance; the unique key on remote_server_id catches any other writer, and then the row it
+     * made is updated instead.
+     */
+    private void saveStats(RemoteServer server, RemoteServerStats fresh, Consumer<RemoteServerStats> update) {
+        Optional<RemoteServerStats> existing = remoteServerStatsRepository.findByRemoteServerId(server.getId());
+        if (existing.isPresent()) {
+            update.accept(existing.get());
+            return;
+        }
+        try {
+            createNewStats(server, fresh);
+        } catch (DataIntegrityViolationException e) {
+            RemoteServerStats made = remoteServerStatsRepository.findByRemoteServerId(server.getId())
+                    .orElseThrow(() -> e);
+            LOGGER.info("Stats for server {} were created elsewhere meanwhile; updating that row", server.getId());
+            if (fresh != null) {
+                // The failed insert gave it an id and version
+                fresh.setId(null);
+                fresh.setVersioning(null);
+            }
+            update.accept(made);
         }
     }
 
@@ -281,10 +292,7 @@ public class RemoteStatsService extends BaseService {
         }
 
         RemoteServerStats savedStats = remoteServerStatsService.createStats(stats);
-
         remoteServer.setRemoteServerStats(savedStats);
-
-        RemoteServer modifiedRemoteServer = remoteServerService.modifyStatus(remoteServer);
-        LOGGER.info("Created stats for server {}: hostname {}", modifiedRemoteServer.getId(), savedStats.getHostname());
+        LOGGER.info("Created stats for server {}: hostname {}", remoteServer.getId(), savedStats.getHostname());
     }
 }

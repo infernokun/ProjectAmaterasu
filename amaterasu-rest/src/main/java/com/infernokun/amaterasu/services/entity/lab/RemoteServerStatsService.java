@@ -1,7 +1,6 @@
 package com.infernokun.amaterasu.services.entity.lab;
 
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
-import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.BaseService;
@@ -14,11 +13,9 @@ import java.util.List;
 @Service
 public class RemoteServerStatsService extends BaseService {
     private final RemoteServerStatsRepository remoteServerStatsRepository;
-    private final RemoteServerService remoteServerService;
 
-    public RemoteServerStatsService(RemoteServerStatsRepository remoteServerStatsRepository, RemoteServerService remoteServerService) {
+    public RemoteServerStatsService(RemoteServerStatsRepository remoteServerStatsRepository) {
         this.remoteServerStatsRepository = remoteServerStatsRepository;
-        this.remoteServerService = remoteServerService;
     }
 
     public List<RemoteServerStats> findAllStats() {
@@ -43,11 +40,8 @@ public class RemoteServerStatsService extends BaseService {
         }
         updatedStats.setUpdatedAt(LocalDateTime.now());
         RemoteServerStats savedRemoteServerStats = remoteServerStatsRepository.save(updatedStats);
-
-        RemoteServer remoteServer = updatedStats.getRemoteServer();
-        remoteServer.setRemoteServerStats(savedRemoteServerStats);
-
-        remoteServerService.modifyStatus(remoteServer);
+        // Not saved: a stats check never rewrites the server row, which an admin may be editing
+        updatedStats.getRemoteServer().setRemoteServerStats(savedRemoteServerStats);
         return savedRemoteServerStats;
     }
 

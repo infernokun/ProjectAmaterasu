@@ -26,6 +26,9 @@ amaterasu:
   encryptionKey: "test-encryption-key-at-least-32-characters"
   # No Redis in tests; FallbackAttemptCounterTest covers the switch
   throttleStore: memory
+  # Test contexts share one database; their minute jobs raced the tests. Call a job's method instead
+  scheduling:
+    enabled: false
   sshPort: 22
   chatSocket: ""
 

@@ -7,6 +7,7 @@ import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
+import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.alt.AgentDockerClient;
 import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.DockerService;
@@ -36,7 +37,7 @@ class RemoteServerServiceAgentTest {
     @BeforeEach
     void setUp() {
         service = new RemoteServerService(mock(ProxmoxService.class), new DockerHosts(ssh, agent), repository, aes,
-                mock(LabTrackerRepository.class));
+                mock(LabTrackerRepository.class), mock(RemoteServerStatsRepository.class));
         when(aes.encrypt(any())).thenAnswer(call -> "enc(" + call.getArgument(0) + ")");
         when(aes.decrypt(any())).thenAnswer(call -> ((String) call.getArgument(0)).replaceAll("^enc\\((.*)\\)$", "$1"));
         when(repository.save(any())).thenAnswer(call -> call.getArgument(0));

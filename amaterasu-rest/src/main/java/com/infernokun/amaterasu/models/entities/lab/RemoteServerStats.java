@@ -12,7 +12,9 @@ import lombok.*;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
-@Table(name = "remote_server_stats")
+// One row per server; ServerStatsCleanup removes duplicates before Hibernate adds the key
+@Table(name = "remote_server_stats", uniqueConstraints = @UniqueConstraint(
+        name = "uk_remote_server_stats_server", columnNames = "remote_server_id"))
 @ToString(exclude = "remoteServer")
 public class RemoteServerStats extends StoredObject {
     private String hostname;

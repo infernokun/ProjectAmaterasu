@@ -6,6 +6,7 @@ import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JoinFormula;
 
 @Entity
 @Getter
@@ -33,8 +34,13 @@ public class RemoteServer extends StoredObject {
     /** Set by an admin: no new deployments start here. Labs already on it keep running, pausing and resuming. */
     @Builder.Default
     private Boolean noNewLabs = false;
-    @OneToOne(mappedBy = "remoteServer", cascade = CascadeType.ALL, orphanRemoval = true)
-    @JoinColumn(name = "stats_id", referencedColumnName = "id")
+    /**
+     * Read-only: only RemoteStatsService writes stats rows, so saving a server never creates one.
+     * Picks the newest row, so a duplicate cannot break loading servers.
+     */
+    @ManyToOne(fetch = FetchType.EAGER)
+    @JoinFormula("(SELECT MAX(s.id) FROM remote_server_stats s WHERE s.remote_server_id = id"
+            + " AND s.updated_at = (SELECT MAX(t.updated_at) FROM remote_server_stats t WHERE t.remote_server_id = id))")
     private RemoteServerStats remoteServerStats;
 
     /** A Docker host driven through the Amaterasu Docker agent. */
