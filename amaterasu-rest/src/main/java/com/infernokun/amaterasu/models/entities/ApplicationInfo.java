@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.models.entities;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.Column;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
 import lombok.*;
@@ -23,6 +24,9 @@ public class ApplicationInfo extends StoredObject {
     private String description = "A lab orchestrator.";
     @Column(columnDefinition = "TEXT")
     private String settings = "{}";
+    /** The banner marking, from AMATERASU_CLASSIFICATION; never stored. */
+    @Transient
+    private String classification;
 
     public void setSettings(Object settingsObj) {
         ObjectMapper objectMapper = new ObjectMapper();

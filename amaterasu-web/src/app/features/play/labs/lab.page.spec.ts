@@ -13,6 +13,7 @@ import { FakeAuthService } from '../../../testing/fake-auth';
 import { PlayApiService } from '../data/play-api.service';
 import { ChallengeView, RoomOverview } from '../data/play.models';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
+import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabPage } from './lab.page';
 import { LAB_SPLIT } from './lab-workspace';
 
@@ -258,6 +259,17 @@ describe('LabPage', () => {
     }
 
     const page = () => harness.fixture.nativeElement as HTMLElement;
+    /** The popup's close button, then its closing animation. */
+    async function closePopup() {
+      popup()!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+      for (let i = 0; i < 5 && popup(); i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        harness.fixture.detectChanges();
+        await harness.fixture.whenStable();
+      }
+      harness.fixture.detectChanges();
+      await harness.fixture.whenStable();
+    }
     const tab = (label: string) => [...page().querySelectorAll<HTMLAnchorElement>('.views .tab')].find(a => a.textContent!.trim() === label);
 
     it('opens a linked question in a popup over the board, with nothing beside it', async () => {
@@ -289,8 +301,33 @@ describe('LabPage', () => {
       const back = page().querySelector<HTMLAnchorElement>('.pane-head a.back')!;
       expect(back.textContent).toContain('On Call');
       expect(back.getAttribute('aria-label')).toBe('Back to On Call');
-      expect(back.getAttribute('href')).toBe('/labs/r1?challenge=q1');
+      expect(back.getAttribute('href')).toBe('/labs/r1');
       expect([...page().querySelectorAll('button')].some(b => b.textContent!.includes('Pop out'))).toBeFalse();
+    });
+
+    it('does not reopen a closed question when the viewer comes back from a sub-page', async () => {
+      await open('/labs/r1?challenge=q2', true, 'MEMBER', { me: { points: 100, rank: 1, solved: 1, teamId: null, teamName: null } });
+      expect(popup()).not.toBeNull();
+      await closePopup();
+      expect(TestBed.inject(Router).url).toBe('/labs/r1');
+      expect(popup()).toBeNull();
+      expect(tab('Questions')!.getAttribute('href')).toBe('/labs/r1');
+      await go('/labs/r1/details');
+      expect(page().querySelector<HTMLAnchorElement>('.pane-head a.back')!.getAttribute('href')).toBe('/labs/r1');
+      await go('/labs/r1');
+      expect(popup()).toBeNull();
+    });
+
+    it('keeps a just-closed question shut when the lab reloads before the address catches up', async () => {
+      await open('/labs/r1?challenge=q2', true, 'MEMBER', { me: { points: 100, rank: 1, solved: 1, teamId: null, teamName: null } });
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      await closePopup();
+      expect(navigate).toHaveBeenCalledWith([], jasmine.objectContaining({ queryParams: { challenge: null }, replaceUrl: true }));
+      // The address still says q2; a live update reloads the lab
+      await harness.routeDebugElement!.injector.get(RoomPlayStore).reload();
+      harness.fixture.detectChanges();
+      await harness.fixture.whenStable();
+      expect(popup()).toBeNull();
     });
 
     it('opens the popup on a narrow screen too', async () => {

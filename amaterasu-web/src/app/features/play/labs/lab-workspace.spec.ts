@@ -21,9 +21,9 @@ describe('lab views', () => {
     expect(keys(labViews('r1', null, { build: true, run: true }))).toEqual(['', 'edit', 'teams', 'manage']);
   });
 
-  it('links Questions back to the open question and Console to the first running VM', () => {
-    const [questions, , console] = labViews('r1', env([{ vmid: 101, status: 'running' }]), { build: false, run: false }, 'q2');
-    expect(questions).toEqual(jasmine.objectContaining({ commands: ['/labs', 'r1'], queryParams: { challenge: 'q2' } }));
+  it('links Questions back to the board without reopening a question, and Console to the first running VM', () => {
+    const [questions, , console] = labViews('r1', env([{ vmid: 101, status: 'running' }]), { build: false, run: false });
+    expect(questions).toEqual(jasmine.objectContaining({ commands: ['/labs', 'r1'], queryParams: {} }));
     expect(console).toEqual(jasmine.objectContaining({ commands: ['/labs', 'r1', 'console', 101], queryParams: {} }));
   });
 });

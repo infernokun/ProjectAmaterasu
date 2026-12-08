@@ -352,30 +352,17 @@ class AdminImportServersIntegrationTest extends IntegrationSupport {
     // Classification banner
 
     @Test
-    void adminsSetTheClassificationBannerForEveryone() throws Exception {
-        String admin = admin();
-        send(put("/api/application-info/classification"), Map.of("classification", "TOP SECRET"), admin)
-                .andExpect(status().isBadRequest());
-        for (String token : nonAdmins()) {
-            send(put("/api/application-info/classification"), Map.of("classification", "SECRET"), token)
-                    .andExpect(status().isForbidden());
-        }
-        send(put("/api/application-info/classification"), Map.of("classification", "SECRET"), null)
-                .andExpect(status().isUnauthorized());
-
+    void theBannerComesFromTheEnvironmentAndCannotBeChangedInTheApp() throws Exception {
         if (applicationInfoRepository.count() == 0) {
             ApplicationInfo info = new ApplicationInfo();
             info.setSettings(Map.of("keep", "me"));
             applicationInfoRepository.save(info);
         }
-        send(put("/api/application-info/classification"), Map.of("classification", "secret"), admin)
-                .andExpect(status().isOk());
         JsonNode info = data(call(get("/api/application-info"), null).andExpect(status().isOk()).andReturn());
-        JsonNode settings = objectMapper.readTree(info.get("settings").asText());
-        assertThat(settings.get("classification").asText()).isEqualTo("SECRET");
-        assertThat(events("CLASSIFICATION_CHANGED", null).getLast().getDetail()).endsWith("to SECRET");
-
-        send(put("/api/application-info/classification"), Map.of("classification", "UNCLASSIFIED"), admin)
-                .andExpect(status().isOk());
+        assertThat(info.get("classification").asText()).isEqualTo("UNCLASSIFIED");
+        int changed = send(put("/api/application-info/classification"), Map.of("classification", "SECRET"), admin())
+                .andReturn().getResponse().getStatus();
+        assertThat(changed).isIn(403, 404, 405);
+        assertThat(data(call(get("/api/application-info"), null).andReturn()).get("classification").asText()).isEqualTo("UNCLASSIFIED");
     }
 }

@@ -72,6 +72,8 @@ export class LabPage {
   private readonly dialog = inject(MatDialog);
   private dialogRef: MatDialogRef<ChallengeDialogComponent> | null = null;
   private dialogFor: string | null = null;
+  /** The question the viewer just closed: it stays closed until the address changes, though the lab reloads meanwhile. */
+  private dismissed: string | null = null;
 
   /** Which part of the lab shows under the environment; null until the lab loads. */
   private readonly section = signal<Section | null>(null);
@@ -113,8 +115,7 @@ export class LabPage {
   protected readonly views = computed(() => {
     const overview = this.overview();
     if (!overview) return [];
-    return labViews(overview.room.id, overview.environment, { build: this.session.canBuild(), run: overview.room.canRun },
-      this.store.selected()?.id);
+    return labViews(overview.room.id, overview.environment, { build: this.session.canBuild(), run: overview.room.canRun });
   });
   /** Back to the questions, with the one that was open. */
   protected readonly back = computed(() => this.views()[0] ?? null);
@@ -208,7 +209,8 @@ export class LabPage {
   }
 
   private syncDialog(id: string | null): void {
-    if (id === this.dialogFor) return;
+    if (id !== this.dismissed) this.dismissed = null;
+    if (id === this.dialogFor || (id && id === this.dismissed)) return;
     this.dialogRef?.close({ replaced: true });
     this.dialogRef = null;
     this.dialogFor = id;
@@ -222,6 +224,7 @@ export class LabPage {
       if (this.dialogRef !== ref) return;
       this.dialogRef = null;
       this.dialogFor = null;
+      if (!result?.replaced) this.dismissed = this.challenge() ?? null;
       // Closed by the viewer: the address drops the question; Edit moved on already
       if (!result?.editing && !result?.replaced && this.challenge()) {
         this.router.navigate([], { queryParams: { challenge: null }, queryParamsHandling: 'merge', replaceUrl: true, info: KEEP_SCROLL });

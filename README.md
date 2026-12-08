@@ -158,6 +158,7 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 | `REDIS_PASSWORD` | `amaterasu` | Redis password |
 | `ENCRYPTION_KEY` | required | Encrypts stored server passwords and API tokens. At least 32 characters; the API will not start with a short or default key |
 | `ADMIN_PASSWORD` | generated | Password for `amaterasu_admin`; when set, also applied to the existing account on every start |
+| `AMATERASU_CLASSIFICATION` | `UNCLASSIFIED` | The banner above and below every page: `NONE` (no banner), `UNCLASSIFIED`, `CUI`, `CONFIDENTIAL`, `SECRET`, `TOP_SECRET` or `TOP_SECRET_SCI`. Set it in `.env` and recreate the API; it can't be changed in the app |
 | `ALLOWED_ORIGINS` | same origin only | Other origins allowed to call the API from a browser, comma-separated |
 | `DOCKER_COMPOSE_PATH` | `/var/tmp/amaterasu` | Working directory for lab files on each Docker host |
 | `RSA_PRIVATE_KEY_PATH` / `RSA_PUBLIC_KEY_PATH` | `/var/tmp/amaterasu/*.pem` | JWT keys, generated on first start when missing |

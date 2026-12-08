@@ -74,15 +74,14 @@ public class SecurityConfig {
                         .requestMatchers("/", "/health", "/error", "/actuator/health/**",
                                 "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**").permitAll()
 
-                        // Imports, bulk moves, server edits, moving labs, room staff, lab drafts and the
-                        // classification banner. Kept ahead of the broader rules below.
+                        // Imports, bulk moves, server edits, moving labs, room staff and lab drafts.
+                        // Kept ahead of the broader rules below.
                         .requestMatchers(HttpMethod.POST, "/api/user/import").hasRole(admin)
                         .requestMatchers(HttpMethod.PUT, "/api/user/team/bulk").hasRole(admin)
                         .requestMatchers(HttpMethod.GET, "/api/remote-server/*/settings").hasRole(admin)
                         .requestMatchers(HttpMethod.POST, "/api/remote-server/*/validate").hasRole(admin)
                         .requestMatchers(HttpMethod.PUT, "/api/remote-server/*", "/api/remote-server/*/new-labs").hasRole(admin)
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/move").hasRole(admin)
-                        .requestMatchers(HttpMethod.PUT, "/api/application-info/classification").hasRole(admin)
                         .requestMatchers(HttpMethod.GET, "/api/room/facilitated").hasAnyRole(admin, FACILITATOR.name())
                         // Narrowed to the lab's staff in the controller (CurrentUser.canSeeAdminScenario)
                         .requestMatchers(HttpMethod.GET, "/api/room/*/admin-scenario").hasAnyRole(staff)

@@ -1,4 +1,4 @@
-/** Banner markings an admin can choose; the API accepts the same values. NONE hides the banner. */
+/** Banner markings the server's AMATERASU_CLASSIFICATION can name. NONE hides the banner. */
 export type Classification = 'NONE' | 'UNCLASSIFIED' | 'CUI' | 'CONFIDENTIAL' | 'SECRET' | 'TOP_SECRET' | 'TOP_SECRET_SCI';
 
 export interface ClassificationOption {
