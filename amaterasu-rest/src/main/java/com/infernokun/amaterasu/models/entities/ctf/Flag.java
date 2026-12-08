@@ -15,6 +15,7 @@ import lombok.Setter;
 @AllArgsConstructor
 @Table(name = "flags")
 public class Flag extends StoredObject {
+    @Column(columnDefinition = "TEXT")
     private String flag;
     private Boolean surroundWithTag = false;
     private Boolean caseSensitive = true;

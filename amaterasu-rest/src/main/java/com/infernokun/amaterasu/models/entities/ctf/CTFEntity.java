@@ -26,12 +26,14 @@ import java.util.List;
 @AllArgsConstructor
 @Table(name = "ctf_entity")
 public class CTFEntity extends StoredObject {
+    @Column(columnDefinition = "TEXT")
     private String question;
     @Min(1)
     private Integer maxAttempts;
     @ManyToOne
     @JoinColumn(name = "room_id")
     private Room room;
+    @Column(columnDefinition = "TEXT")
     private String description;
     @OneToMany(mappedBy = "ctfEntity", cascade = CascadeType.ALL, fetch = FetchType.EAGER)
     @JsonManagedReference
@@ -61,6 +63,7 @@ public class CTFEntity extends StoredObject {
     @JsonSerialize(using = LocalDateTimeSerializer.class)
     private LocalDateTime expirationDate;
     private List<String> attachments = new ArrayList<>();
+    @Column(columnDefinition = "TEXT")
     private String solutionExplanation;
     private List<String> relatedChallengeIds = new ArrayList<>();
     /** The lab players use for this challenge, if any. */
