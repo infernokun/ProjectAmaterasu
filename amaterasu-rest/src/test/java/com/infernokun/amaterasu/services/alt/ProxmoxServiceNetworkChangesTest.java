@@ -71,6 +71,21 @@ class ProxmoxServiceNetworkChangesTest {
     }
 
     @Test
+    void ignoresTheBareStanzaProxmoxAddsForADetectedNic() {
+        // proxmox1 on a laptop: creating a bridge also lists its Wi-Fi card
+        String wifi = diff("@@ -16,6 +16,8 @@", " ", " iface nic1 inet manual", " ", "+iface wlp2s0 inet manual", "+",
+                " auto vmbr0", " iface vmbr0 inet static", " \taddress 192.168.10.11/24");
+        assertThat(touchedInterfaces(wifi)).isEmpty();
+        assertThat(touchedInterfaces(diff("@@ -16,6 +16,8 @@", "+iface wlp2s0 inet manual", "+", "+auto abr0",
+                "+iface abr0 inet manual", "+\tbridge-ports none"))).containsExactly("abr0");
+        // Anything more than the bare stanza is someone's edit
+        assertThat(touchedInterfaces(diff("@@ -16,6 +16,8 @@", "+auto wlp2s0", "+iface wlp2s0 inet manual"))).containsExactly("wlp2s0");
+        assertThat(touchedInterfaces(diff("@@ -16,6 +16,9 @@", "+iface wlp2s0 inet manual", "+\twpa-ssid home"))).containsExactly("wlp2s0");
+        assertThat(touchedInterfaces(diff("@@ -16,6 +16,8 @@", "+iface wlp2s0 inet dhcp"))).containsExactly("wlp2s0");
+        assertThat(touchedInterfaces(diff("@@ -16,8 +16,6 @@", "-iface wlp2s0 inet manual", "-"))).containsExactly("wlp2s0");
+    }
+
+    @Test
     void realNodeNetworkWithoutPendingChangesHasNoChangesKey() {
         assertThat(ProxmoxFixtures.body("network.json")).doesNotContain("changes");
     }
