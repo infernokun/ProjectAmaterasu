@@ -94,6 +94,12 @@ public class SecurityConfig {
                         .requestMatchers("/api/room/*/teams", "/api/room/*/teams/**", "/api/room/*/manage/**")
                                 .hasAnyRole(runners)
                         .requestMatchers(HttpMethod.PUT, "/api/labs/*/publish", "/api/labs/*/unpublish").hasAnyRole(authors)
+                        // Announcements: admins post to everyone; admins and a lab's facilitators post to and
+                        // delete from that lab (narrowed in AnnouncementService). Reading is scoped to the lab.
+                        .requestMatchers(HttpMethod.POST, "/api/announcements").hasRole(admin)
+                        .requestMatchers(HttpMethod.POST, "/api/room/*/announcements").hasAnyRole(runners)
+                        .requestMatchers(HttpMethod.DELETE, "/api/announcements/*").hasAnyRole(runners)
+                        .requestMatchers(HttpMethod.GET, "/api/announcements", "/api/room/*/announcements").authenticated()
                         // The controller filters it to what the caller may see
                         .requestMatchers(HttpMethod.GET, "/api/ctf-entity/by-lab/*").authenticated()
 

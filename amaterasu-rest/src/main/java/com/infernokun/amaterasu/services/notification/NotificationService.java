@@ -94,6 +94,12 @@ public class NotificationService {
         return repository.markAllRead(userId, Instant.now());
     }
 
+    /** Removes every recipient's copy of a notification, such as a deleted announcement. */
+    @Transactional
+    public int withdraw(String type, String link) {
+        return repository.deleteByTypeAndLink(type, link);
+    }
+
     @Scheduled(cron = "${NOTIFICATION_CLEANUP_CRON:0 17 3 * * *}")
     @Transactional
     public void deleteOld() {

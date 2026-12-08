@@ -86,6 +86,14 @@ code, kbd, pre, samp {
   --mat-snack-bar-button-color: #fff;
 }
 
+.ama-toast.warn .mat-mdc-snackbar-surface {
+  box-shadow: inset 4px 0 0 var(--warn), var(--shadow);
+}
+
+.ama-toast.warn app-icon {
+  color: var(--warn);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spin, .pulse {
     animation: none;
