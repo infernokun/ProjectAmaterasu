@@ -1,5 +1,5 @@
 # Stage 1: Compile
-FROM gradle:8.14.3-jdk21 AS compile-stage
+FROM gradle:9.9.3-jdk21 AS compile-stage
 
 WORKDIR /app/
 COPY --link gradlew /app/gradlew
