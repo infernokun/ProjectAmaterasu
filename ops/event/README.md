@@ -5,7 +5,7 @@ The event has no internet. Everything is built at home, carried in on a USB stic
 | File | What it is |
 | ---- | ---------- |
 | `make-bundle.sh` | Run at home: builds `amaterasu-<sha>.tar.gz`, its `.sha256` and a copy of `amaterasu.sh` |
-| `amaterasu.sh` | Run on the laptop: `install`, `upgrade`, `status`, `backup-now`, `tls-root` |
+| `amaterasu.sh` | Run on the laptop: `install`, `upgrade`, `status`, `backup-now`, `tls-root`, `reset-admin-password` |
 | `Caddyfile` | The HTTPS proxy of the `tls` profile |
 
 Lab servers that run Docker instead of Proxmox are set up from the same bundle, built with `--lab-server`. See [Docker lab servers](../docker-host/README.md).
@@ -62,6 +62,16 @@ An existing `.env` is kept as it is. The address, hostname, `--tls` and `--dns` 
 ```bash
 docker compose --project-directory ~/amaterasu logs amaterasu-rest | grep "generated password"
 ```
+
+That log line is gone once the container is recreated, for example by `upgrade`. To get back in, set a new password:
+
+```bash
+~/amaterasu/ops/event/amaterasu.sh reset-admin-password
+```
+
+It generates a password with `openssl rand`, writes it to `.env` as `ADMIN_PASSWORD` (mode 600 is kept), recreates only the API container, waits until it is healthy and has applied the password, and prints the password once. This is the one command that prints a secret from `.env`. The API signs out the admin's existing sessions when the password changes.
+
+When `ADMIN_PASSWORD` is set, the API applies it to `amaterasu_admin` on every start, so `.env` wins: a password changed in the UI for that account is overwritten at the next start (or `upgrade`) while `ADMIN_PASSWORD` is set. To keep a password changed in the UI instead, blank `ADMIN_PASSWORD` in `.env`. Setting `ADMIN_PASSWORD` by hand and running `docker compose --project-directory ~/amaterasu up -d --pull never amaterasu-rest` works too.
 
 ## Upgrade
 

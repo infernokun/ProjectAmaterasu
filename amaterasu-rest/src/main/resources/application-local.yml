@@ -53,7 +53,8 @@ server:
 amaterasu:
   applicationName: "Amaterasu"
   defaultAdminUsername: amaterasu_admin
-  # Blank generates a random password, logged once when the admin account is created
+  # Blank generates a random password, logged once when the admin account is created; set, it is
+  # also applied to an existing admin on every start
   defaultAdminPassword: "${ADMIN_PASSWORD:}"
   allowedOrigins: "${ALLOWED_ORIGINS:}"
   uploadDir: "${DOCKER_COMPOSE_PATH:/var/tmp/amaterasu}"

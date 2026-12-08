@@ -5,10 +5,11 @@
 #   amaterasu.sh install BUNDLE [--dir DIR] [--address IP] [--admin-address IP] [--hostname NAME]
 #                               [--admin-hostname NAME] [--tls] [--dns]
 #   amaterasu.sh upgrade BUNDLE [--dir DIR]
-#   amaterasu.sh status|backup-now|tls-root [--dir DIR]
+#   amaterasu.sh status|backup-now|tls-root|reset-admin-password [--dir DIR]
 #
 # BUNDLE is amaterasu-<sha>.tar.gz, checked against its .sha256 when that is next to it. DIR (default
-# ~/amaterasu, or AMATERASU_DIR) holds .env, backups/ and deploys.log. Never prints .env's secrets.
+# ~/amaterasu, or AMATERASU_DIR) holds .env, backups/ and deploys.log. Never prints .env's secrets,
+# except reset-admin-password, which prints the new admin password it sets, once.
 set -euo pipefail
 umask 027
 
@@ -17,7 +18,7 @@ LAB_WAIT_SECONDS=${LAB_WAIT_SECONDS:-900}
 SKIP_LAB_CHECK=${SKIP_LAB_CHECK:-false}
 
 die() { echo "amaterasu: $*" >&2; exit 1; }
-usage() { sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 CMD=${1:-}
 [ -n "$CMD" ] || usage 1
@@ -219,6 +220,25 @@ wait_healthy() {
   return $status
 }
 
+# Waits for the API's start to log that it created the admin or applied ADMIN_PASSWORD. Its health check
+# answers before startup runners finish, so healthy alone does not mean the password is in place.
+# Matches fixed text only, so no log line is printed.
+admin_password_applied() {
+  local cid found
+  cid=$(compose ps -q amaterasu-rest)
+  [ -n "$cid" ] || return 1
+  for _ in $(seq 1 60); do
+    found=$(grep -m 1 -o -e 'set from ADMIN_PASSWORD' -e 'Created admin account' -e 'ADMIN_PASSWORD not applied' \
+      < <(docker logs "$cid" 2>&1)) || true
+    case $found in
+      'ADMIN_PASSWORD not applied') return 1 ;;
+      ?*) echo "$found"; return 0 ;;
+    esac
+    sleep 2
+  done
+  return 1
+}
+
 app_services() { compose config --services | grep -vx -e amaterasu-db -e amaterasu-redis; }
 
 where() {
@@ -253,6 +273,7 @@ case $CMD in
 Admin login: amaterasu_admin. Unless ADMIN_PASSWORD was set, its password was generated on the
 first start and is in the API log once:
   docker compose --project-directory $DIR logs amaterasu-rest | grep "generated password"
+Lost it? $0 reset-admin-password --dir $DIR
 EOF
     ;;
 
@@ -306,6 +327,29 @@ EOF
     chmod 644 "$out"
     echo "Caddy root certificate: $out"
     openssl x509 -in "$out" -noout -subject -enddate -fingerprint -sha256
+    ;;
+
+  reset-admin-password)
+    # A value in this shell would beat .env
+    unset ADMIN_PASSWORD
+    need_tools
+    [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
+    db_running || die "amaterasu-db is not running in $DIR; start it (docker compose --project-directory $DIR up -d)"
+    # 18 bytes is 24 base64 characters with no padding; - and _ keep it plain in .env
+    pw=$(openssl rand -base64 18 | tr '+/' '-_')
+    [[ $pw =~ ^[A-Za-z0-9_-]{24}$ ]] || die "could not generate a password"
+    set_env ADMIN_PASSWORD "$pw"
+    compose up -d --pull never --no-deps --force-recreate amaterasu-rest
+    wait_healthy amaterasu-rest || die "the API is not healthy; see: docker compose --project-directory $DIR logs amaterasu-rest"
+    applied=$(admin_password_applied) \
+      || die "the API did not apply ADMIN_PASSWORD; see: docker compose --project-directory $DIR logs amaterasu-rest"
+    # The one place this script prints a secret: the operator asked for it
+    printf '\nNew password for amaterasu_admin (shown once):\n\n  %s\n\n' "$pw"
+    if [ "$applied" = 'set from ADMIN_PASSWORD' ]; then echo "Its existing sessions were signed out."; fi
+    cat <<EOF
+It is also kept in $DIR/.env as ADMIN_PASSWORD, and .env wins on every start of the API: a password
+changed in the UI is overwritten at the next start while ADMIN_PASSWORD is set there.
+EOF
     ;;
 
   -h|--help|help) usage ;;
