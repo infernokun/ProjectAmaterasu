@@ -56,6 +56,8 @@ On first start the API creates the `amaterasu_admin` account with the password f
 docker compose logs amaterasu-rest | grep "generated password"
 ```
 
+When `ADMIN_PASSWORD` is set, the API also applies it to the existing `amaterasu_admin` on every start (and signs out its sessions when that changes the password), so setting it and restarting the API is how to get back in after losing the password. While it is set, a password change made in the UI for that account is overwritten at the next start.
+
 It also generates the RSA key pair it signs JWTs with into the `amaterasu-rest` volume.
 
 ## Running at an event
@@ -155,7 +157,7 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `amaterasu` | Database credentials |
 | `REDIS_PASSWORD` | `amaterasu` | Redis password |
 | `ENCRYPTION_KEY` | required | Encrypts stored server passwords and API tokens. At least 32 characters; the API will not start with a short or default key |
-| `ADMIN_PASSWORD` | generated | Password for `amaterasu_admin`, used only when that account is first created |
+| `ADMIN_PASSWORD` | generated | Password for `amaterasu_admin`; when set, also applied to the existing account on every start |
 | `ALLOWED_ORIGINS` | same origin only | Other origins allowed to call the API from a browser, comma-separated |
 | `DOCKER_COMPOSE_PATH` | `/var/tmp/amaterasu` | Working directory for lab files on each Docker host |
 | `RSA_PRIVATE_KEY_PATH` / `RSA_PUBLIC_KEY_PATH` | `/var/tmp/amaterasu/*.pem` | JWT keys, generated on first start when missing |
