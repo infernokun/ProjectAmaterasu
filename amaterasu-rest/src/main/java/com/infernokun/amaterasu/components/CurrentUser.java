@@ -87,6 +87,11 @@ public class CurrentUser {
         return room;
     }
 
+    /** A lab's admin scenario: those who run it, and authors, who can already rewrite any lab. */
+    public boolean canSeeAdminScenario(Room room) {
+        return canRun(room) || hasRole(Role.CREATOR);
+    }
+
     public void requireCanRun(Room room) {
         if (!canRun(room)) {
             throw new AccessDeniedException("You do not facilitate " + room.getName());

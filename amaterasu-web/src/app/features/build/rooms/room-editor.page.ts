@@ -21,7 +21,7 @@ type WizardStep = 'scenario' | 'environment' | 'questions' | 'teams' | 'publish'
 import { NEW_ID, RoomEditorStore, scheduleLabel } from './room-editor.store';
 import { DIFFICULTIES, wrapperParts } from './difficulties';
 import { ChallengeFormComponent } from './challenge-form.component';
-import { ScenarioFieldComponent } from './scenario-field.component';
+import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from './scenario-field.component';
 
 export { DIFFICULTIES, wrapperParts } from './difficulties';
 
@@ -75,13 +75,16 @@ export class RoomEditorPage {
   protected readonly roomName = linkedSignal(() => this.store.room()?.name ?? '');
   protected readonly roomTag = linkedSignal(() => this.store.room()?.surroundTag ?? 'CTF{x}');
   protected readonly scenario = linkedSignal(() => this.store.room()?.scenario ?? '');
+  protected readonly adminScenario = linkedSignal(() => this.store.room()?.adminScenario ?? '');
+  protected readonly adminScenarioHelp = ADMIN_SCENARIO_HELP;
   protected readonly envMode = linkedSignal<EnvironmentMode>(() => this.store.room()?.environmentMode ?? 'NONE');
   protected readonly envId = linkedSignal(() => this.store.room()?.environmentId ?? '');
   protected readonly teamCredit = linkedSignal<TeamCredit>(() => this.store.room()?.teamCredit ?? 'SEE_TEAMMATES');
   protected readonly roomDirty = computed(() => {
     const room = this.store.room();
     return !!room && (this.roomName().trim() !== room.name || this.roomTag().trim() !== room.surroundTag
-      || this.scenario().trim() !== room.scenario.trim() || this.envMode() !== room.environmentMode
+      || this.scenario().trim() !== room.scenario.trim() || this.adminScenario().trim() !== room.adminScenario.trim()
+      || this.envMode() !== room.environmentMode
       || (this.envMode() !== 'NONE' && this.envId() !== (room.environmentId ?? ''))
       || this.teamCredit() !== room.teamCredit);
   });
@@ -323,8 +326,11 @@ export class RoomEditorPage {
 
   private changes(): RoomChanges {
     const mode = this.envMode();
+    const adminScenario = this.adminScenario().trim();
     return {
       name: this.roomName().trim(), surroundTag: this.roomTag().trim(), scenario: this.scenario().trim(),
+      // Sent only when edited, so a save never overwrites it unseen
+      ...(adminScenario !== (this.store.room()?.adminScenario ?? '').trim() ? { adminScenario } : {}),
       environmentMode: mode, ...(mode === 'NONE' ? {} : { environmentId: this.envId() }),
       teamCredit: this.teamCredit(),
     };

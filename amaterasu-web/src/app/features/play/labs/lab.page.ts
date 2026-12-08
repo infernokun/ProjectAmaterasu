@@ -18,6 +18,7 @@ import { EnvironmentBarComponent } from './environment-bar.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
 import { LabFileDownload, fileSize } from './lab-file-download';
 import { LabLeaderboardComponent } from './lab-leaderboard.component';
+import { LabMarkdownComponent } from './lab-markdown.component';
 import { LAB_SPLIT, SubPage, labCrumbs, labViews } from './lab-workspace';
 import { ScenarioCardComponent } from './scenario-card.component';
 
@@ -30,7 +31,7 @@ import { ScenarioCardComponent } from './scenario-card.component';
   selector: 'app-lab-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterOutlet, TitleCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
-    ChallengeDetailComponent, EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent],
+    ChallengeDetailComponent, EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent],
   providers: [RoomPlayStore],
   templateUrl: './lab.page.html',
   styleUrl: './lab.page.scss',

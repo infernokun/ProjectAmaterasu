@@ -17,14 +17,15 @@ describe('RoomEditorStore', () => {
 
   beforeEach(() => {
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'challenges', 'players', 'create', 'update', 'delete', 'updateRoom', 'deleteRoom', 'importChallenges',
+      'room', 'adminScenario', 'challenges', 'players', 'create', 'update', 'delete', 'updateRoom', 'deleteRoom', 'importChallenges',
       'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'files',
     ]);
     api.files.and.returnValue(of([]));
     api.facilitators.and.returnValue(of([{ id: 'u1', username: 'dkim' }]));
     api.facilitatorCandidates.and.returnValue(of([{ id: 'u1', username: 'dkim' }, { id: 'u2', username: 'rhale' }]));
     api.labs.and.returnValue(of([{ id: 'lab1', name: 'Web Exploitation 101', published: true }]));
-    api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    api.adminScenario.and.returnValue(of(''));
     api.challenges.and.returnValue(of([
       challenge('Union Based Dump', { points: 300, hints: [{ id: 'h1', hint: 'Count the columns', cost: 25, unlockAfterAttempts: 0 }] }),
       challenge('Kerberoast', { category: 'Active Directory', points: 300 }),
@@ -50,6 +51,21 @@ describe('RoomEditorStore', () => {
     expect(store.categories()).toEqual(['Active Directory', 'Web']);
     await Promise.resolve();
     expect(store.players()).toBe(38);
+  });
+
+  it('loads the admin scenario from its own endpoint and keeps it when a save response leaves it out', async () => {
+    api.adminScenario.and.returnValue(of('pgAdmin: admin / hunter2'));
+    const store = await loaded();
+    expect(api.adminScenario).toHaveBeenCalledWith('r1');
+    expect(store.room()!.adminScenario).toBe('pgAdmin: admin / hunter2');
+
+    api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2027', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation',
+      adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    await store.saveRoom({ name: 'Winter Range 2027' });
+    expect(store.room()!.name).toBe('Winter Range 2027');
+    expect(store.room()!.adminScenario).toBe('pgAdmin: admin / hunter2');
+    await store.saveRoom({ adminScenario: '' });
+    expect(store.room()!.adminScenario).toBe('');
   });
 
   it('edits a challenge and saves dates in UTC with hint ids kept', async () => {
@@ -114,10 +130,11 @@ describe('RoomEditorStore order, facilitators and labs', () => {
 
   beforeEach(() => {
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
     ]);
     api.files.and.returnValue(of([]));
-    api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
+    api.adminScenario.and.returnValue(of(''));
     api.challenges.and.returnValue(of([challenge('a'), challenge('b'), challenge('c', { labId: 'lab1' })]));
     api.players.and.returnValue(of(0));
     api.facilitators.and.returnValue(of([{ id: 'u1', username: 'dkim' }]));

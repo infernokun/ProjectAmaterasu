@@ -135,6 +135,8 @@ export interface RoomOverview {
   room: {
     id: string; name: string; surroundTag: string | null; creator: string | null; facilitators: string[];
     scenario: string | null; environmentMode: EnvironmentMode; canRun: boolean; teamCredit: TeamCredit;
+    /** Staff-only Markdown; the server leaves it out for everyone else. */
+    adminScenario?: string | null;
   };
   playerCount: number;
   teamCount: number;

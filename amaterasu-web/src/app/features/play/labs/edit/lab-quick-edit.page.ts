@@ -8,12 +8,12 @@ import { IconComponent } from '../../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { ChallengeFormComponent } from '../../../build/rooms/challenge-form.component';
 import { RoomEditorStore } from '../../../build/rooms/room-editor.store';
-import { ScenarioFieldComponent } from '../../../build/rooms/scenario-field.component';
+import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from '../../../build/rooms/scenario-field.component';
 import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LeavesEdits } from './leave-edit.guard';
 
 /**
- * Quick edits from the lab page: the scenario, and one question's text, flags, hints and points,
+ * Quick edits from the lab page: the scenario, the admin scenario, and one question's text, flags, hints and points,
  * with the full editor's own form pieces. The rest stays in the full editor.
  */
 @Component({
@@ -68,6 +68,20 @@ import { LeavesEdits } from './leave-edit.guard';
         <app-scenario-field [(value)]="scenario" />
       </section>
 
+      <section class="card stack" aria-labelledby="qe-admin-scenario-h">
+        <div class="row between">
+          <h2 class="h2 row" id="qe-admin-scenario-h"><app-icon name="lock" size="sm" />Admin scenario</h2>
+          <div class="row">
+            @if (adminScenarioDirty()) { <span class="chip s-warn"><span class="dot"></span>Unsaved</span> }
+            <button type="button" class="btn sm primary" [disabled]="!adminScenarioDirty() || savingAdminScenario()"
+                    (click)="saveAdminScenario()">
+              @if (savingAdminScenario()) { <app-icon name="spinner" size="sm" [spin]="true" /> }
+              Save admin scenario</button>
+          </div>
+        </div>
+        <app-scenario-field label="Admin scenario (staff only)" [help]="adminScenarioHelp" [(value)]="adminScenario" />
+      </section>
+
       <div class="row">
         <a class="btn" [routerLink]="['/build/labs', labId()]" [queryParams]="{ from: 'lab', step: 'questions' }">
           <app-icon name="edit" />Open full editor</a>
@@ -94,6 +108,13 @@ export class LabQuickEditPage implements LeavesEdits {
     return !!room && this.scenario().trim() !== room.scenario.trim();
   });
   protected readonly savingScenario = signal(false);
+  protected readonly adminScenario = linkedSignal(() => this.store.room()?.adminScenario ?? '');
+  protected readonly adminScenarioDirty = computed(() => {
+    const room = this.store.room();
+    return !!room && this.adminScenario().trim() !== room.adminScenario.trim();
+  });
+  protected readonly savingAdminScenario = signal(false);
+  protected readonly adminScenarioHelp = ADMIN_SCENARIO_HELP;
 
   constructor() {
     effect(() => {
@@ -143,8 +164,21 @@ export class LabQuickEditPage implements LeavesEdits {
     }
   }
 
+  protected async saveAdminScenario(): Promise<void> {
+    this.savingAdminScenario.set(true);
+    try {
+      await this.store.saveRoom({ adminScenario: this.adminScenario().trim() });
+      this.toast.success('Admin scenario saved');
+      await this.lab?.reload();
+    } catch (error) {
+      this.toast.error('The admin scenario could not be saved.', error);
+    } finally {
+      this.savingAdminScenario.set(false);
+    }
+  }
+
   canLeave(): boolean | Promise<boolean> {
-    if (!this.store.dirty() && !this.scenarioDirty()) return true;
+    if (!this.store.dirty() && !this.scenarioDirty() && !this.adminScenarioDirty()) return true;
     return this.discard('Your edits on this page are not saved and are lost if you leave.');
   }
 

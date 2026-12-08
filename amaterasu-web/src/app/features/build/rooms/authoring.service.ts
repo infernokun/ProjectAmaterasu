@@ -15,6 +15,8 @@ export interface AuthorRoom {
   surroundTag: string;
   updatedAt: string | null;
   scenario: string;
+  /** Staff-only notes; GET /room/{id} never carries them, so they load from their own endpoint. */
+  adminScenario: string;
   environmentMode: EnvironmentMode;
   environmentId: string | null;
   /** How site-wide teams count in this lab. */
@@ -28,6 +30,8 @@ export interface RoomChanges {
   name?: string;
   surroundTag?: string;
   scenario?: string;
+  /** Empty clears it. */
+  adminScenario?: string;
   environmentMode?: EnvironmentMode;
   environmentId?: string | null;
   teamCredit?: TeamCredit;
@@ -115,6 +119,12 @@ export class AuthoringService {
 
   room(roomId: string): Observable<AuthorRoom> {
     return this.http.get<ApiResponse<any>>(this.url(`/room/${roomId}`)).pipe(map(r => toRoom(r.data)));
+  }
+
+  /** The lab's staff-only notes; '' when it has none. */
+  adminScenario(roomId: string): Observable<string> {
+    return this.http.get<ApiResponse<{ adminScenario: string | null }>>(this.url(`/room/${roomId}/admin-scenario`))
+      .pipe(map(r => r.data?.adminScenario ?? ''));
   }
 
   createRoom(changes: RoomChanges): Observable<AuthorRoom> {
@@ -229,7 +239,7 @@ function writable(challenge: AuthorChallenge) {
 export function toRoom(raw: any): AuthorRoom {
   return {
     id: raw.id, name: raw.name ?? 'Untitled lab', surroundTag: raw.surroundTag ?? 'CTF{x}', updatedAt: raw.updatedAt ?? null,
-    scenario: raw.scenario ?? '', environmentMode: raw.environmentId ? raw.environmentMode ?? 'NONE' : 'NONE',
+    scenario: raw.scenario ?? '', adminScenario: raw.adminScenario ?? '', environmentMode: raw.environmentId ? raw.environmentMode ?? 'NONE' : 'NONE',
     environmentId: raw.environmentId ?? null,
     teamCredit: raw.teamCredit ?? 'SEE_TEAMMATES',
     published: raw.published !== false,

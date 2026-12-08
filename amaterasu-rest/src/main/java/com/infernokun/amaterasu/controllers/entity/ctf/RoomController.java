@@ -2,6 +2,7 @@ package com.infernokun.amaterasu.controllers.entity.ctf;
 
 import com.infernokun.amaterasu.components.CurrentUser;
 import com.infernokun.amaterasu.models.ApiResponse;
+import com.infernokun.amaterasu.models.entities.ctf.dto.AdminScenario;
 import com.infernokun.amaterasu.models.entities.ctf.dto.AwardPointsRequest;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntityAnswer;
 import com.infernokun.amaterasu.models.entities.ctf.dto.JoinRoomResponse;
@@ -27,6 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
@@ -101,6 +103,16 @@ public class RoomController {
                         .data(room)
                         .build()
         );
+    }
+
+    /** Staff-only notes; the room itself never carries them. */
+    @GetMapping("/{id}/admin-scenario")
+    public ResponseEntity<ApiResponse<AdminScenario>> getAdminScenario(@PathVariable String id) {
+        Room room = currentUser.requireCanSee(roomService.findByRoomId(id));
+        if (!currentUser.canSeeAdminScenario(room)) {
+            throw new AccessDeniedException("Only the lab's staff read its admin scenario");
+        }
+        return buildSuccessResponse("Admin scenario retrieved", new AdminScenario(room.getAdminScenario()), HttpStatus.OK);
     }
 
     @GetMapping("/scoreboard/{roomId}")
@@ -189,6 +201,7 @@ public class RoomController {
         room.setSurroundTag(request.surroundTag() == null || request.surroundTag().isBlank()
                 ? AmaterasuConstants.DEFAULT_SURROUND_TAG : request.surroundTag().trim());
         room.setScenario(roomService.requireScenario(request.scenario()));
+        room.setAdminScenario(roomService.adminScenario(request.adminScenario()));
         roomService.applyEnvironment(room, request.environmentMode() == null ? EnvironmentMode.NONE : request.environmentMode(),
                 request.environmentId());
         roomService.applyTeamCredit(room, request.teamCredit());
@@ -251,6 +264,9 @@ public class RoomController {
         }
         if (request.scenario() != null) {
             existingRoom.setScenario(roomService.requireScenario(request.scenario()));
+        }
+        if (request.adminScenario() != null) {
+            existingRoom.setAdminScenario(roomService.adminScenario(request.adminScenario()));
         }
         if (request.environmentMode() != null || request.environmentId() != null) {
             roomService.changeEnvironment(existingRoom,

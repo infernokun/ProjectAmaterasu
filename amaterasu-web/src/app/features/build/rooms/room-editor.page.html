@@ -48,6 +48,8 @@
       </label>
         </div>
     <app-scenario-field class="scenario-field" [(value)]="scenario" />
+    <app-scenario-field class="scenario-field admin-scenario-field" label="Admin scenario (staff only)" [help]="adminScenarioHelp"
+                        [(value)]="adminScenario" />
       </section>
     }
     @case ('environment') {

@@ -124,7 +124,7 @@ export const RoomEditorStore = signalStore(
           patchState(store, {
             status: 'loaded', files: [], facilitators: [], players: 0,
             room: {
-              id: '', name: '', surroundTag: 'CTF{x}', updatedAt: null, scenario: SCENARIO_TEMPLATE, environmentMode: 'NONE',
+              id: '', name: '', surroundTag: 'CTF{x}', updatedAt: null, scenario: SCENARIO_TEMPLATE, adminScenario: '', environmentMode: 'NONE',
               environmentId: null, teamCredit: 'SEE_TEAMMATES', published: false,
             },
           });
@@ -132,8 +132,8 @@ export const RoomEditorStore = signalStore(
           return;
         }
         try {
-          const room = await firstValueFrom(api.room(roomId));
-          patchState(store, { room });
+          const [room, adminScenario] = await Promise.all([firstValueFrom(api.room(roomId)), firstValueFrom(api.adminScenario(roomId))]);
+          patchState(store, { room: { ...room, adminScenario } });
           await reload(roomId);
           patchState(store, { status: 'loaded' });
           firstValueFrom(api.players(roomId)).then(players => patchState(store, { players }), () => undefined);
@@ -269,7 +269,8 @@ export const RoomEditorStore = signalStore(
       },
       async saveRoom(changes: RoomChanges): Promise<AuthorRoom> {
         const room = await firstValueFrom(api.updateRoom(store.room()!.id, changes));
-        patchState(store, { room });
+        // The response leaves the admin scenario out
+        patchState(store, { room: { ...room, adminScenario: changes.adminScenario ?? store.room()!.adminScenario } });
         rooms.load();
         return room;
       },

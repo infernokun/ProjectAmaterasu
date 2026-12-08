@@ -84,6 +84,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/move").hasRole(admin)
                         .requestMatchers(HttpMethod.PUT, "/api/application-info/classification").hasRole(admin)
                         .requestMatchers(HttpMethod.GET, "/api/room/facilitated").hasAnyRole(admin, FACILITATOR.name())
+                        // Narrowed to the lab's staff in the controller (CurrentUser.canSeeAdminScenario)
+                        .requestMatchers(HttpMethod.GET, "/api/room/*/admin-scenario").hasAnyRole(staff)
                         .requestMatchers(HttpMethod.GET, "/api/room/facilitator-candidates", "/api/room/*/facilitators")
                                 .hasAnyRole(authors)
                         // Who runs a lab hands out lifecycle powers, so only admins pick facilitators

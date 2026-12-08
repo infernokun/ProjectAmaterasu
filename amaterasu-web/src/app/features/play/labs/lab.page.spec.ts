@@ -74,6 +74,23 @@ describe('LabPage', () => {
     expect(el().querySelector('app-challenge-detail input, app-challenge-detail textarea')).not.toBeNull();
   });
 
+  it('shows a player no admin scenario, not even an empty section', async () => {
+    await render();
+    expect(el().querySelector('.admin-scenario')).toBeNull();
+    expect(el().textContent).not.toContain('Admin scenario');
+  });
+
+  it('shows staff the admin scenario under the scenario, marked staff only, with placeholders like the scenario', async () => {
+    await render({ room: { id: 'r1', name: 'On Call', surroundTag: null, creator: null, facilitators: [], scenario: 'The shop is down.',
+      environmentMode: 'PER_TEAM', canRun: true, teamCredit: 'SEE_TEAMMATES', adminScenario: '## pgAdmin\nTunnel to {{address}}, then admin / hunter2.' } });
+    const notes = el().querySelector('.admin-scenario')!;
+    expect(el().querySelector('app-scenario-card')!.compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notes.querySelector('h2')!.textContent).toContain('Admin scenario');
+    expect(notes.textContent).toContain('Staff only');
+    expect(notes.textContent).toContain('admin / hunter2');
+    expect(notes.querySelector('app-lab-markdown .ph-wait')!.textContent).toContain('available once the environment is running');
+  });
+
   it('puts the environment above the scenario and shows the team quietly in the header', async () => {
     await render();
     const env = el().querySelector('app-environment-bar')!;
