@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { NEVER, of } from 'rxjs';
 import { AuditService } from '../../../core/services/audit.service';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
 import { LabStatus } from '../../../enums/lab-status.enum';
@@ -8,7 +8,11 @@ import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
+import { SessionStore } from '../../../core/stores/session.store';
+import { ServerType } from '../../../enums/server-type.enum';
+import { ConsoleService } from './console.service';
 import { LabConsolePage } from './lab-console.page';
+import { XTERM_LOADER } from './terminal';
 
 describe('LabConsolePage VMs', () => {
   let fixture: ComponentFixture<LabConsolePage>;
@@ -97,5 +101,75 @@ describe('LabConsolePage VMs', () => {
       render(tracker([]), null);
       expect(el().textContent).toContain('No copy to show yet');
     });
+  });
+});
+
+describe('LabConsolePage Docker bastion and terminals', () => {
+  let fixture: ComponentFixture<LabConsolePage>;
+  let consoles: jasmine.SpyObj<ConsoleService>;
+
+  const copy = (server: object, bastion: object | null = { name: 'bastion', accessAddress: '192.168.20.11', accessPort: 22004,
+    labSubnet: '10.200.3.0/24', username: 'player' }) => new LabTracker({
+    id: 'lt1', labStatus: LabStatus.ACTIVE, labStarted: { id: 'lab1', name: 'Pivot (Docker)', labType: LabType.DOCKER_COMPOSE },
+    remoteServer: server, dockerBastion: bastion,
+    services: [{ name: 'lt1-bastion-1', service: 'bastion', state: 'running' }, { name: 'lt1-jump-1', service: 'jump', state: 'running' }],
+  });
+  const agentHost = { name: 'lab-1', serverType: ServerType.DOCKER_HOST, dockerConnection: 'AGENT' };
+
+  function render(current: LabTracker, runner: boolean) {
+    consoles = jasmine.createSpyObj<ConsoleService>('ConsoleService', ['openTerminal', 'connectTerminal']);
+    consoles.openTerminal.and.returnValue(NEVER);
+    TestBed.configureTestingModule({
+      imports: [LabConsolePage],
+      providers: [
+        provideRouter([]),
+        { provide: LabTrackersStore, useValue: { byId: () => new Map([['lt1', current]]), displayState: () => () => LabStatus.ACTIVE } },
+        { provide: PlayApiService, useValue: { tracker: () => of(current), challengesForLab: () => of([]), access: () => of({}) } },
+        { provide: AuditService, useValue: { list: () => of({ content: [] }) } },
+        { provide: SessionStore, useValue: { canRun: () => runner, isAdmin: () => runner } },
+        { provide: ConsoleService, useValue: consoles },
+        { provide: XTERM_LOADER, useValue: () => new Promise(() => undefined) },
+      ],
+    });
+    fixture = TestBed.createComponent(LabConsolePage);
+    fixture.componentRef.setInput('trackerId', 'lt1');
+    fixture.detectChanges();
+  }
+
+  const el = () => fixture.nativeElement as HTMLElement;
+  const buttons = (label: string) => Array.from(el().querySelectorAll('button:not([role="tab"])')).filter(b => b.textContent?.trim() === label) as HTMLElement[];
+  const tab = (label: string) => Array.from(el().querySelectorAll('[role="tab"]')).find(b => b.textContent?.trim() === label) as HTMLElement | undefined;
+
+  it('shows the bastion\'s SSH access with its published port', () => {
+    render(copy(agentHost), false);
+    expect(el().textContent).toContain('SSH access');
+    expect(el().textContent).toContain('ssh -p 22004 player@192.168.20.11');
+  });
+
+  it('gives players a terminal on the bastion only', () => {
+    render(copy(agentHost), false);
+    expect(buttons('Terminal').length).toBe(1);
+    buttons('Terminal')[0].click();
+    fixture.detectChanges();
+    expect(tab('Terminal')!.getAttribute('aria-selected')).toBe('true');
+    expect(consoles.openTerminal).toHaveBeenCalledWith('lt1', 'bastion');
+    expect(el().querySelector('[aria-label="Services to open a terminal in"]')).toBeNull();
+  });
+
+  it('lets those who run the lab pick any running service', () => {
+    render(copy(agentHost), true);
+    expect(buttons('Terminal').length).toBe(2);
+    buttons('Terminal')[1].click();
+    fixture.detectChanges();
+    expect(consoles.openTerminal).toHaveBeenCalledWith('lt1', 'jump');
+    const picks = el().querySelector('[aria-label="Services to open a terminal in"]')!;
+    expect(picks.textContent).toContain('bastion');
+    expect(picks.textContent).toContain('jump');
+  });
+
+  it('has no terminal on an SSH host', () => {
+    render(copy({ ...agentHost, dockerConnection: 'SSH' }), true);
+    expect(tab('Terminal')).toBeUndefined();
+    expect(buttons('Terminal').length).toBe(0);
   });
 });

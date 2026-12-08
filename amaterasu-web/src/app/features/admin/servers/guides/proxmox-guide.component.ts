@@ -54,7 +54,7 @@ export function grantsIn(script: string): Grant[] {
         <app-setup-file label="API token for Admin › Servers" text="amaterasu@pve!app=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
         <p class="prose">
           In the web UI instead: Datacenter › Permissions › Users (add <code>amaterasu</code>, realm <code>pve</code>), Roles (the
-          three roles above), Permissions (add each path with its role), then API Tokens › Add, and untick Privilege Separation.
+          four roles above), Permissions (add each path with its role), then API Tokens › Add, and untick Privilege Separation.
         </p>
       </div></li>
 
@@ -101,8 +101,8 @@ export function grantsIn(script: string): Grant[] {
           <dd>The message names the path and privilege. Add it to that path's role (Datacenter › Permissions › Roles). With privilege
             separation on, the token also needs its own permission entries.</dd>
           <dt>A lab fails to start with a 403</dt>
-          <dd>Proxmox wants a privilege for that call that the check does not ask for, e.g. <code>VM.Config.Cloudinit</code> or, on
-            Proxmox 8 and later, <code>SDN.Use</code> on the bridges. Add the privilege named in the error to the role.</dd>
+          <dd>Proxmox wants a privilege for that call that the check does not ask for. Add the privilege named in the error to
+            the role for that path.</dd>
         </dl>
       </div></li>
     </ol>

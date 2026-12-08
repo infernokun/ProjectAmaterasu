@@ -181,6 +181,97 @@ class AgentDockerClientTest {
         assertThat(stats.getWarning()).contains("The Docker daemon did not answer");
     }
 
+    private static final String BASTION_COMPOSE = "services:\n  entry:\n    image: amaterasu-labs/bastion:1.0\n"
+            + "    labels: {amaterasu.bastion: \"true\"}\n";
+    private static final String BASTION_STATUS = """
+            {"project": "t1", "state": "running", "services": [
+              {"name": "t1-entry-1", "state": "running", "service": "entry", "image": "amaterasu-labs/bastion:1.0"}],
+             "bastion": {"service": "entry", "address": "192.168.20.11", "port": 22004,
+                         "labSubnets": ["10.200.3.0/24", "10.200.4.0/24"]}}""";
+
+    @Test
+    void aBastionGetsANewPasswordForAFreshCopyAndKeepsItWhenResumed() {
+        when(aes.encrypt(org.mockito.ArgumentMatchers.anyString())).thenAnswer(call -> "enc:" + call.getArgument(0));
+        when(aes.decrypt(org.mockito.ArgumentMatchers.startsWith("enc:")))
+                .thenAnswer(call -> ((String) call.getArgument(0)).substring(4));
+        String[] sent = new String[1];
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.PUT))
+                .andExpect(jsonPath("$.bastion.user").value("player"))
+                .andExpect(request -> sent[0] = com.jayway.jsonpath.JsonPath.read(
+                        ((org.springframework.mock.http.client.MockClientHttpRequest) request).getBodyAsString(), "$.bastion.password"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/up")).andRespond(withSuccess(BASTION_STATUS, MediaType.APPLICATION_JSON));
+
+        assertThat(client.start(tracker, server, BASTION_COMPOSE).isSuccessful()).isTrue();
+
+        assertThat(sent[0]).matches("[a-z2-9]{4}(-[a-z2-9]{4}){3}");
+        assertThat(tracker.getAccessPassword()).isEqualTo("enc:" + sent[0]);
+        assertThat(tracker.getDockerBastion()).isEqualTo(new com.infernokun.amaterasu.models.DockerBastion(
+                "entry", "192.168.20.11", 22004, "10.200.3.0/24, 10.200.4.0/24", "player"));
+
+        agent.reset();
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.PUT))
+                .andExpect(jsonPath("$.bastion.password").value(sent[0]))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/up")).andRespond(withSuccess(BASTION_STATUS, MediaType.APPLICATION_JSON));
+        assertThat(client.start(tracker, server, BASTION_COMPOSE).isSuccessful()).isTrue();
+        agent.verify();
+
+        agent.reset();
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.DELETE))
+                .andRespond(withSuccess("{\"removed\": true}", MediaType.APPLICATION_JSON));
+        assertThat(client.teardown(tracker, server).isSuccessful()).isTrue();
+        assertThat(tracker.getAccessPassword()).isNull();
+        assertThat(tracker.getDockerBastion()).isNull();
+    }
+
+    @Test
+    void aLabWithoutBastionSendsNoCredentials() {
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.PUT))
+                .andExpect(jsonPath("$.bastion").doesNotExist())
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/up")).andRespond(withSuccess(STATUS, MediaType.APPLICATION_JSON));
+
+        client.start(tracker, server, "services:\n  web:\n    image: nginx:1.27\n");
+
+        agent.verify();
+        assertThat(tracker.getAccessPassword()).isNull();
+        assertThat(tracker.getDockerBastion()).isNull();
+    }
+
+    @Test
+    void aRefreshReadsTheBastionAgain() {
+        tracker.setDockerBastion(new com.infernokun.amaterasu.models.DockerBastion("entry", "10.0.0.1", 22000, null, "analyst"));
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andRespond(withSuccess(BASTION_STATUS, MediaType.APPLICATION_JSON));
+
+        assertThat(client.inspect(tracker, server)).hasValueSatisfying(services -> assertThat(services).hasSize(1));
+        assertThat(tracker.getDockerBastion().accessPort()).isEqualTo(22004);
+        assertThat(tracker.getDockerBastion().username()).isEqualTo("analyst");
+    }
+
+    @Test
+    void theExecSocketCarriesServiceCommandAndUser() {
+        assertThat(AgentDockerClient.execUri(server, "t1", "entry", "", "su - player").toString())
+                .isEqualTo("wss://10.0.0.21:8443/v1/labs/t1/exec?service=entry&cmd=su%20-%20player");
+        assertThat(AgentDockerClient.execUri(server, "t1", "web", "www-data", "/bin/sh").toString())
+                .isEqualTo("wss://10.0.0.21:8443/v1/labs/t1/exec?service=web&cmd=%2Fbin%2Fsh&user=www-data");
+        assertThat(client.authorization(server)).isEqualTo("Bearer agent-token");
+    }
+
+    @Test
+    void anAgentThatCannotIsolateTheHostWarns() {
+        agent.expect(requestTo(BASE + "/v1/health")).andRespond(withSuccess("""
+                {"status": "ok", "agent": {"version": "0.1.0"},
+                 "isolation": {"enabled": true, "enforced": false, "rules": [], "problems": ["INPUT ...: Permission denied"]}}""",
+                MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/stats")).andRespond(withSuccess("{\"totalRam\": 8}", MediaType.APPLICATION_JSON));
+
+        RemoteServerStats stats = client.nodeStats(server);
+
+        assertThat(stats.getStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(stats.getWarning()).contains("not kept off this host").contains("Permission denied");
+    }
+
     @Test
     void anUnknownCopyHasNoContainers() {
         agent.expect(requestTo(BASE + "/v1/labs/t1")).andRespond(withStatus(HttpStatus.NOT_FOUND)

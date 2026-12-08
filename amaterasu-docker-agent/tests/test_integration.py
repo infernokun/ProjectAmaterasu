@@ -64,8 +64,9 @@ networks:
 class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.data = tempfile.mkdtemp(prefix="amaterasu-it-")
+        # Bound on loopback, reported as another address: the mock and NAT case
         self.config = Config(data_dir=self.data, config_dir=self.data, player_address="127.0.0.1",
-                             bastion_ports=(22950, 22999), up_timeout=120)
+                             advertised_address="192.0.2.10", bastion_ports=(22950, 22999), up_timeout=120)
         self.client = TestClient(TestServer(create_app(self.config, TOKEN)))
         await self.client.start_server()
         self.project = "amaterasu-it-" + uuid.uuid4().hex[:8]
@@ -130,6 +131,10 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(inspected[0]["Internal"])
         self.assertFalse(inspected[1]["Internal"])
         self.assertEqual("false", inspected[1]["Options"]["com.docker.network.bridge.enable_ip_masquerade"])
+        self.assertTrue(all(n["Options"]["com.docker.network.bridge.name"].startswith("amlab") for n in inspected))
+        self.assertEqual("192.0.2.10", running["bastion"]["address"])
+        back = next(n for n in inspected if n["Name"].endswith("_back"))
+        self.assertEqual([back["IPAM"]["Config"][0]["Subnet"]], running["bastion"]["labSubnets"])
 
         reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 10)
         self.assertIn(b"hello-from-bastion", await asyncio.wait_for(reader.readline(), 10))

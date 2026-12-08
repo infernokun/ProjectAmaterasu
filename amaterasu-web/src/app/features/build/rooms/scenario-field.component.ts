@@ -30,5 +30,5 @@ export class ScenarioFieldComponent {
 
   protected readonly labelId = `scen-label-${++nextId}`;
   protected readonly helpId = `scen-help-${nextId}`;
-  protected readonly help = 'Markdown. {{address}}, {{username}}, {{subnet}} and {{password}} fill in from the running environment; the password shows as a masked chip.';
+  protected readonly help = 'Markdown. {{address}}, {{port}}, {{username}}, {{subnet}} and {{password}} fill in from the running environment; the password shows as a masked chip.';
 }

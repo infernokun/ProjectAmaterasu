@@ -9,11 +9,15 @@ services:
     restart: unless-stopped
     # Host networking: the agent listens on the management address itself
     network_mode: host
+    # The agent's own isolation rules for lab bridges (AGENT_HOST_FIREWALL)
+    cap_add: [NET_ADMIN]
     environment:
       AGENT_LISTEN: ${AGENT_LISTEN:?set AGENT_LISTEN in .env to this server's management address}
       AGENT_PORT: ${AGENT_PORT:-8443}
       AGENT_PLAYER_ADDRESS: ${AGENT_PLAYER_ADDRESS:?set AGENT_PLAYER_ADDRESS in .env to this server's player address}
       AGENT_BASTION_PORTS: ${AGENT_BASTION_PORTS:-22000-22999}
+      AGENT_ADVERTISED_ADDRESS: ${AGENT_ADVERTISED_ADDRESS:-}
+      AGENT_HOST_FIREWALL: ${AGENT_HOST_FIREWALL:-true}
       AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

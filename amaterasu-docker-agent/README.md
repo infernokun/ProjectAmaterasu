@@ -24,6 +24,11 @@ internet at all. The API, the compose policy and the bastion contract are in [AP
    AGENT_PLAYER_ADDRESS=192.168.20.11  # the host's player-network IP, for bastion ports
    ```
 
+   The example gives the agent `NET_ADMIN` for its [isolation rules](API.md#isolation), which keep lab
+   containers off the host's own services; set `AGENT_HOST_FIREWALL=false` to leave them to the host
+   firewall alone. When players reach the host by another address than the one it binds (NAT, a relay),
+   put that one in `AGENT_ADVERTISED_ADDRESS`.
+
 5. Read the generated token once and enter it, with the address and port 8443, in Admin › Servers:
    `docker compose -f docker-compose.example.yml exec agent cat /config/token`.
    To set your own, put it in `AGENT_TOKEN` or a file named by `AGENT_TOKEN_FILE`.

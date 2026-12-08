@@ -1,6 +1,7 @@
 """Rewrites a lab's compose file for one copy and enforces the agent's policy (see API.md)."""
 
 import copy
+import hashlib
 import ipaddress
 import posixpath
 import re
@@ -9,6 +10,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from .errors import InvalidCompose, PolicyViolation
+from .firewall import BRIDGE_PREFIX
 
 MANAGED = "amaterasu.managed"
 TRACKER = "amaterasu.tracker"
@@ -60,6 +62,11 @@ class Rewrite:
     warnings: list = field(default_factory=list)
     images: list = field(default_factory=list)
     bastion_service: str | None = None
+
+
+def bridge_name(project, network):
+    """The host interface of a copy's network: the firewall's prefix and a hash, within Linux's 15 characters."""
+    return BRIDGE_PREFIX + hashlib.sha256(f"{project}/{network}".encode()).hexdigest()[:10]
 
 
 def valid_project(project):
@@ -380,10 +387,11 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
                 item["file"] = posixpath.join(files_dir, files_path(item["file"]))
             item.pop("name", None)
 
-    if config.isolate_networks and uses_default:
+    if uses_default:
         networks = data.setdefault("networks", {})
         default = networks.get("default") or {}
-        default["internal"] = True
+        if config.isolate_networks:
+            default["internal"] = True
         _add_labels(default, project)
         networks["default"] = default
 
@@ -408,6 +416,9 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
                 networks.append(ACCESS_NETWORK)
             else:
                 networks[ACCESS_NETWORK] = None
+
+    for name, definition in (data.get("networks") or {}).items():
+        definition.setdefault("driver_opts", {})["com.docker.network.bridge.name"] = bridge_name(project, name)
 
     outside = [b for b in binds if not (b + "/").startswith(files_dir + "/")]
     if outside:

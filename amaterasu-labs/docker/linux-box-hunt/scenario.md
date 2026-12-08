@@ -6,10 +6,10 @@ An old archive server is being retired, and the previous admin left keepsakes al
 - Everything is solvable with ordinary commands: `ls`, `find`, `grep`, `cat`, `file`, `base64`, `tar`, `env`, `crontab`, `sort`, `uniq`, `wc`. You do not need root.
 
 ## Getting in
-Use the SSH command on the lab card; it includes the port. You log in as `{{username}}` on `{{address}}`, and the password is {{password}}.
+Use the SSH command on the lab card. You log in as `{{username}}` on `{{address}}`, and the password is {{password}}.
 
 ```bash
-ssh -p <port> {{username}}@{{address}}
+ssh -p {{port}} {{username}}@{{address}}
 cat ~/README.txt
 ```
 

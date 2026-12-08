@@ -21,7 +21,7 @@ docker compose exec amaterasu-docker-mock cat /var/lib/docker/amaterasu-agent/co
 | `MOCK_DOCKER_ADDRESS` | the mock's own address | The address bastions report. Set it to this host's LAN address so the `ssh -p` command the app shows works from other machines |
 | `MOCK_DOCKER_TOKEN` | generated | A fixed token instead of the generated one |
 
-With `MOCK_DOCKER_ADDRESS` set, the inner daemon binds that address without owning it, and `socat` relays the bastion ports the mock receives to it. The agent publishes bastions on the address it reports, so this is needed. The relay works from other machines and from this host itself.
+The agent publishes bastions on every address of the mock (`AGENT_PLAYER_ADDRESS=0.0.0.0`) and reports `MOCK_DOCKER_ADDRESS` (`AGENT_ADVERTISED_ADDRESS`), so the ports this host publishes reach them directly, from other machines and from this host itself.
 
 ## Register it
 

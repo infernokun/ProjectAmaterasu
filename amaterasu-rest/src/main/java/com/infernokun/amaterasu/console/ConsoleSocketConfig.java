@@ -8,7 +8,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
 
-/** The VM console relay, next to the live update socket under /socket-handler/. */
+/** The VM console and container terminal relays, next to the live update socket under /socket-handler/. */
 @Configuration
 @RequiredArgsConstructor
 public class ConsoleSocketConfig implements WebSocketConfigurer {
@@ -16,15 +16,22 @@ public class ConsoleSocketConfig implements WebSocketConfigurer {
     private final ConsoleSessions consoleSessions;
     private final RemoteServerService remoteServerService;
     private final ProxmoxConsoleConnector connector;
+    private final AgentTerminalConnector terminalConnector;
 
     @Bean
     public ConsoleRelayHandler consoleRelayHandler() {
         return new ConsoleRelayHandler(consoleSessions, remoteServerService, connector);
     }
 
+    @Bean
+    public TerminalRelayHandler terminalRelayHandler() {
+        return new TerminalRelayHandler(consoleSessions, remoteServerService, terminalConnector);
+    }
+
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        var registration = registry.addHandler(consoleRelayHandler(), "/socket-handler/console/*");
+        var registration = registry.addHandler(consoleRelayHandler(), "/socket-handler/console/*")
+                .addHandler(terminalRelayHandler(), "/socket-handler/terminal/*");
         if (allowedOrigins.allowsAny()) {
             registration.setAllowedOriginPatterns("*");
         } else {

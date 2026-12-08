@@ -77,6 +77,12 @@ async def handle(request, labs):
                 return
             await ws.send_bytes(data)
 
+    def winch():
+        try:
+            os.kill(process.pid, signal.SIGWINCH)
+        except ProcessLookupError:
+            pass
+
     async def pump_in():
         async for message in ws:
             if message.type == WSMsgType.BINARY:
@@ -92,9 +98,11 @@ async def handle(request, labs):
                     if control["type"] == "resize":
                         try:
                             set_size(master, int(control["cols"]), int(control["rows"]))
-                            # The CLI re-reads the size on SIGWINCH and resizes the exec
-                            os.kill(process.pid, signal.SIGWINCH)
-                        except (KeyError, ValueError, TypeError, ProcessLookupError):
+                            # The CLI re-reads the size on SIGWINCH and resizes the exec; again a moment later,
+                            # since a resize right after connecting can land before the CLI listens for it
+                            winch()
+                            loop.call_later(1, winch)
+                        except (KeyError, ValueError, TypeError, OverflowError, struct.error):
                             pass
                 else:
                     os.write(master, message.data.encode())

@@ -126,7 +126,7 @@ iptables -I INPUT -i docker0 -m conntrack --ctstate NEW -j DROP
 iptables -I INPUT -i br+ -m conntrack --ctstate NEW -j DROP
 ```
 
-The agent already gives bastions an access network that cannot route out (masquerading off). These rules add a second layer, and cover what the agent cannot: the laptop's own addresses on that bridge, which a bastion could otherwise reach.
+The agent already gives bastions an access network that cannot route out (masquerading off), and adds its own rules for the bridges of the labs it runs (`-i amlab+`, see [Isolation](../../amaterasu-docker-agent/API.md#isolation)): lab containers open no connections to the laptop itself or out of their bridges. These rules are the second layer, and cover what the agent does not: which interface may reach the agent's port and the bastion ports, and every other Docker bridge.
 
 To also close everything else on the laptop with ufw (the rules above still apply, since Docker's chains run first):
 

@@ -63,7 +63,7 @@ public final class ScenarioText {
                 - What players need to find or do
 
                 ## Getting in
-                Connect with `ssh {{username}}@{{address}}`. The password is {{password}}.
+                Connect with `ssh -p {{port}} {{username}}@{{address}}`. The password is {{password}}.
 
                 ## Rules
                 - Stay inside the lab network.

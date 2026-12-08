@@ -37,6 +37,24 @@ describe('LabMarkdownComponent', () => {
     expect(el().textContent).toContain('<script>alert(1)</script>');
   });
 
+  it('fills the port of a Docker copy\'s bastion', () => {
+    TestBed.configureTestingModule({
+      imports: [LabMarkdownComponent],
+      providers: [{ provide: PlayApiService, useValue: jasmine.createSpyObj('PlayApiService', ['access']) }],
+    });
+    fixture = TestBed.createComponent(LabMarkdownComponent);
+    fixture.componentRef.setInput('source', 'Run `ssh -p {{port}} {{username}}@{{address}}`; the lab is on {{subnet}}.');
+    fixture.componentRef.setInput('environment', {
+      ...env(LabStatus.ACTIVE), labType: 'DOCKER_COMPOSE',
+      tracker: { id: 't1', labStatus: LabStatus.ACTIVE, dockerBastion: { name: 'bastion', accessAddress: '192.168.20.11',
+        accessPort: 22004, labSubnet: '10.200.3.0/24', username: 'player' } },
+    });
+    fixture.componentRef.setInput('canSeeLogin', true);
+    fixture.detectChanges();
+    expect(el().querySelector('code')!.textContent).toBe('ssh -p 22004 player@192.168.20.11');
+    expect(el().textContent).toContain('10.200.3.0/24');
+  });
+
   it('says when values come while the environment is down', () => {
     render(env(LabStatus.STOPPED), true);
     expect(el().textContent).toContain('The password is available once the environment is running');

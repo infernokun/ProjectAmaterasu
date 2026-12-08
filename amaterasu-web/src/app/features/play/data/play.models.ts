@@ -266,6 +266,8 @@ export interface LabAccess {
   password: string | null;
   /** The bastion's LAN address, null until its guest agent reports it. */
   address: string | null;
+  /** The bastion's SSH port (22 on most VMs, the published port on a Docker copy). */
+  port?: number | null;
   labSubnet: string | null;
   bastion: string | null;
 }

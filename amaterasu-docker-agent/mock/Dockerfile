@@ -2,7 +2,6 @@
 # running on it. Needs privileged; never part of an event install.
 FROM docker:29.9.3-dind
 
-RUN apk add --no-cache socat
 COPY daemon.json /etc/docker/daemon.json
 COPY entrypoint.sh /usr/local/bin/docker-mock-entrypoint
 

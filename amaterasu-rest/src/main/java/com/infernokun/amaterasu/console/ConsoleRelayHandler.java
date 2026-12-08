@@ -64,7 +64,8 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
         String path = session.getUri() != null ? session.getUri().getPath() : "";
         String consoleId = path.substring(path.lastIndexOf('/') + 1);
 
-        Optional<ConsoleSessions.Pending> pending = consoleSessions.claim(consoleId, userId);
+        Optional<ConsoleSessions.Pending> pending = consoleSessions.claim(consoleId, userId)
+                .filter(entry -> entry.terminal() == null);
         if (pending.isEmpty()) {
             session.close(new CloseStatus(CLOSE_NOT_ALLOWED, "This console link expired or is not yours. Open the console again."));
             return;

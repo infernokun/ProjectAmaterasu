@@ -74,11 +74,19 @@ class ProxmoxServiceCheckTest {
         node.expect(requestTo(API + "/access/permissions")).andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
     }
 
+    /** The listing leaves out /sdn/zones/localnetwork unless an ACL sits there, so it is asked for directly. */
+    private void expectSdnUse(boolean held) {
+        node.expect(requestTo(API + "/access/permissions?path=/sdn/zones/localnetwork"))
+                .andRespond(withSuccess(held ? "{\"data\":{\"/sdn/zones/localnetwork\":{\"SDN.Use\":1}}}" : "{\"data\":{}}",
+                        MediaType.APPLICATION_JSON));
+    }
+
     @Test
-    void theRealNodesTokenIsUsableForLabs() {
+    void theRealNodesTokenIsUsableForLabsOnceItMayUseTheBridges() {
         expectVersion();
         expectNodeStatus();
         expectPermissions(ProxmoxFixtures.body("permissions.json"));
+        expectSdnUse(true);
 
         ProxmoxService.NodeCheck check = proxmox.checkNode(server);
 
@@ -86,6 +94,35 @@ class ProxmoxServiceCheckTest {
         assertThat(check.result()).isEqualTo(ServerCheck.ok());
         assertThat(check.version()).isEqualTo("9.2.2");
         assertThat(check.status()).containsKey("memory");
+    }
+
+    @Test
+    void theRealNodesTokenAloneLacksSdnUseForTheLabBridges() {
+        expectVersion();
+        expectNodeStatus();
+        expectPermissions(ProxmoxFixtures.body("permissions.json"));
+        expectSdnUse(false);
+
+        assertThat(proxmox.checkConnection(server)).isEqualTo(ServerCheck.warning(
+                "Can list VMs but can't deploy labs: missing SDN.Use on /sdn/zones/localnetwork"));
+    }
+
+    @Test
+    void beforeProxmox8BridgesNeedNoSdnUse() throws Exception {
+        node.expect(requestTo(API + "/version"))
+                .andRespond(withSuccess("{\"data\":{\"release\":\"7.4\",\"version\":\"7.4-17\"}}", MediaType.APPLICATION_JSON));
+        expectNodeStatus();
+        expectPermissions(permissions(Map.of(
+                "/vms", List.of("VM.Audit", "VM.Clone", "VM.Allocate", "VM.Config.Network", "VM.Config.Options",
+                        "VM.Config.Cloudinit", "VM.PowerMgmt", "VM.Console"),
+                "/nodes/proxmox2", List.of("Sys.Audit", "Sys.Modify"),
+                "/storage", List.of("Datastore.AllocateSpace"))));
+
+        assertThat(proxmox.checkConnection(server)).isEqualTo(ServerCheck.ok());
+        node.verify();
+        assertThat(ProxmoxService.deployPrivileges("pve", "7.4-17")).doesNotContainKey("/sdn/zones/localnetwork");
+        assertThat(ProxmoxService.deployPrivileges("pve", "8.0.3")).containsEntry("/sdn/zones/localnetwork", List.of("SDN.Use"));
+        assertThat(ProxmoxService.deployPrivileges("pve")).containsKey("/sdn/zones/localnetwork");
     }
 
     @Test
@@ -124,10 +161,11 @@ class ProxmoxServiceCheckTest {
                 "/vms", List.of("VM.Audit"),
                 "/nodes/proxmox2", List.of("Sys.Audit"),
                 "/storage", List.of("Datastore.Audit"))));
+        expectSdnUse(false);
 
         assertThat(proxmox.checkConnection(server)).isEqualTo(ServerCheck.warning("Can list VMs but can't deploy labs: missing "
-                + "VM.Clone, VM.Allocate, VM.Config.Network, VM.Config.Options, VM.PowerMgmt, VM.Console on /vms; "
-                + "Datastore.AllocateSpace on /storage; Sys.Modify on /nodes/proxmox2"));
+                + "VM.Clone, VM.Allocate, VM.Config.Network, VM.Config.Options, VM.Config.Cloudinit, VM.PowerMgmt, VM.Console on /vms; "
+                + "Datastore.AllocateSpace on /storage; Sys.Modify on /nodes/proxmox2; SDN.Use on /sdn/zones/localnetwork"));
     }
 
     @Test
@@ -135,19 +173,21 @@ class ProxmoxServiceCheckTest {
         expectVersion();
         expectNodeStatus();
         List<String> everything = List.of("VM.Audit", "VM.Clone", "VM.Allocate", "VM.Config.Network", "VM.Config.Options",
-                "VM.PowerMgmt", "VM.Console", "Datastore.AllocateSpace", "Sys.Audit", "Sys.Modify");
+                "VM.Config.Cloudinit", "VM.PowerMgmt", "VM.Console", "Datastore.AllocateSpace", "Sys.Audit", "Sys.Modify",
+                "SDN.Use");
         // An ACL on /vms replaces what / grants there
         expectPermissions(permissions(Map.of(
                 "/", everything,
                 "/vms", List.of("VM.Audit", "VM.PowerMgmt"),
                 "/nodes/proxmox2", everything,
-                "/storage", everything)));
+                "/storage", everything,
+                "/sdn/zones/localnetwork", everything)));
 
         ServerCheck check = proxmox.checkConnection(server);
 
         assertThat(check.connected()).isTrue();
         assertThat(check.warning()).isEqualTo("Can list VMs but can't deploy labs: missing "
-                + "VM.Clone, VM.Allocate, VM.Config.Network, VM.Config.Options, VM.Console on /vms");
+                + "VM.Clone, VM.Allocate, VM.Config.Network, VM.Config.Options, VM.Config.Cloudinit, VM.Console on /vms");
     }
 
     @Test
@@ -156,6 +196,7 @@ class ProxmoxServiceCheckTest {
         node.expect(requestTo(API + "/nodes/proxmox2/status")).andRespond(withStatus(HttpStatus.FORBIDDEN)
                 .body("{\"data\":null,\"message\":\"Permission check failed (/nodes/proxmox2, Sys.Audit)\\n\"}"));
         expectPermissions(permissions(Map.of("/vms", List.of(), "/nodes/proxmox2", List.of(), "/storage", List.of())));
+        expectSdnUse(false);
 
         assertThat(proxmox.checkConnection(server)).isEqualTo(ServerCheck.failed(
                 "The Proxmox token is missing VM.Audit on /vms; Sys.Audit on /nodes/proxmox2"));
@@ -166,11 +207,13 @@ class ProxmoxServiceCheckTest {
         expectVersion();
         expectNodeStatus();
         expectPermissions(permissions(Map.of(
-                "/vms", List.of("VM.Audit", "VM.Clone", "VM.Allocate", "VM.Config.Network", "VM.Config.Options", "VM.PowerMgmt", "VM.Console"),
+                "/vms", List.of("VM.Audit", "VM.Clone", "VM.Allocate", "VM.Config.Network", "VM.Config.Options",
+                        "VM.Config.Cloudinit", "VM.PowerMgmt", "VM.Console"),
                 "/nodes/proxmox2", List.of("Sys.Audit", "Sys.Modify"))));
         // The value is the propagate flag: 0 still grants the privilege at that path
         node.expect(requestTo(API + "/access/permissions?path=/storage"))
                 .andRespond(withSuccess("{\"data\":{\"/storage\":{\"Datastore.AllocateSpace\":0}}}", MediaType.APPLICATION_JSON));
+        expectSdnUse(true);
 
         assertThat(proxmox.checkConnection(server)).isEqualTo(ServerCheck.ok());
         node.verify();
@@ -181,6 +224,7 @@ class ProxmoxServiceCheckTest {
         expectVersion();
         expectNodeStatus();
         expectPermissions(ProxmoxFixtures.body("permissions.json"));
+        expectSdnUse(true);
 
         RemoteServerStats stats = proxmox.nodeStats(server);
 
@@ -219,6 +263,7 @@ class ProxmoxServiceCheckTest {
         expectNodeStatus();
         expectPermissions(permissions(Map.of("/vms", List.of("VM.Audit"), "/nodes/proxmox2", List.of("Sys.Audit", "Sys.Modify"),
                 "/storage", List.of("Datastore.AllocateSpace"))));
+        expectSdnUse(true);
 
         RemoteServerStats stats = proxmox.nodeStats(server);
 

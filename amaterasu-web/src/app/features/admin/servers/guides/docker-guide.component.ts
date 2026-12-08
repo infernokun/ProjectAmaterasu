@@ -160,7 +160,8 @@ cd /opt/amaterasu-agent && sudo docker compose up -d`,
           Ports Docker publishes skip ufw, because Docker's rules run first, so the bastion rule goes in <code>DOCKER-USER</code>.
           The agent uses host networking, so its rule goes in <code>INPUT</code>. Linux accepts a packet for any of its addresses on
           any interface, so the rules match the interface, not only the address. Containers may not open connections out of Docker
-          or reach the server's own services.
+          or reach the server's own services. The agent adds its own rules for its lab bridges (<code>amlab+</code>);
+          these cover the interfaces and every other Docker bridge.
         </p>
         <app-setup-file path="docker/amaterasu-firewall.sh" installTo="/usr/local/sbin/amaterasu-firewall" />
         <app-setup-file path="docker/amaterasu-firewall.service" installTo="/etc/systemd/system/amaterasu-firewall.service" />

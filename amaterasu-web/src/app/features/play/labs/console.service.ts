@@ -16,6 +16,16 @@ export interface ConsoleSession {
   vmName: string;
 }
 
+/** A one-time terminal into one service of a Docker copy, from POST /api/lab-tracker/{id}/services/{service}/terminal. */
+export interface TerminalSession {
+  sessionId: string;
+  /** The relay's websocket path, under /socket-handler/. */
+  path: string;
+  service: string;
+  /** Who the shell runs as: the bastion's login, or root. */
+  user: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ConsoleService {
   private readonly http = inject(HttpClient);
@@ -31,6 +41,20 @@ export class ConsoleService {
   /** Opens the relay socket for a console session. */
   connect(path: string): WebSocket {
     return new WebSocket(this.socketUrl(path), ['binary']);
+  }
+
+  openTerminal(trackerId: string, service: string): Observable<TerminalSession> {
+    return this.http
+      .post<ApiResponse<TerminalSession>>(
+        `${this.env.settings?.restUrl}/lab-tracker/${trackerId}/services/${encodeURIComponent(service)}/terminal`, {})
+      .pipe(map(response => response.data));
+  }
+
+  /** Opens the relay socket for a terminal session: output arrives as binary, keystrokes go as text. */
+  connectTerminal(path: string): WebSocket {
+    const socket = new WebSocket(this.socketUrl(path));
+    socket.binaryType = 'arraybuffer';
+    return socket;
   }
 
   /** The relay URL with the access token, which the handshake needs like the live update socket. */

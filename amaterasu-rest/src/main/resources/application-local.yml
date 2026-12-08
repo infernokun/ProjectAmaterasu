@@ -65,6 +65,8 @@ amaterasu:
     headroom-gb: ${PLACEMENT_HEADROOM_GB:1}
     # false: copies still spread by free memory, but no start is refused for lack of it
     check-memory: ${PLACEMENT_CHECK_MEMORY:true}
+    # MB a Compose service without a memory limit counts for, per copy
+    docker-service-default-mb: ${PLACEMENT_DOCKER_SERVICE_DEFAULT_MB:256}
 
 logging:
   level:
