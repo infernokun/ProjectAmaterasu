@@ -13,6 +13,9 @@ import com.infernokun.amaterasu.utils.ScenarioText;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.metamodel.mapping.BasicValuedModelPart;
+import org.hibernate.type.SqlTypes;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
@@ -32,6 +35,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 /**
@@ -56,6 +60,7 @@ public class DataMigrations implements ApplicationRunner {
         // Plain SQL on columns the entities no longer map, so it runs on its own first
         transaction.executeWithoutResult(status -> siteWideTeams());
         transaction.executeWithoutResult(status -> widenTextColumns());
+        transaction.executeWithoutResult(status -> refreshEnumChecks());
         transaction.executeWithoutResult(status -> {
             publishExistingLabs();
             publishExistingRooms();
@@ -288,6 +293,51 @@ public class DataMigrations implements ApplicationRunner {
     static final List<List<String>> TEXT_COLUMNS = List.of(List.of("lab", "description"), List.of("team", "description"),
             List.of("ctf_entity", "question"), List.of("ctf_entity", "description"),
             List.of("ctf_entity", "solution_explanation"), List.of("hints", "hint"), List.of("flags", "flag"));
+
+    /**
+     * Schema update creates a check constraint listing an enum's values when it creates the column, and never
+     * refreshes it, so a value added later (a new lab type, a new question type) fails to insert. Rewrites each
+     * such constraint that is missing a current value.
+     */
+    void refreshEnumChecks() {
+        if (!isPostgres()) {
+            return;
+        }
+        Map<String, List<String>> columns = new TreeMap<>();
+        entityManager.getEntityManagerFactory().unwrap(SessionFactoryImplementor.class).getMappingMetamodel()
+                .forEachEntityDescriptor(entity -> entity.forEachAttributeMapping(attribute -> {
+                    if (attribute instanceof BasicValuedModelPart basic
+                            && basic.getJavaType().getJavaTypeClass().isEnum()
+                            && SqlTypes.isCharacterType(basic.getJdbcMapping().getJdbcType().getDdlTypeCode())) {
+                        List<String> values = new ArrayList<>();
+                        for (Object constant : basic.getJavaType().getJavaTypeClass().getEnumConstants()) {
+                            values.add(((Enum<?>) constant).name());
+                        }
+                        columns.put(basic.getContainingTableExpression() + "." + basic.getSelectionExpression(), values);
+                    }
+                }));
+        columns.forEach((key, values) -> {
+            String table = key.substring(0, key.indexOf('.'));
+            String column = key.substring(key.indexOf('.') + 1);
+            String name = table + "_" + column + "_check";
+            List<String> definitions = jdbc.queryForList("SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c"
+                    + " JOIN pg_class t ON t.oid = c.conrelid WHERE c.contype = 'c' AND t.relname = ? AND c.conname = ?",
+                    String.class, table, name);
+            if (definitions.isEmpty() || values.stream().allMatch(value -> definitions.get(0).contains("'" + value + "'"))) {
+                return;
+            }
+            String allowed = values.stream().map(value -> "'" + value + "'").collect(Collectors.joining(", "));
+            jdbc.execute("ALTER TABLE " + table + " DROP CONSTRAINT " + name);
+            jdbc.execute("ALTER TABLE " + table + " ADD CONSTRAINT " + name + " CHECK (" + column + " IN (" + allowed + "))");
+            log.info("Refreshed {} to allow {}", name, values);
+        });
+    }
+
+    private boolean isPostgres() {
+        Boolean postgres = jdbc.execute((java.sql.Connection connection) ->
+                connection.getMetaData().getDatabaseProductName().toLowerCase().contains("postgres"));
+        return Boolean.TRUE.equals(postgres);
+    }
 
     void widenTextColumns() {
         for (List<String> column : TEXT_COLUMNS) {

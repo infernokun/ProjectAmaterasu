@@ -76,7 +76,7 @@ public class AuthenticationService extends BaseService {
             User user = (User) auth.getPrincipal();
             loginAttemptService.recordSuccess(username);
             user.setLastSignIn(Instant.now());
-            user = userRepository.save(user);
+            userRepository.markSignedIn(user.getId(), user.getLastSignIn());
             auditService.recordAs(user.getId(), user.getUsername(), "SIGN_IN", "USER", user.getId(),
                     user.getUsername(), teamIdOf(user), "From " + address);
 
