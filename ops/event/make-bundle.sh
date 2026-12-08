@@ -3,30 +3,32 @@
 # file uses, all profiles but mock, saved into images.tar, plus the compose file, .env.example,
 # ops/ and VERSION), its .sha256, and a copy of amaterasu.sh to install it with.
 #
-#   ops/event/make-bundle.sh SHA [--build] [--lab-server] [--dry-run] [--out DIR]
+#   ops/event/make-bundle.sh SHA [--build] [--lab-server] [--host-os KEY,...] [--dry-run] [--out DIR]
 #
 # SHA is a 7-character commit of main that GitLab CI built and deployed: rest and web come from
 # registry.local.infernokun.com/infernokun/project-amaterasu/amaterasu-<service>:<sha> (docker login
 # there first). --build builds them from this checkout instead (SHA defaults to HEAD).
-# --lab-server also packs what Docker lab servers need into lab-server/: the Docker packages for
-# Debian 13 (fetch-packages.sh), the agent image built from amaterasu-docker-agent, the lab images from
-# amaterasu-labs/make-images.sh and the setup files, which setup-host.sh installs. The setup files live in
+# --lab-server also packs what Docker lab servers need into lab-server/: the Docker packages for each
+# --host-os (fetch-packages.sh --list shows the keys; default ubuntu-26.04, which Kubuntu uses too), the
+# agent image built from amaterasu-docker-agent, the lab images from amaterasu-labs/make-images.sh and
+# the setup files, which setup-host.sh installs. The setup files live in
 # amaterasu-web/src/assets/server-setup/docker, where the web app serves them in its server guide.
 set -euo pipefail
 
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 REGISTRY=${REGISTRY:-registry.local.infernokun.com}
 NAMESPACE=${NAMESPACE:-infernokun/project-amaterasu}
-TAG='' BUILD=false LAB_SERVER=false DRY=false OUT=$PWD
+TAG='' BUILD=false LAB_SERVER=false HOST_OS=ubuntu-26.04 DRY=false OUT=$PWD
 
 die() { echo "make-bundle: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case $1 in
     --build) BUILD=true ;;
     --lab-server) LAB_SERVER=true ;;
+    --host-os) HOST_OS=${2:?--host-os needs keys, e.g. ubuntu-26.04,el-10}; shift ;;
     --dry-run) DRY=true ;;
     --out) OUT=${2:?--out needs a directory}; shift ;;
-    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$TAG" ] || die "one sha only"; TAG=$1 ;;
   esac
@@ -39,7 +41,7 @@ if $BUILD; then
   [ -z "$(git -C "$SRC" status --porcelain -- amaterasu-rest amaterasu-web)" ] \
     || echo "make-bundle: warning, amaterasu-rest or amaterasu-web has uncommitted changes; they go in as $TAG" >&2
 fi
-[ -n "$TAG" ] || die "usage: $0 SHA [--build] [--lab-server] [--dry-run] [--out DIR]"
+[ -n "$TAG" ] || die "usage: $0 SHA [--build] [--lab-server] [--host-os KEY,...] [--dry-run] [--out DIR]"
 [[ $TAG =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || die "bad tag '$TAG'"
 
 # An empty env file, so a developer's .env (profiles, tags) cannot change the list
@@ -60,7 +62,12 @@ name=amaterasu-$TAG
 setup=$SRC/amaterasu-web/src/assets/server-setup/docker
 files=(docker-compose.yml .env.example ops)
 agent_image=amaterasu-docker-agent:$TAG
+IFS=, read -r -a host_os <<< "$HOST_OS"
 if $LAB_SERVER; then
+  known=$("$setup/fetch-packages.sh" --list | cut -f1)
+  for os in "${host_os[@]}"; do
+    grep -qx -- "$os" <<< "$known" || die "unknown --host-os $os; one of: $(tr '\n' ' ' <<< "$known")"
+  done
   [ -f "$SRC/amaterasu-docker-agent/Dockerfile" ] || die "--lab-server needs amaterasu-docker-agent/ in this checkout"
   [ -x "$SRC/amaterasu-labs/make-images.sh" ] || die "--lab-server needs amaterasu-labs/ in this checkout"
 fi
@@ -73,7 +80,9 @@ if $LAB_SERVER; then
   echo "lab server: $agent_image (built here from amaterasu-docker-agent)"
   "$SRC/amaterasu-labs/make-images.sh" --list | sed 's/^/lab server: /'
   echo "lab server: setup files from ${setup#"$SRC"/}"
-  "$setup/fetch-packages.sh" --dry-run --out lab-server/debs | sed 's/^/lab server: /'
+  for os in "${host_os[@]}"; do
+    "$setup/fetch-packages.sh" --dry-run --os "$os" --out "lab-server/packages/$os" | sed 's/^/lab server: /'
+  done
 fi
 $DRY && exit 0
 
@@ -107,7 +116,9 @@ if $LAB_SERVER; then
   docker save -o "$lab/agent-image.tar" "$agent_image"
   echo "$agent_image" > "$lab/agent-image.txt"
   "$SRC/amaterasu-labs/make-images.sh" --save "$lab/lab-images.tar"
-  "$setup/fetch-packages.sh" --out "$lab/debs"
+  for os in "${host_os[@]}"; do
+    "$setup/fetch-packages.sh" --os "$os" --out "$lab/packages/$os"
+  done
   cp -R "$setup" "$lab/setup"
 fi
 tar -C "$work" -czf "$OUT/$name.tar.gz.part" "$name"

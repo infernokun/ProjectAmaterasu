@@ -375,7 +375,7 @@ covered by either: lab networks have no IPv6.
 
 ## Host requirements
 
-- Debian 13 with Docker Engine and the Compose plugin; images preloaded.
+- Linux (Ubuntu, Debian, Fedora, RHEL-like or Alpine) with Docker Engine and the Compose plugin; images preloaded.
 - `/etc/docker/daemon.json` must keep Docker's networks clear of the event's management and player
   networks (192.168.10.0/24 and 192.168.20.0/24), for example:
 

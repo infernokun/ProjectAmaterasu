@@ -1,0 +1,16 @@
+# /etc/netplan/60-amaterasu.yaml on Ubuntu Server: management untagged (VLAN 10) and the player
+# network tagged as VLAN 20, on one cable. Desktop flavours (Kubuntu) use NetworkManager instead.
+# CHANGE-ME: enp1s0 is the wired interface (ip -br link), and the addresses are this server's.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    enp1s0:
+      dhcp4: false
+      dhcp6: false
+      addresses: [192.168.10.11/24]
+  vlans:
+    enp1s0.20:
+      id: 20
+      link: enp1s0
+      addresses: [192.168.20.11/24]

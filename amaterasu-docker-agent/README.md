@@ -5,9 +5,10 @@ SSH: it runs one Compose project per copy, reports the host's stats and loaded i
 terminal into a container. It never pulls or builds: images are loaded ahead of time, so it works with no
 internet at all. The API, the compose policy and the bastion contract are in [API.md](API.md).
 
-## Host setup (Debian 13)
+## Host setup (Ubuntu, Debian, Fedora, RHEL or Alpine)
 
-1. Install Docker Engine and the Compose plugin from the offline packages.
+1. Install Docker Engine and the Compose plugin from the offline packages ([ops/docker-host](../ops/docker-host/README.md)
+   has the steps for each system, and `setup-host.sh` that does them all).
 2. Keep Docker's networks out of the event's management and player networks, in
    `/etc/docker/daemon.json`, then `systemctl restart docker`:
 
