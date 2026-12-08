@@ -29,9 +29,17 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import org.modelmapper.ModelMapper;
 
+import com.infernokun.amaterasu.exceptions.AnswerRateLimitException;
+import com.infernokun.amaterasu.models.enums.FlagType;
+import com.infernokun.amaterasu.services.alt.AnswerThrottle;
+import com.infernokun.amaterasu.services.alt.MemoryAttemptCounter;
+
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -66,7 +74,8 @@ class FlagServiceTest {
     @BeforeEach
     void setUp() {
         flagService = new FlagService(ctfEntityService, userService, ctfAnswerService, flagRepository,
-                new ModelMapper(), roomUserService, roomService, events, auditService, currentUser, teamResolver);
+                new ModelMapper(), roomUserService, roomService, events, auditService, currentUser, teamResolver,
+                new AnswerThrottle(new MemoryAttemptCounter(Clock.systemUTC())));
 
         user = new User();
         user.setId("user1");
@@ -221,5 +230,85 @@ class FlagServiceTest {
         when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.empty());
         flagService.addAnsweredCTFEntity("user1", request("wrong"), false);
         verify(events).publishEvent(new RoomActivityEvent("room1"));
+    }
+
+    @Test
+    void refusesAnswersOutsideTheLabClockAndWhilePaused() {
+        room.setOpensAt(Instant.now().plusSeconds(3600));
+        assertThatThrownBy(() -> flagService.addAnsweredCTFEntity("user1", request("flag"), true))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("This lab opens at");
+
+        room.setOpensAt(Instant.now().minusSeconds(3600));
+        room.setClosesAt(Instant.now().minusSeconds(60));
+        assertThatThrownBy(() -> flagService.addAnsweredCTFEntity("user1", request("flag"), true))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("This lab closed at");
+
+        room.setClosesAt(null);
+        room.setSubmissionsPaused(true);
+        assertThatThrownBy(() -> flagService.addAnsweredCTFEntity("user1", request("flag"), true))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("paused");
+        verify(ctfAnswerService, never()).saveAnsweredCTFEntity(any());
+    }
+
+    @Test
+    void refusesAQuestionUntilItsPrerequisitesAreSolved() {
+        CTFEntity before = new CTFEntity();
+        before.setId("q0");
+        before.setQuestion("Recon");
+        before.setRoom(room);
+        challenge.setRelatedChallengeIds(new ArrayList<>(List.of("q0")));
+        when(ctfEntityService.findCTFEntitiesByRoomId("room1")).thenReturn(List.of(before, challenge));
+        when(ctfAnswerService.solvedIds(roomUser, room)).thenReturn(Set.of());
+
+        assertThatThrownBy(() -> flagService.addAnsweredCTFEntity("user1", request("flag"), true))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Solve Recon first");
+
+        when(ctfAnswerService.solvedIds(roomUser, room)).thenReturn(Set.of("q0"));
+        when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.empty());
+        flagService.addAnsweredCTFEntity("user1", request("flag"), true);
+        assertThat(roomUser.getPoints()).isEqualTo(50);
+    }
+
+    @Test
+    void rateLimitedAnswersAreRefusedBeforeTheyCount() {
+        room.setAnswersPerMinute(2);
+        Flag flag = new Flag();
+        flag.setFlag("right");
+        when(flagRepository.getFlagsByCtfEntityId("q1")).thenReturn(List.of(flag));
+        when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.empty());
+
+        flagService.submit("user1", request("wrong"));
+        flagService.submit("user1", request("wrong"));
+        assertThatThrownBy(() -> flagService.submit("user1", request("right")))
+                .isInstanceOf(AnswerRateLimitException.class)
+                .satisfies(error -> assertThat(((AnswerRateLimitException) error).getRetryAfterSeconds()).isBetween(1L, 60L));
+        verify(ctfAnswerService, times(2)).saveAnsweredCTFEntity(any());
+    }
+
+    @Test
+    void noRateLimitWhenTheLabHasNone() {
+        room.setAnswersPerMinute(0);
+        when(flagRepository.getFlagsByCtfEntityId("q1")).thenReturn(List.of());
+        when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.empty());
+        for (int i = 0; i < 15; i++) {
+            flagService.submit("user1", request("wrong"));
+        }
+        verify(ctfAnswerService, times(15)).saveAnsweredCTFEntity(any());
+    }
+
+    @Test
+    void regexFlagsAreCheckedLikeStaticOnes() {
+        room.setSurroundTag("AMA{x}");
+        Flag pattern = new Flag();
+        pattern.setFlag("user-\\d{3}");
+        pattern.setType(FlagType.REGEX);
+        pattern.setCaseSensitive(true);
+        pattern.setSurroundWithTag(true);
+        when(flagRepository.getFlagsByCtfEntityId("q1")).thenReturn(List.of(pattern));
+
+        assertThat(flagService.validateFlag(request(" user-042 "))).isTrue();
+        assertThat(flagService.validateFlag(request("AMA{user-042}"))).isTrue();
+        assertThat(flagService.validateFlag(request("USER-042"))).isFalse();
+        assertThat(flagService.validateFlag(request("user-0420"))).isFalse();
     }
 }

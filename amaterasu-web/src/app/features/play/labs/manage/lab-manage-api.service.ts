@@ -4,7 +4,7 @@ import { Observable, map } from 'rxjs';
 import { ApiResponse } from '../../../../models/api-response.model';
 import { EnvironmentService } from '../../../../services/environment.service';
 import {
-  Accepted, ActivityItem, Credited, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, ResetResult,
+  Accepted, ActivityItem, Credited, LabControls, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, ResetResult,
   SubmissionPage, SubmissionQuery, TeamCandidate, TeamMode,
 } from './lab-manage.models';
 
@@ -115,5 +115,19 @@ export class LabManageApi {
 
   reset(labId: string, body: { userId: string; questionId?: string | null; reason: string }): Observable<{ data: ResetResult; message: string }> {
     return this.withMessage(this.http.post<ApiResponse<ResetResult>>(this.url(labId, '/manage/reset'), { ...body, confirm: true }));
+  }
+
+  /** Whether submissions are paused, and the lab's clock, freeze and answer rate. */
+  controls(labId: string): Observable<LabControls> {
+    return this.data(this.http.get<ApiResponse<LabControls>>(this.url(labId, '/manage/controls')));
+  }
+
+  pause(labId: string, paused: boolean): Observable<{ data: LabControls; message: string }> {
+    return this.withMessage(this.http.put<ApiResponse<LabControls>>(this.url(labId, '/manage/pause'), { paused }));
+  }
+
+  /** Freezes what players see of the scoreboard at a time (ISO), or unfreezes it with null. */
+  freeze(labId: string, freezeAt: string | null): Observable<{ data: LabControls; message: string }> {
+    return this.withMessage(this.http.put<ApiResponse<LabControls>>(this.url(labId, '/manage/freeze'), { freezeAt }));
   }
 }

@@ -39,6 +39,12 @@ public class RedisAttemptCounter implements AttemptCounter {
     }
 
     @Override
+    public Duration remaining(String key) {
+        Long millis = redis.getExpire(PREFIX + key, java.util.concurrent.TimeUnit.MILLISECONDS);
+        return millis == null || millis <= 0 ? Duration.ZERO : Duration.ofMillis(millis);
+    }
+
+    @Override
     public void reset(String key) {
         redis.delete(PREFIX + key);
     }

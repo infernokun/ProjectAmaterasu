@@ -150,7 +150,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, "/api/room/**").hasAnyRole(authors)
                         .requestMatchers(HttpMethod.DELETE, "/api/room/**").hasAnyRole(authors)
                         .requestMatchers(HttpMethod.POST, "/api/room/add-points/**").hasAnyRole(admin, FACILITATOR.name())
-                        .requestMatchers(HttpMethod.POST, "/api/ctf-entity", "/api/ctf-entity/batch").hasAnyRole(authors)
+                        .requestMatchers(HttpMethod.POST, "/api/ctf-entity", "/api/ctf-entity/batch", "/api/ctf-entity/test-answer")
+                                .hasAnyRole(authors)
                         .requestMatchers(HttpMethod.PUT, "/api/ctf-entity/**").hasAnyRole(authors)
                         .requestMatchers(HttpMethod.DELETE, "/api/ctf-entity/**").hasAnyRole(authors)
                         // Raw challenge lists are for authors; players get questions from the lab overview

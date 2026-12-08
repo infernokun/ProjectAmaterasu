@@ -22,6 +22,8 @@ import { NEW_ID, RoomEditorStore, scheduleLabel } from './room-editor.store';
 import { DIFFICULTIES, wrapperParts } from './difficulties';
 import { ChallengeFormComponent } from './challenge-form.component';
 import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from './scenario-field.component';
+import { LabRulesFieldsComponent } from './lab-rules-fields.component';
+import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem } from './lab-rules';
 
 export { DIFFICULTIES, wrapperParts } from './difficulties';
 
@@ -30,7 +32,7 @@ export { DIFFICULTIES, wrapperParts } from './difficulties';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, CdkDropList, CdkDrag, CdkDragHandle, CdkDragPlaceholder, MatMenuModule, IconComponent,
     EmptyStateComponent, SkeletonComponent, MarkdownComponent, LabBuilderPage, ScenarioCardComponent, ChallengeFormComponent,
-    ScenarioFieldComponent],
+    ScenarioFieldComponent, LabRulesFieldsComponent],
   providers: [RoomEditorStore],
   templateUrl: './room-editor.page.html',
   styleUrl: './room-editor.page.scss',
@@ -80,9 +82,11 @@ export class RoomEditorPage {
   protected readonly envMode = linkedSignal<EnvironmentMode>(() => this.store.room()?.environmentMode ?? 'NONE');
   protected readonly envId = linkedSignal(() => this.store.room()?.environmentId ?? '');
   protected readonly teamCredit = linkedSignal<TeamCredit>(() => this.store.room()?.teamCredit ?? 'SEE_TEAMMATES');
+  protected readonly rules = linkedSignal<RulesDraft>(() => rulesDraft(this.store.room()));
+  protected readonly rulesDirty = computed(() => !!this.store.room() && rulesChanged(this.rules(), this.store.room()));
   protected readonly roomDirty = computed(() => {
     const room = this.store.room();
-    return !!room && (this.roomName().trim() !== room.name || this.roomTag().trim() !== room.surroundTag
+    return !!room && (this.rulesDirty() || this.roomName().trim() !== room.name || this.roomTag().trim() !== room.surroundTag
       || this.scenario().trim() !== room.scenario.trim() || this.adminScenario().trim() !== room.adminScenario.trim()
       || this.envMode() !== room.environmentMode
       || (this.envMode() !== 'NONE' && this.envId() !== (room.environmentId ?? ''))
@@ -97,7 +101,7 @@ export class RoomEditorPage {
     if (!this.roomName().trim()) return 'Give the lab a name.';
     if (!this.scenario().trim()) return 'Write the scenario players read first.';
     if (this.envMode() !== 'NONE' && !this.envId()) return 'Pick the environment players work in.';
-    return null;
+    return this.rulesDirty() ? rulesProblem(this.rules()) : null;
   });
   protected readonly envModes: { value: EnvironmentMode; label: string; help: string }[] = [
     { value: 'NONE', label: 'No environment', help: 'A plain CTF. Players see No setup needed.' },
@@ -333,6 +337,7 @@ export class RoomEditorPage {
       ...(adminScenario !== (this.store.room()?.adminScenario ?? '').trim() ? { adminScenario } : {}),
       environmentMode: mode, ...(mode === 'NONE' ? {} : { environmentId: this.envId() }),
       teamCredit: this.teamCredit(),
+      ...(this.rulesDirty() ? { rules: rulesFrom(this.rules()) } : {}),
     };
   }
 

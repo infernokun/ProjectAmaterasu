@@ -10,4 +10,9 @@ public interface AttemptCounter {
     long count(String key);
 
     void reset(String key);
+
+    /** Time left in the key's current window; zero when there is none. */
+    default Duration remaining(String key) {
+        return Duration.ZERO;
+    }
 }

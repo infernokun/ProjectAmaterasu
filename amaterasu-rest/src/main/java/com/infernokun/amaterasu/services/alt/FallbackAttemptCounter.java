@@ -38,6 +38,11 @@ public class FallbackAttemptCounter implements AttemptCounter {
     }
 
     @Override
+    public Duration remaining(String key) {
+        return Duration.ofMillis(call(counter -> counter.remaining(key).toMillis()));
+    }
+
+    @Override
     public void reset(String key) {
         call(counter -> {
             counter.reset(key);

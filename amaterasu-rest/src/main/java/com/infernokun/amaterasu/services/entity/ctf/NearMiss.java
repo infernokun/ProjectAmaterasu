@@ -32,6 +32,8 @@ public final class NearMiss {
         String[] wrapper = FlagService.wrapperParts(surroundTag);
         return flags.stream()
                 .filter(flag -> flag.getFlag() != null && !flag.getFlag().isBlank())
+                // A pattern has no single spelling to be near
+                .filter(flag -> flag.effectiveType() == com.infernokun.amaterasu.models.enums.FlagType.STATIC)
                 .filter(flag -> !FlagService.accepts(flag, submitted, surroundTag))
                 .map(flag -> check(submitted, flag, wrapper))
                 .flatMap(Optional::stream)

@@ -69,8 +69,20 @@ export class ChallengeDetailComponent {
   /** A teammate's solve counts for the viewer when the lab shares solves. */
   protected readonly teamSolved = computed(() => !this.challenge().solved && this.store.sharedSolves()
     && (this.challenge().solvedByTeammates?.length ?? 0) > 0);
+  /** Questions to solve before this one opens. */
+  protected readonly requires = computed(() => this.challenge().requires ?? []);
+  protected readonly requiresLabel = computed(() => this.requires().map(r => r.title).join(' and '));
+  /** Why the lab takes no answers right now, if it does not. */
+  protected readonly labBlock = computed(() => {
+    const room = this.store.overview()?.room;
+    if (!room) return null;
+    if (room.phase === 'CLOSED') return `This lab closed ${dateTime(room.closesAt)}. Answers are no longer accepted.`;
+    if (room.phase === 'UPCOMING') return `Answers open with the lab ${dateTime(room.opensAt)}.`;
+    if (room.submissionsPaused) return 'Submissions are paused. Answers are not accepted until the facilitators resume them.';
+    return null;
+  });
   protected readonly canAnswer = computed(() =>
-    this.challenge().state === 'OPEN' && !this.challenge().solved && !this.teamSolved() && !this.outOfAttempts());
+    this.challenge().state === 'OPEN' && !this.challenge().solved && !this.teamSolved() && !this.outOfAttempts() && !this.labBlock());
   protected readonly attemptsLabel = computed(() => {
     const { attempts, maxAttempts } = this.challenge();
     return maxAttempts ? `${attempts} of ${maxAttempts} attempts used` : `${attempts} ${attempts === 1 ? 'attempt' : 'attempts'} so far`;

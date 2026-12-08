@@ -211,6 +211,7 @@
   }
 
   &.locked { cursor: default; }
+  &.locked.after { cursor: pointer; }
 }
 
 .tile-top {
@@ -256,6 +257,13 @@
   align-items: center;
   gap: 8px;
   font-size: var(--fs-sm);
+}
+
+.tile-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tile-pts {

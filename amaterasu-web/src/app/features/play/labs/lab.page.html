@@ -14,6 +14,10 @@
           @if (o.room.surroundTag) {
             <span class="tag mono" title="Flags look like this">{{ o.room.surroundTag }}</span>
           }
+          <app-lab-clock [room]="o.room" (phaseChange)="store.reload()" />
+          @if (o.room.frozen && o.room.freezeAt) {
+            <span class="tag" title="Standings and solve counts show as they were then">Scoreboard frozen at {{ fmt.clock(o.room.freezeAt) }}</span>
+          }
         </div>
         <h1 class="h1 lab-title" id="lab-h" tabindex="-1">{{ o.room.name }}</h1>
         @if (byline()) {
@@ -45,6 +49,14 @@
       <div class="lab-pane stack">
         @if (o.environment; as env) {
           <app-environment-bar [labId]="o.room.id" [environment]="env" (changed)="store.setEnvironment($event)" />
+        }
+
+        @if (o.room.submissionsPaused) {
+          <div class="banner warn" role="status"><app-icon name="pause" /><div><strong>Submissions are paused.</strong> Answers are not accepted until the facilitators resume them.</div></div>
+        } @else if (o.room.phase === 'CLOSED') {
+          <div class="banner" role="status"><app-icon name="clock" /><div>This lab closed {{ fmt.dateTime(o.room.closesAt) }}. Answers are no longer accepted.</div></div>
+        } @else if (o.room.phase === 'UPCOMING' && o.challenges.length) {
+          <div class="banner" role="status"><app-icon name="clock" /><div>Players see these questions when the lab opens {{ fmt.dateTime(o.room.opensAt) }}.</div></div>
         }
 
         <nav class="tabs sections" aria-label="Lab sections">
@@ -122,9 +134,10 @@
                       @let parts = partsOf(item.category);
                       @let mate = !item.done && item.solvedByTeammates.length > 0;
                       @let locked = item.state === 'LOCKED';
-                      <button type="button" class="tile" [class.solved]="item.done" [class.mate]="mate" [class.locked]="locked"
+                      @let after = item.requires?.length ? 'After ' + item.requires![0].title + (item.requires!.length > 1 ? ' +' + (item.requires!.length - 1) : '') : null;
+                      <button type="button" class="tile" [class.solved]="item.done" [class.mate]="mate" [class.locked]="locked" [class.after]="!!after"
                               [class.closed]="item.state === 'EXPIRED'" (click)="pick(item.id)"
-                              [attr.aria-label]="item.title + ', ' + item.points + ' points' + (item.done ? ', solved' : locked ? ', not open yet' : '')">
+                              [attr.aria-label]="item.title + ', ' + item.points + ' points' + (item.done ? ', solved' : after ? ', ' + after : locked ? ', not open yet' : '')">
                         <span class="tile-top">
                           <span class="tile-sub">{{ parts.sub ?? (item.difficulty | titlecase) }}</span>
                           @if (item.difficulty) {
@@ -136,7 +149,7 @@
                         <strong class="tile-title">{{ item.title }}</strong>
                         <span class="tile-foot">
                           <span class="num tile-pts">{{ item.points }}</span>
-                          <span class="muted">{{ locked ? 'Not open yet' : item.state === 'EXPIRED' ? 'Closed' : mate ? 'by ' + item.solvedByTeammates[0] : item.solves + (item.solves === 1 ? ' solve' : ' solves') }}</span>
+                          <span class="muted tile-note">{{ after ? after : locked ? 'Not open yet' : item.state === 'EXPIRED' ? 'Closed' : mate ? 'by ' + item.solvedByTeammates[0] : item.solves + (item.solves === 1 ? ' solve' : ' solves') }}</span>
                         </span>
                         @if (item.done) {
                           <span class="tile-check" aria-hidden="true"><app-icon name="check" size="sm" /></span>
@@ -150,6 +163,8 @@
               } @empty {
                 <section class="card"><app-empty-state icon="search" title="No questions match" message="Clear the search or show all questions." /></section>
               }
+            } @else if (o.room.phase === 'UPCOMING') {
+              <section class="card"><app-empty-state icon="clock" [title]="'Opens ' + fmt.dateTime(o.room.opensAt)" message="The questions show here when the lab opens." /></section>
             } @else {
               <section class="card"><app-empty-state icon="flag" title="No questions yet" message="Questions show here as soon as the lab's authors publish them." /></section>
             }

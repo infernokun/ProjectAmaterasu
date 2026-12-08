@@ -7,6 +7,17 @@ import { EnvironmentService } from '../../../services/environment.service';
 
 export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM';
 export type TeamCredit = 'SEE_TEAMMATES' | 'SHARED_SOLVES';
+/** STATIC matches the text; REGEX matches the whole answer against a pattern. */
+export type FlagType = 'STATIC' | 'REGEX';
+
+/** A lab's clock, scoreboard freeze and answer rate, saved as a whole. Times are ISO instants; null is no limit. */
+export interface RoomRules {
+  opensAt: string | null;
+  closesAt: string | null;
+  freezeAt: string | null;
+  /** 0 or null lets players answer as fast as they like. */
+  answersPerMinute: number | null;
+}
 
 /** A lab as authors edit it. It is stored as a room; its environment is a lab definition. */
 export interface AuthorRoom {
@@ -23,6 +34,11 @@ export interface AuthorRoom {
   teamCredit: TeamCredit;
   /** Drafts are only seen by authors and the lab's facilitators. */
   published: boolean;
+  opensAt?: string | null;
+  closesAt?: string | null;
+  freezeAt?: string | null;
+  answersPerMinute?: number | null;
+  submissionsPaused?: boolean;
 }
 
 /** Fields a lab edit can send; left out ones stay as they are. */
@@ -36,6 +52,8 @@ export interface RoomChanges {
   environmentId?: string | null;
   teamCredit?: TeamCredit;
   published?: boolean;
+  /** Replaces the clock, freeze and answer rate. */
+  rules?: RoomRules;
 }
 
 export interface AuthorFlag {
@@ -43,6 +61,8 @@ export interface AuthorFlag {
   caseSensitive: boolean;
   surroundWithTag: boolean;
   weight: number;
+  /** STATIC when left out. */
+  type?: FlagType;
 }
 
 export interface AuthorHint {
@@ -92,6 +112,8 @@ export interface AuthorChallenge {
   attemptCount: number;
   /** Names of lab files players download for it. */
   attachments: string[];
+  /** Questions in the lab to solve before this one opens. */
+  requires?: string[];
 }
 
 /** A file players download from a lab, without its bytes. */
@@ -211,6 +233,12 @@ export class AuthoringService {
     return this.http.delete(this.url(`/room/${roomId}/files/${fileId}`));
   }
 
+  /** Tries an answer against flags being edited, as answering would; an invalid regex is an error. */
+  testAnswer(roomId: string | null, flags: AuthorFlag[], answer: string): Observable<{ matches: boolean; flagIndex: number | null }> {
+    return this.http.post<ApiResponse<{ matches: boolean; flagIndex: number | null }>>(this.url('/ctf-entity/test-answer'),
+      { roomId, answer, flags }).pipe(map(r => r.data));
+  }
+
   /** Adds challenges in one request; each one needs `room: { id }`. */
   importChallenges(challenges: object[]): Observable<number> {
     return this.http.post<ApiResponse<unknown[]>>(this.url('/ctf-entity/batch'), challenges).pipe(map(r => (r.data ?? []).length));
@@ -233,6 +261,8 @@ function writable(challenge: AuthorChallenge) {
     attachments: challenge.attachments,
     flags: challenge.flags,
     hints: challenge.hints,
+    // Left out, the API keeps what the question has
+    ...(challenge.requires ? { relatedChallengeIds: challenge.requires } : {}),
   };
 }
 
@@ -243,6 +273,11 @@ export function toRoom(raw: any): AuthorRoom {
     environmentId: raw.environmentId ?? null,
     teamCredit: raw.teamCredit ?? 'SEE_TEAMMATES',
     published: raw.published !== false,
+    opensAt: raw.opensAt ?? null,
+    closesAt: raw.closesAt ?? null,
+    freezeAt: raw.freezeAt ?? null,
+    answersPerMinute: raw.answersPerMinute ?? null,
+    submissionsPaused: raw.submissionsPaused === true,
   };
 }
 
@@ -264,6 +299,7 @@ export function toChallenge(raw: any): AuthorChallenge {
     author: raw.author ?? null,
     flags: (raw.flags ?? []).map((flag: any) => ({
       flag: flag.flag ?? '', caseSensitive: flag.caseSensitive !== false, surroundWithTag: !!flag.surroundWithTag, weight: flag.weight ?? 1,
+      ...(flag.type === 'REGEX' ? { type: 'REGEX' as const } : {}),
     })),
     hints: [...(raw.hints ?? [])]
       .sort((a: any, b: any) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
@@ -271,5 +307,6 @@ export function toChallenge(raw: any): AuthorChallenge {
     solveCount: raw.solveCount ?? 0,
     attemptCount: raw.attemptCount ?? 0,
     attachments: raw.attachments ?? [],
+    requires: raw.relatedChallengeIds ?? [],
   };
 }

@@ -15,6 +15,7 @@ import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { FeedKind } from '../../play/data/play.models';
+import { ManageControlsComponent } from '../../play/labs/manage/manage-controls.component';
 import { AwardDialogComponent, AwardDialogData, AwardResult } from './award-dialog.component';
 import { FeedFilter, LiveStore } from './live.store';
 
@@ -22,7 +23,7 @@ import { FeedFilter, LiveStore } from './live.store';
 @Component({
   selector: 'app-live-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent],
+  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, ManageControlsComponent],
   providers: [LiveStore],
   templateUrl: './live.page.html',
   styleUrl: './live.page.scss',

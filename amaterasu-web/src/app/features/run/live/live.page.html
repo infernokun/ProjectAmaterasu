@@ -31,6 +31,8 @@
     </div>
   </header>
 
+  <app-manage-controls [labId]="live.roomId" />
+
   <div class="kpis">
     <div class="card"><div class="kpi-label">Solves, last 15 min</div><div class="kpi-val">{{ live.solvesRecent }}</div><div class="kpi-note">{{ live.solvesTotal }} in total</div></div>
     <div class="card"><div class="kpi-label">Team labs running</div><div class="kpi-val">{{ store.labsRunning() }} / {{ store.trackers().length }}</div>

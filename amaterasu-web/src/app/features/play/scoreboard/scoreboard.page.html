@@ -10,7 +10,11 @@
     <div>
       <h1 class="h1">Scoreboard</h1>
       <p class="sub">{{ s.roomName }} · {{ s.players.length }} {{ s.players.length === 1 ? 'player' : 'players' }} on {{ s.teams.length }} {{ s.teams.length === 1 ? 'team' : 'teams' }} ·
-        <span class="hr-note live"><span class="pill-dot pulse" style="color: var(--ok)"></span>Live</span></p>
+        @if (s.frozenAt) {
+          <span class="hr-note" title="Answers still count; the standings update when the freeze is lifted">Scoreboard frozen at {{ fmt.clock(s.frozenAt) }}</span>
+        } @else {
+          <span class="hr-note live"><span class="pill-dot pulse" style="color: var(--ok)"></span>Live</span>
+        }</p>
     </div>
     <div class="seg" role="group" aria-label="Rank by">
       <button type="button" [class.on]="!teams()" [attr.aria-pressed]="!teams()" (click)="setView('players')">People</button>

@@ -46,7 +46,7 @@ export class ScoreboardPage {
 
   protected readonly room = computed(() => this.roomId() ?? this.rooms.currentRoom()?.id ?? null);
   protected readonly teams = computed(() => this.store.view() === 'teams');
-  protected readonly fmt = { ordinal, points, initials };
+  protected readonly fmt = { clock, ordinal, points, initials };
   protected readonly swatch = SWATCH;
 
   constructor() {

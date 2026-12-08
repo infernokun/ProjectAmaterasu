@@ -4,6 +4,7 @@ import com.infernokun.amaterasu.exceptions.ResourceInUseException;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
+import com.infernokun.amaterasu.models.entities.ctf.dto.RoomRules;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
@@ -179,6 +180,26 @@ public class RoomService {
             }
         }
         room.setPublished(published);
+    }
+
+    static final int MAX_ANSWERS_PER_MINUTE = 600;
+
+    /** Replaces the lab's clock, scoreboard freeze and answer rate; left as they are when null. */
+    public void applyRules(Room room, RoomRules rules) {
+        if (rules == null) {
+            return;
+        }
+        if (rules.opensAt() != null && rules.closesAt() != null && !rules.closesAt().isAfter(rules.opensAt())) {
+            throw new IllegalArgumentException("The lab has to close after it opens");
+        }
+        Integer rate = rules.answersPerMinute();
+        if (rate != null && (rate < 0 || rate > MAX_ANSWERS_PER_MINUTE)) {
+            throw new IllegalArgumentException("Answers per minute is 0 for no limit, or up to " + MAX_ANSWERS_PER_MINUTE);
+        }
+        room.setOpensAt(rules.opensAt());
+        room.setClosesAt(rules.closesAt());
+        room.setFreezeAt(rules.freezeAt());
+        room.setAnswersPerMinute(rate == null || rate == 0 ? 0 : rate);
     }
 
     /** Sets how a team's solves count in the lab; left as it is when null. */

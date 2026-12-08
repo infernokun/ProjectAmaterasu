@@ -5,7 +5,7 @@ import { catchError, firstValueFrom, of } from 'rxjs';
 import { roomActivity } from '../../../core/room-activity';
 import { SessionStore } from '../../../core/stores/session.store';
 import { WebsocketService } from '../../../services/websocket.service';
-import { ordinal, points } from '../../../shared/format';
+import { clock, ordinal, points } from '../../../shared/format';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomStandings } from '../data/play.models';
@@ -26,6 +26,7 @@ type View = 'people' | 'teams';
             <button type="button" [class.on]="view() === 'people'" [attr.aria-pressed]="view() === 'people'" (click)="view.set('people')">People</button>
             <button type="button" [class.on]="view() === 'teams'" [attr.aria-pressed]="view() === 'teams'" (click)="view.set('teams')">Teams</button>
           </div>
+          @if (frozenAt(); as at) {<span class="small muted" title="Standings as they were then">Frozen at {{ fmt.clock(at) }}</span>}
           <a class="small link" [routerLink]="['/labs', labId(), 'scoreboard']">Full scoreboard</a>
         </div>
       </div>
@@ -68,7 +69,8 @@ export class LabLeaderboardComponent {
 
   protected readonly view = signal<View>('people');
   private readonly standings = signal<RoomStandings | null>(null);
-  protected readonly fmt = { ordinal, points };
+  protected readonly fmt = { clock, ordinal, points };
+  protected readonly frozenAt = computed(() => this.standings()?.frozenAt ?? null);
 
   protected readonly rows = computed(() => {
     const standings = this.standings();

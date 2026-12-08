@@ -15,7 +15,7 @@ export interface PortableChallenge {
   releaseDate: string | null;
   expirationDate: string | null;
   solutionExplanation: string;
-  flags: { flag: string; caseSensitive: boolean; surroundWithTag: boolean; weight: number }[];
+  flags: { flag: string; caseSensitive: boolean; surroundWithTag: boolean; weight: number; type?: 'STATIC' | 'REGEX' }[];
   hints: { hint: string; cost: number; unlockAfterAttempts: number; orderIndex: number }[];
   /** Names of lab files players download for it. */
   attachments: string[];
@@ -87,6 +87,7 @@ export function parseImport(text: string, roomId: string): ImportResult {
         caseSensitive: f['caseSensitive'] !== false,
         surroundWithTag: !!f['surroundWithTag'],
         weight: Number(f['weight']) || 1,
+        ...(f['type'] === 'REGEX' ? { type: 'REGEX' as const } : {}),
       })).filter(f => f.flag),
       hints: hints.map((h, orderIndex) => (typeof h === 'string'
         ? { hint: h, cost: 0, unlockAfterAttempts: 0, orderIndex }

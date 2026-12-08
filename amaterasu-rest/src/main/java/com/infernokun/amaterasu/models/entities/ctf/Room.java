@@ -1,17 +1,21 @@
 package com.infernokun.amaterasu.models.entities.ctf;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabPhase;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.utils.AmaterasuConstants;
 import jakarta.persistence.*;
 import lombok.*;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -64,6 +68,22 @@ public class Room extends StoredObject {
     /** Drafts are seen only by authors and the lab's facilitators. */
     @Builder.Default
     private Boolean published = true;
+    /** Optional clock: questions show from opensAt and answers count until closesAt. Null is no limit. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant opensAt;
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant closesAt;
+    /** Players see standings as of this time once it passes; staff always see them live. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant freezeAt;
+    @Builder.Default
+    private Boolean submissionsPaused = false;
+    /** Answers a player may send per minute in this lab; null or 0 is no limit. */
+    @Builder.Default
+    private Integer answersPerMinute = DEFAULT_ANSWERS_PER_MINUTE;
+
+    public static final int DEFAULT_ANSWERS_PER_MINUTE = 10;
+    public static final Duration RATE_WINDOW = Duration.ofMinutes(1);
 
     @JsonProperty("environmentId")
     public String getEnvironmentId() {
@@ -83,6 +103,28 @@ public class Room extends StoredObject {
     @JsonIgnore
     public TeamMode effectiveTeamMode() {
         return teamMode == null ? TeamMode.SITE : teamMode;
+    }
+
+    @JsonIgnore
+    public LabPhase phaseAt(Instant now) {
+        if (opensAt != null && now.isBefore(opensAt)) {
+            return LabPhase.UPCOMING;
+        }
+        if (closesAt != null && !now.isBefore(closesAt)) {
+            return LabPhase.CLOSED;
+        }
+        return LabPhase.OPEN;
+    }
+
+    /** The freeze time once it has passed, else null. */
+    @JsonIgnore
+    public Instant frozenAt(Instant now) {
+        return freezeAt != null && !now.isBefore(freezeAt) ? freezeAt : null;
+    }
+
+    @JsonIgnore
+    public boolean isPaused() {
+        return Boolean.TRUE.equals(submissionsPaused);
     }
 
     /** NONE when there is nothing to run, whatever the stored mode says. */

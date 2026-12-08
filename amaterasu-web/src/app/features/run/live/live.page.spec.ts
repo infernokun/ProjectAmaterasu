@@ -8,12 +8,18 @@ import { WebsocketService } from '../../../services/websocket.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
 import { PlayApiService } from '../../play/data/play-api.service';
 import { RoomLive } from '../../play/data/play.models';
+import { LabManageApi } from '../../play/labs/manage/lab-manage-api.service';
+import { LabControls } from '../../play/labs/manage/lab-manage.models';
 import { LivePage } from './live.page';
 
 const live = (roomId: string, roomName: string): RoomLive => ({
   roomId, roomName, playerCount: 0, teamCount: 0, solvesRecent: 0, solvesTotal: 0, wrongRecent: 0, topWrong: null,
   hintsUnlocked: 0, hintPoints: 0, feed: [], challenges: [], players: [],
 });
+
+const controls: LabControls = {
+  rules: { opensAt: null, closesAt: null, freezeAt: null, answersPerMinute: 10 }, submissionsPaused: true,
+};
 
 describe('LivePage room picker', () => {
   let api: jasmine.SpyObj<PlayApiService>;
@@ -36,6 +42,7 @@ describe('LivePage room picker', () => {
         { provide: RoomService, useValue: rooms },
         { provide: RoomsStore, useValue: { load: () => undefined, currentRoom: () => currentRoom, rooms: () => [] } },
         { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+        { provide: LabManageApi, useValue: { controls: () => of(controls) } },
       ],
     });
     const fixture = TestBed.createComponent(LivePage);
@@ -71,5 +78,16 @@ describe('LivePage room picker', () => {
     await settle(fixture);
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Ask a lab\'s author to add you as a facilitator');
     expect(api.live).not.toHaveBeenCalled();
+  });
+
+  it('shows the lab\'s pause and freeze controls', async () => {
+    auth.signIn({ id: 'f1', username: 'dkim' }, 'FACILITATOR');
+    const fixture = create([{ id: 'r1', name: 'Winter Range' }]);
+    await settle(fixture);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const bar = (fixture.nativeElement as HTMLElement).querySelector('app-manage-controls')!;
+    expect(bar.textContent).toContain('Paused');
+    expect(bar.textContent).toContain('Resume');
   });
 });

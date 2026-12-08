@@ -57,13 +57,18 @@
     <div class="row between"><h3 class="h3">Flags</h3>
       <button type="button" class="btn sm ghost" (click)="store.addFlag()"><app-icon name="plus" size="sm" />Add flag</button></div>
     @if (draft.flags.length) {
-      <div class="fl-row small muted"><span>Accepted value</span><span>Case sensitive</span><span>Wrap in {{ wrapper().name }}</span><span>Weight</span><span></span></div>
+      <div class="fl-row small muted"><span>Type</span><span>Accepted value</span><span>Case sensitive</span><span>Wrap in {{ wrapper().name }}</span><span>Weight</span><span></span></div>
     }
     @for (flag of draft.flags; track $index; let i = $index) {
       <div class="fl-row">
+        <select class="input" aria-label="Flag type" (change)="store.patchFlag(i, { type: $any(value($event)) })">
+          <option value="STATIC" [selected]="flag.type !== 'REGEX'">Text</option>
+          <option value="REGEX" [selected]="flag.type === 'REGEX'">Regex</option>
+        </select>
         <div class="affix">
           @if (flag.surroundWithTag) { <span>{{ wrapper().prefix }}</span> }
-          <input [value]="flag.flag" (input)="store.patchFlag(i, { flag: value($event) })" aria-label="Flag value" spellcheck="false">
+          <input [value]="flag.flag" (input)="store.patchFlag(i, { flag: value($event) })" aria-label="Flag value" spellcheck="false"
+                 [class.mono]="flag.type === 'REGEX'" [placeholder]="flag.type === 'REGEX' ? 'port\\s*(80|8080)' : ''">
           @if (flag.surroundWithTag) { <span>{{ wrapper().suffix }}</span> }
         </div>
         <label class="check"><input type="checkbox" [checked]="flag.caseSensitive" (change)="store.patchFlag(i, { caseSensitive: checked($event) })">
@@ -76,8 +81,34 @@
     } @empty {
       <div class="small muted">No flags. Players cannot solve it until it has one.</div>
     }
+    @if (hasRegex()) {
+      <span class="help">A regex flag must match the whole answer, so anchors are implied. Case sensitivity and the wrapper apply as for text flags.</span>
+    }
+    @if (draft.flags.length) {
+      <div class="row test-row">
+        <input class="input grow mono" [value]="testAnswer()" (input)="testAnswer.set(value($event)); testResult.set(null)"
+               (keydown.enter)="$event.preventDefault(); runTest()" placeholder="Test an answer" aria-label="Answer to test" spellcheck="false">
+        <button type="button" class="btn sm" [disabled]="!testAnswer().trim() || testing()" (click)="runTest()">Test</button>
+        @if (testResult(); as result) {
+          <span class="small" [class.s-active]="result.ok" [class.s-bad]="!result.ok" role="status">{{ result.text }}</span>
+        }
+      </div>
+    }
     <span class="help">Authors see flags here. Players and facilitators never receive them from the API.</span>
   </div>
+
+  @if (others().length) {
+    <div class="field"><span class="label" id="requires-label">Opens after</span>
+      <div class="row" role="group" aria-labelledby="requires-label">
+        @for (other of others(); track other.id) {
+          <button type="button" class="pick" [class.on]="requires().includes(other.id!)" [attr.aria-pressed]="requires().includes(other.id!)"
+                  [disabled]="waitsOnThis().has(other.id!)" [title]="waitsOnThis().has(other.id!) ? 'It already waits on this question' : ''"
+                  (click)="store.toggleRequirement(other.id!)">{{ other.question }}</button>
+        }
+      </div>
+      <span class="help">Players see it locked, as "After" the first one, until they solve every question picked here. With shared solves a teammate's solve counts.</span>
+    </div>
+  }
 
   <div class="stack">
     <div class="row between"><h3 class="h3">Hints</h3>

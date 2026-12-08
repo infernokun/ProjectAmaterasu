@@ -8,6 +8,7 @@ import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LabManageApi } from './lab-manage-api.service';
 import { ManageActions, ManageTab } from './manage-actions.service';
 import { ManageActivityComponent } from './manage-activity.component';
+import { ManageControlsComponent } from './manage-controls.component';
 import { ManageOverviewComponent } from './manage-overview.component';
 import { ManagePlayersComponent } from './manage-players.component';
 import { ManageQuestionsComponent } from './manage-questions.component';
@@ -30,7 +31,7 @@ const TABS: { value: ManageTab; label: string }[] = [
   selector: 'app-lab-manage-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [EmptyStateComponent, ManageOverviewComponent, ManageSubmissionsComponent, ManagePlayersComponent,
-    ManageQuestionsComponent, ManageActivityComponent],
+    ManageQuestionsComponent, ManageActivityComponent, ManageControlsComponent],
   providers: [ManageActions],
   template: `
     @if (denied() || lab?.overview()?.room?.canRun === false) {
@@ -41,6 +42,7 @@ const TABS: { value: ManageTab; label: string }[] = [
           <div class="row"><h2 class="h2">Manage</h2><span class="chip s-active"><span class="dot pulse"></span>Live</span></div>
           @if (actions.roomName()) {<p class="small muted">{{ actions.roomName() }}</p>}
         </header>
+        <app-manage-controls />
         <div class="tabs" role="tablist" aria-label="Manage the lab">
           @for (option of tabs; track option.value) {
             <button type="button" class="tab" role="tab" [id]="'mt-' + option.value" [class.on]="actions.tab() === option.value"

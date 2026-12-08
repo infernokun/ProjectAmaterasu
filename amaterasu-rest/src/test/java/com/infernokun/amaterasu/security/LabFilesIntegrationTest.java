@@ -106,6 +106,9 @@ class LabFilesIntegrationTest extends IntegrationSupport {
         question.setFlags(new ArrayList<>(List.of(flag)));
         ctfEntityRepository.save(question);
 
+        // Thirteen answers in a row; no answer rate limit, so only the attempt limit is in play
+        room.setAnswersPerMinute(0);
+        roomRepository.save(room);
         User player = user(Role.MEMBER, null);
         join(player, room);
         String token = token(player);

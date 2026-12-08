@@ -45,6 +45,16 @@ public class MemoryAttemptCounter implements AttemptCounter {
     }
 
     @Override
+    public Duration remaining(String key) {
+        Window current = windows.get(key);
+        if (current == null) {
+            return Duration.ZERO;
+        }
+        Duration left = Duration.between(clock.instant(), current.expiresAt());
+        return left.isNegative() ? Duration.ZERO : left;
+    }
+
+    @Override
     public void reset(String key) {
         windows.remove(key);
     }
