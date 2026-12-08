@@ -139,7 +139,8 @@ export class RoomEditorPage {
     const checks = [
       { label: 'It has a scenario', ok: !!room?.scenario.trim() },
       { label: questions.length ? `${questions.length} ${questions.length === 1 ? 'question' : 'questions'}` : 'It has at least one question', ok: questions.length > 0 },
-      { label: 'Every question has a flag', ok: questions.length > 0 && questions.every(question => question.flags.some(flag => flag.flag.trim())) },
+      { label: 'Every question has a flag or a check', ok: questions.length > 0 && questions.every(question => question.kind === 'FLAG'
+        ? question.flags.some(flag => flag.flag.trim()) : !!question.checkId?.trim()) },
     ];
     if (room?.environmentMode !== 'NONE') {
       checks.push({ label: env ? `${env.name} is ${env.published ? 'published' : 'still a draft'}` : 'Its environment exists', ok: !!env?.published });

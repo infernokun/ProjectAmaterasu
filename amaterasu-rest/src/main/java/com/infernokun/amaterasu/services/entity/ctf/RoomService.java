@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.services.entity.ctf;
 import com.infernokun.amaterasu.exceptions.ResourceInUseException;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
+import com.infernokun.amaterasu.models.enums.CTFType;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.dto.RoomRules;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
@@ -171,15 +172,24 @@ public class RoomService {
             if (questions.isEmpty()) {
                 throw new IllegalStateException("Add at least one question before publishing " + room.getName());
             }
-            if (questions.stream().anyMatch(question -> question.getFlags() == null
-                    || question.getFlags().stream().noneMatch(flag -> flag.getFlag() != null && !flag.getFlag().isBlank()))) {
-                throw new IllegalStateException("Every question needs a flag before " + room.getName() + " is published");
+            if (questions.stream().anyMatch(question -> !answerable(question))) {
+                throw new IllegalStateException("Every question needs a flag (or, for code and check questions, a check id) before "
+                        + room.getName() + " is published");
             }
             if (room.getEnvironment() != null && !Boolean.TRUE.equals(room.getEnvironment().getPublished())) {
                 throw new IllegalStateException(room.getEnvironment().getName() + " is still a draft. Publish the environment first.");
             }
         }
         room.setPublished(published);
+    }
+
+    /** A flag question needs a flag; code and check questions are judged by their check instead. */
+    static boolean answerable(CTFEntity question) {
+        if (question.getCtfType() == CTFType.CODE || question.getCtfType() == CTFType.CHECK) {
+            return question.getCheckId() != null && !question.getCheckId().isBlank();
+        }
+        return question.getFlags() != null
+                && question.getFlags().stream().anyMatch(flag -> flag.getFlag() != null && !flag.getFlag().isBlank());
     }
 
     static final int MAX_ANSWERS_PER_MINUTE = 600;

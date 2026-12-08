@@ -30,8 +30,14 @@ describe('ImportUsersDialogComponent', () => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([text], 'users.csv', { type: 'text/csv' }));
     input.files = transfer.files;
+    const before = el().textContent;
     input.dispatchEvent(new Event('change'));
-    await new Promise(resolve => setTimeout(resolve, 20));
+    // Reading the file is async and slow on a busy CI runner: wait for the dialog to react, not a fixed time
+    for (let i = 0; i < 150 && el().textContent === before; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      fixture.detectChanges();
+    }
+    await fixture.whenStable();
     fixture.detectChanges();
   }
 
