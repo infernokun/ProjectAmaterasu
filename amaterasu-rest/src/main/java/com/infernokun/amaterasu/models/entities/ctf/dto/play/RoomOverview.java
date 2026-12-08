@@ -61,6 +61,11 @@ public record RoomOverview(
             List<String> solvedByTeammates) {
     }
 
+    /** Who solved a question and when, first solve first. A teammate's shared credit is not a solve of its own. */
+    public record Solve(int place, String username, String teamName,
+                        @JsonFormat(shape = JsonFormat.Shape.STRING) Instant solvedAt) {
+    }
+
     /** A file a question names; {@code fileId} is set when the lab has a file by that name to download. */
     public record Attachment(String name, String fileId, Long size) {
     }

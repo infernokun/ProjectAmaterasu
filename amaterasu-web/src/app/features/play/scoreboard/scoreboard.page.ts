@@ -7,7 +7,7 @@ import { clock, dateTime, initials, ordinal, points, toDate } from '../../../sha
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
-import { PointsChartComponent } from './points-chart.component';
+import { PointsChartComponent, SWATCH } from './points-chart.component';
 import { ScoreView, ScoreboardStore } from './scoreboard.store';
 import { topSeries, trend } from './scoreboard-view';
 
@@ -47,6 +47,7 @@ export class ScoreboardPage {
   protected readonly room = computed(() => this.roomId() ?? this.rooms.currentRoom()?.id ?? null);
   protected readonly teams = computed(() => this.store.view() === 'teams');
   protected readonly fmt = { ordinal, points, initials };
+  protected readonly swatch = SWATCH;
 
   constructor() {
     this.rooms.load();
@@ -109,7 +110,7 @@ export class ScoreboardPage {
     const source = this.teams()
       ? this.store.teams().map(team => ({ id: team.teamId, name: team.name, history: team.history }))
       : this.store.players().map(player => ({ id: player.userId, name: player.username, history: player.history }));
-    return topSeries(source, this.teams() ? this.store.myTeam()?.teamId : this.session.userId());
+    return topSeries(source, this.teams() ? this.store.myTeam()?.teamId : this.session.userId(), 10);
   });
 
   protected readonly chartLabel = computed(() => {

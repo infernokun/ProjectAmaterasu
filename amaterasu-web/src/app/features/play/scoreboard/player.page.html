@@ -19,21 +19,31 @@
     <div class="card"><div class="kpi-label">Wrong attempts</div><div class="kpi-val">{{ p.wrongAttempts }}</div><div class="kpi-note">{{ p.hintsUsed }} {{ p.hintsUsed === 1 ? 'hint' : 'hints' }} used</div></div>
   </div>
 
-  <div class="cols">
-    <section class="card stack col-main" aria-labelledby="pchart-h">
-      <div><h2 class="h2" id="pchart-h">Points over time</h2>
-        <div class="small muted">{{ series().length > 1 ? 'Compared with the leader' : 'Every change in this lab' }}</div></div>
-      <app-points-chart [series]="series()" [label]="'Points over time for ' + p.username" />
+  <div class="donuts">
+    <section class="card stack" aria-labelledby="acc-h">
+      <h2 class="h2" id="acc-h">Answers</h2>
+      @if (p.solves + p.wrongAttempts) {
+        <app-donut [segments]="answers()" [center]="accuracy() + '%'" caption="right" [label]="p.solves + ' correct and ' + p.wrongAttempts + ' wrong answers'" />
+      } @else {
+        <app-empty-state title="No answers yet" />
+      }
     </section>
-    <section class="card stack col-side categories" aria-labelledby="cat-h">
+    <section class="card stack categories" aria-labelledby="cat-h">
       <h2 class="h2" id="cat-h">Solves by category</h2>
-      @for (category of categories(); track category.name) {
-        <div class="meter-row"><span class="dim">{{ category.name }}</span><div class="bar ok"><span [style.width.%]="category.pct"></span></div><span class="num">{{ category.count }}</span></div>
-      } @empty {
+      @if (categorySegments().length) {
+        <app-donut [segments]="categorySegments()" [center]="'' + p.solves" [caption]="p.solves === 1 ? 'solve' : 'solves'"
+                   [label]="'Solves by category: ' + categoryLabel()" />
+      } @else {
         <app-empty-state title="No solves yet" />
       }
     </section>
   </div>
+
+  <section class="card stack" aria-labelledby="pchart-h">
+    <div><h2 class="h2" id="pchart-h">Points over time</h2>
+      <div class="small muted">{{ series().length > 1 ? 'Compared with the leader' : 'Every change in this lab' }}</div></div>
+    <app-points-chart [series]="series()" [label]="'Points over time for ' + p.username" />
+  </section>
 } @else if (store.standings()) {
   <section class="card">
     <app-empty-state icon="user" title="No progress here" [message]="username() + ' has not played this lab yet.'">

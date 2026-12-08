@@ -8,7 +8,7 @@ import { RemoteServer } from '../../../models/lab/remote-server.model';
 import { Team } from '../../../models/team.model';
 import { EnvironmentService } from '../../../services/environment.service';
 import {
-  AnswerResult, EnvironmentActionResult, EnvironmentView, LabAccess, LabCard, LabChallenge, LabFiles, RoomLive, RoomOverview,
+  AnswerResult, ChallengeSolve, EnvironmentActionResult, EnvironmentView, LabAccess, LabCard, LabChallenge, LabFiles, RoomLive, RoomOverview,
   RoomStandings,
 } from './play.models';
 
@@ -52,6 +52,10 @@ export class PlayApiService {
 
   overview(roomId: string): Observable<RoomOverview> {
     return this.data(this.http.get<ApiResponse<RoomOverview>>(this.url(`/room/${roomId}/overview`)));
+  }
+
+  solves(roomId: string, challengeId: string): Observable<ChallengeSolve[]> {
+    return this.data(this.http.get<ApiResponse<ChallengeSolve[]>>(this.url(`/room/${roomId}/challenges/${challengeId}/solves`)));
   }
 
   standings(roomId: string): Observable<RoomStandings> {

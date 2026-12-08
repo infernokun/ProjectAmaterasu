@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRend
 import { TitleCasePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, NavigationStart, Router, RouterLink, RouterOutlet } from '@angular/router';
+import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import { firstValueFrom } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { KEEP_SCROLL, PageData } from '../../../core/page';
@@ -10,9 +11,11 @@ import { ordinal, points } from '../../../shared/format';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
+import { DIALOG_DEFAULTS } from '../../../shared/ui/dialog';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { PlayApiService } from '../data/play-api.service';
-import { ChallengeDetailComponent } from '../rooms/challenge-detail.component';
+import { ChallengeDialogComponent, ChallengeDialogData } from '../rooms/challenge-dialog.component';
+import { categoryParts } from '../rooms/category';
 import { RoomPlayStore, StatusFilter } from '../rooms/room-play.store';
 import { EnvironmentBarComponent } from './environment-bar.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
@@ -22,16 +25,20 @@ import { LabMarkdownComponent } from './lab-markdown.component';
 import { LAB_SPLIT, SubPage, labCrumbs, labViews } from './lab-workspace';
 import { ScenarioCardComponent } from './scenario-card.component';
 
+type Section = 'challenges' | 'scenario' | 'files' | 'leaderboard';
+
+const DIFFICULTY_DOTS: Record<string, number> = { BEGINNER: 1, EASY: 2, MEDIUM: 3, HARD: 4, EXPERT: 5 };
+
 /**
- * A lab: its scenario, its environment, its questions and the leaderboard. Its sub-pages (Details,
- * Console, Edit, Teams, Manage) open beside the questions on wide screens, and as a page of their
- * own with a way back on narrow ones.
+ * A lab: its environment, its questions as a board of tiles by category, its scenario, files and
+ * leaderboard. A question opens in a popup. Sub-pages (Details, Console, Edit, Teams, Manage) open
+ * beside the board on wide screens, and as a page of their own with a way back on narrow ones.
  */
 @Component({
   selector: 'app-lab-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterOutlet, TitleCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
-    ChallengeDetailComponent, EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent],
+    EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent],
   providers: [RoomPlayStore],
   templateUrl: './lab.page.html',
   styleUrl: './lab.page.scss',
@@ -60,8 +67,29 @@ export class LabPage {
   protected readonly size = fileSize;
   protected readonly keepScroll = KEEP_SCROLL;
   protected readonly statuses: { value: StatusFilter; label: string }[] = [
-    { value: 'all', label: 'All' }, { value: 'open', label: 'Open' }, { value: 'solved', label: 'Solved' },
+    { value: 'all', label: 'All' }, { value: 'open', label: 'Unsolved' }, { value: 'solved', label: 'Solved' },
   ];
+  private readonly dialog = inject(MatDialog);
+  private dialogRef: MatDialogRef<ChallengeDialogComponent> | null = null;
+  private dialogFor: string | null = null;
+
+  /** Which part of the lab shows under the environment; null until the lab loads. */
+  private readonly section = signal<Section | null>(null);
+  protected readonly sections = computed(() => {
+    const overview = this.overview();
+    if (!overview) return [];
+    const list: { key: Section; label: string }[] = [{ key: 'challenges', label: `Challenges · ${overview.challenges.length}` }];
+    if (overview.room.scenario || overview.room.adminScenario) list.push({ key: 'scenario', label: 'Scenario' });
+    if (overview.files.length) list.push({ key: 'files', label: `Files · ${overview.files.length}` });
+    list.push({ key: 'leaderboard', label: 'Leaderboard' });
+    return list;
+  });
+  protected readonly shown = computed<Section>(() => this.section() ?? 'challenges');
+  protected readonly solvedPct = computed(() => {
+    const total = this.overview()?.challenges.length ?? 0;
+    return total ? Math.round((this.store.solvedCount() / total) * 100) : 0;
+  });
+  protected readonly partsOf = categoryParts;
 
   /** Two panes fit. */
   protected readonly split = inject(LAB_SPLIT);
@@ -113,6 +141,18 @@ export class LabPage {
       const id = this.challenge();
       if (id) untracked(() => this.store.select(id));
     });
+    // A player who has not scored yet starts on the scenario; everyone else on the board
+    effect(() => {
+      const overview = this.overview();
+      if (!overview || untracked(() => this.section()) !== null) return;
+      untracked(() => this.section.set(!overview.me.solved && overview.room.scenario && !this.challenge() ? 'scenario' : 'challenges'));
+    });
+    // ?challenge= opens that question's popup, so a question can be linked to
+    effect(() => {
+      const id = this.challenge() ?? null;
+      const exists = !!id && !!this.store.challenges().find(challenge => challenge.id === id);
+      untracked(() => this.syncDialog(exists ? id : null));
+    });
     // Navigation clears the breadcrumb, so it is set again after each one
     effect(() => {
       this.navigations();
@@ -151,30 +191,47 @@ export class LabPage {
     this.files.save(this.labId(), fileId, name);
   }
 
+  protected showSection(section: Section): void {
+    this.section.set(section);
+  }
+
+  protected dotsOf(difficulty: string | null): number[] {
+    return Array.from({ length: DIFFICULTY_DOTS[difficulty ?? ''] ?? 0 });
+  }
+
+  /** Opens the question's popup; the address keeps it, so Back closes it again. */
   protected pick(id: string): void {
+    const item = this.store.challenges().find(challenge => challenge.id === id);
+    if (!item || item.state === 'LOCKED') return;
     this.store.select(id);
-    if (this.sub()) {
-      // Leaves the sub-page for the question, in the same place on the page
-      this.router.navigate(['/labs', this.labId()], { queryParams: { challenge: id }, info: KEEP_SCROLL });
-    } else {
-      this.router.navigate([], { queryParams: { challenge: id }, replaceUrl: true, info: KEEP_SCROLL });
-    }
-    afterNextRender(() => this.revealDetail(), { injector: this.injector });
+    this.router.navigate([], { queryParams: { challenge: id }, queryParamsHandling: 'merge', info: KEEP_SCROLL });
+  }
+
+  private syncDialog(id: string | null): void {
+    if (id === this.dialogFor) return;
+    this.dialogRef?.close({ replaced: true });
+    this.dialogRef = null;
+    this.dialogFor = id;
+    if (!id) return;
+    const ref = this.dialog.open<ChallengeDialogComponent, ChallengeDialogData>(ChallengeDialogComponent, {
+      ...DIALOG_DEFAULTS, width: '640px', autoFocus: 'dialog', restoreFocus: true,
+      data: { challengeId: id }, injector: this.injector,
+    });
+    this.dialogRef = ref;
+    ref.afterClosed().subscribe(result => {
+      if (this.dialogRef !== ref) return;
+      this.dialogRef = null;
+      this.dialogFor = null;
+      // Closed by the viewer: the address drops the question; Edit moved on already
+      if (!result?.editing && !result?.replaced && this.challenge()) {
+        this.router.navigate([], { queryParams: { challenge: null }, queryParamsHandling: 'merge', replaceUrl: true, info: KEEP_SCROLL });
+      }
+    });
   }
 
   /** Pops a sub-page out to the whole page, or back beside the questions. */
   protected popOut(on: boolean): void {
     this.router.navigate([], { queryParams: { full: on ? 1 : null }, queryParamsHandling: 'merge', replaceUrl: true, info: KEEP_SCROLL });
-  }
-
-  /** Brings the detail into view only when it sits under the list, and only as far as needed. */
-  private revealDetail(): void {
-    const list = this.host.nativeElement.querySelector('.challenge-list');
-    const detail = this.host.nativeElement.querySelector('app-challenge-detail');
-    if (!list || !detail) return;
-    if (detail.getBoundingClientRect().top < list.getBoundingClientRect().bottom) return;
-    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    detail.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'nearest' });
   }
 
   /** Focus follows the pane that changed: the opened sub-page's heading, or back to the lab. */

@@ -131,6 +131,14 @@ export interface EnvironmentActionResult {
   environment: EnvironmentView | null;
 }
 
+/** Who solved a question and when, first solve first. */
+export interface ChallengeSolve {
+  place: number;
+  username: string;
+  teamName: string | null;
+  solvedAt: string;
+}
+
 export interface RoomOverview {
   room: {
     id: string; name: string; surroundTag: string | null; creator: string | null; facilitators: string[];

@@ -6,19 +6,21 @@ import { clock, initials, ordinal, points, signed } from '../../../shared/format
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
-import { ChartSeries, PointsChartComponent } from './points-chart.component';
+import { categoryParts } from '../rooms/category';
+import { DonutComponent, DonutSegment } from './donut.component';
+import { ChartSeries, PointsChartComponent, SWATCH, SeriesTone } from './points-chart.component';
 import { ScoreboardStore } from './scoreboard.store';
 
 /** One player's standing in a room: points over time, solves by category and how they got there. */
 @Component({
   selector: 'app-player-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, PointsChartComponent],
+  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, PointsChartComponent, DonutComponent],
   providers: [ScoreboardStore],
   templateUrl: './player.page.html',
   styles: `
     .who { gap: 14px; flex-wrap: nowrap; }
-    .categories .meter-row { grid-template-columns: minmax(80px, 160px) minmax(0, 1fr) 40px; }
+    .donuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--gap-grid); }
   `,
   host: { class: 'content' },
 })
@@ -52,11 +54,27 @@ export class PlayerPage {
   protected readonly player = computed(() => this.store.players().find(player => player.username === this.username()));
   protected readonly isYou = computed(() => this.player()?.userId === this.session.userId());
 
-  protected readonly categories = computed(() => {
-    const entries = Object.entries(this.player()?.solvesByCategory ?? {});
-    const max = Math.max(1, ...entries.map(([, count]) => count));
-    return entries.sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count, pct: Math.round((count / max) * 100) }));
+  protected readonly answers = computed<DonutSegment[]>(() => {
+    const p = this.player();
+    return p ? [{ label: 'Correct', value: p.solves, color: 'var(--ok)' }, { label: 'Wrong', value: p.wrongAttempts, color: 'var(--accent)' }] : [];
   });
+  protected readonly accuracy = computed(() => {
+    const p = this.player();
+    const all = p ? p.solves + p.wrongAttempts : 0;
+    return all ? Math.round((p!.solves / all) * 100) : 0;
+  });
+  /** "Postgres: joins" and "Postgres: JSON" count as Postgres. */
+  protected readonly categorySegments = computed<DonutSegment[]>(() => {
+    const grouped = new Map<string, number>();
+    for (const [name, count] of Object.entries(this.player()?.solvesByCategory ?? {})) {
+      const group = categoryParts(name).group;
+      grouped.set(group, (grouped.get(group) ?? 0) + count);
+    }
+    const tones: SeriesTone[] = ['c1', 'c3', 'c4', 'c2', 'c5', 'c7', 'c8', 'c9', 'c6'];
+    return [...grouped.entries()].sort((a, b) => b[1] - a[1])
+      .map(([label, value], i) => ({ label, value, color: SWATCH[tones[i % tones.length]] }));
+  });
+  protected readonly categoryLabel = computed(() => this.categorySegments().map(s => `${s.label} ${s.value}`).join(', '));
 
   protected readonly series = computed<ChartSeries[]>(() => {
     const player = this.player();

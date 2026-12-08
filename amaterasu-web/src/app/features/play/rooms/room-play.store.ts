@@ -1,3 +1,4 @@
+import { categoryParts } from './category';
 import { computed, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from '@ngrx/signals';
@@ -23,6 +24,7 @@ interface RoomPlayState {
   selectedId: string | null;
   category: string;
   status: StatusFilter;
+  search: string;
   submitting: boolean;
   /** The last wrong answer's challenge, so its banner shows until the player types again. */
   wrongFor: string | null;
@@ -38,26 +40,32 @@ export interface SubmitOutcome {
 /** One lab as a player sees it. Provided by the lab page. */
 export const RoomPlayStore = signalStore(
   withState<RoomPlayState>({
-    roomId: null, overview: null, loading: false, error: null, selectedId: null, category: 'All', status: 'all',
+    roomId: null, overview: null, loading: false, error: null, selectedId: null, category: 'All', status: 'all', search: '',
     submitting: false, wrongFor: null, answerError: null, hintBusy: null,
   }),
-  withComputed(({ overview, selectedId, category, status }) => {
+  withComputed(({ overview, selectedId, category, status, search }) => {
     // With shared solves a teammate's solve counts for the viewer too
     const shared = computed(() => overview()?.room.teamCredit === 'SHARED_SOLVES');
     const done = (challenge: ChallengeView) => challenge.solved || (shared() && (challenge.solvedByTeammates?.length ?? 0) > 0);
     const challenges = computed(() => (overview()?.challenges ?? []).map(challenge => ({ ...challenge, done: done(challenge) })));
-    const categories = computed(() => ['All', ...new Set(challenges().map(challenge => challenge.category))]);
-    const visible = computed(() => challenges().filter(challenge =>
-      (category() === 'All' || challenge.category === category())
-      && (status() === 'all' || (status() === 'solved' ? challenge.done : !challenge.done))));
+    const categories = computed(() => ['All', ...new Set(challenges().map(challenge => categoryParts(challenge.category).group))]);
+    const visible = computed(() => {
+      const words = search().trim().toLowerCase();
+      return challenges().filter(challenge =>
+        (category() === 'All' || categoryParts(challenge.category).group === category())
+        && (status() === 'all' || (status() === 'solved' ? challenge.done : !challenge.done))
+        && (!words || `${challenge.title} ${challenge.category} ${challenge.description ?? ''}`.toLowerCase().includes(words)));
+    });
+    // "Postgres: joins" is the Postgres heading with a joins tile
     const groups = computed(() => categories().slice(1)
       .map(name => {
-        const inCategory = challenges().filter(challenge => challenge.category === name);
+        const inGroup = challenges().filter(challenge => categoryParts(challenge.category).group === name);
         return {
           name,
-          total: inCategory.length,
-          done: inCategory.filter(challenge => challenge.done).length,
-          items: visible().filter(challenge => challenge.category === name),
+          total: inGroup.length,
+          done: inGroup.filter(challenge => challenge.done).length,
+          points: inGroup.reduce((sum, challenge) => sum + challenge.points, 0),
+          items: visible().filter(challenge => categoryParts(challenge.category).group === name),
         };
       })
       .filter(group => group.items.length > 0));
@@ -65,6 +73,8 @@ export const RoomPlayStore = signalStore(
       challenges().find(challenge => challenge.id === selectedId()) ?? visible()[0] ?? challenges()[0]);
     return {
       challenges,
+      /** The question whose popup is open; null when none is. */
+      openChallenge: computed(() => challenges().find(challenge => challenge.id === selectedId()) ?? null),
       categories,
       groups,
       selected,
@@ -112,6 +122,9 @@ export const RoomPlayStore = signalStore(
       },
       setStatus(status: StatusFilter): void {
         patchState(store, { status });
+      },
+      setSearch(search: string): void {
+        patchState(store, { search });
       },
       clearAnswerError(): void {
         if (store.wrongFor() || store.answerError()) patchState(store, { wrongFor: null, answerError: null });
@@ -165,3 +178,5 @@ export const RoomPlayStore = signalStore(
     },
   }),
 );
+
+export { categoryParts };

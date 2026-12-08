@@ -1,4 +1,5 @@
 import { Component, signal } from '@angular/core';
+import { MatDialog } from '@angular/material/dialog';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter, withComponentInputBinding, withRouterConfig } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
@@ -27,6 +28,16 @@ describe('LabPage', () => {
   let fixture: ComponentFixture<LabPage>;
   let overview: RoomOverview;
 
+  afterEach(() => {
+    try {
+      TestBed.inject(MatDialog).closeAll();
+    } catch {
+      // No test bed this time
+    }
+    document.querySelectorAll('.cdk-overlay-container').forEach(node => node.remove());
+  });
+  const popup = () => document.querySelector('app-challenge-dialog');
+
   async function render(patch: Partial<RoomOverview> = {}) {
     overview = {
       room: { id: 'r1', name: 'On Call', surroundTag: null, creator: null, facilitators: [], scenario: '## Situation\nThe shop is down.',
@@ -39,8 +50,9 @@ describe('LabPage', () => {
       files: [],
       ...patch,
     };
-    const api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker']);
+    const api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker', 'solves']);
     api.overview.and.returnValue(of(overview));
+    api.solves.and.returnValue(of([]));
     api.standings.and.returnValue(of({ roomId: 'r1', roomName: 'On Call', players: [], teams: [] }));
     const auth = new FakeAuthService();
     auth.signIn({ id: 'u1' }, 'MEMBER');
@@ -65,13 +77,33 @@ describe('LabPage', () => {
   const el = () => fixture.nativeElement as HTMLElement;
   const buttons = () => [...el().querySelectorAll('button')].map(b => b.textContent!.trim());
 
-  it('opens without joining: no Join, no team picker, and the answer box is there', async () => {
+  const showChallenges = async () => {
+    [...el().querySelectorAll<HTMLButtonElement>('.sections .tab')].find(b => b.textContent!.includes('Challenges'))!.click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+  };
+
+  it('opens without joining: no Join, no team picker, and a question opens with its answer box', async () => {
     await render();
     expect(el().textContent).toContain('On Call');
     expect(buttons().some(label => /join/i.test(label))).toBeFalse();
     expect(el().textContent).not.toContain('Join or create a team');
     expect(el().textContent).not.toContain('You play solo');
-    expect(el().querySelector('app-challenge-detail input, app-challenge-detail textarea')).not.toBeNull();
+    fixture.componentRef.setInput('challenge', 'q1');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(popup()!.querySelector('#ch-title')!.textContent).toContain('Find the log');
+    expect(popup()!.querySelector('input#flag-in')).not.toBeNull();
+  });
+
+  it('starts a player who has not scored on the scenario, and everyone else on the board', async () => {
+    await render();
+    expect(el().querySelector('app-scenario-card')).not.toBeNull();
+    expect(el().querySelector('.board')).toBeNull();
+    TestBed.resetTestingModule();
+    await render({ me: { points: 100, rank: 1, solved: 1, teamId: 'red', teamName: 'Red' } });
+    expect(el().querySelector('.board')).not.toBeNull();
+    expect(el().querySelector('app-scenario-card')).toBeNull();
   });
 
   it('shows a player no admin scenario, not even an empty section', async () => {
@@ -106,42 +138,48 @@ describe('LabPage', () => {
     expect(el().querySelector('.page-head')!.textContent).not.toContain('Team ');
   });
 
-  describe('picking a question', () => {
-    async function renderAt(width: number) {
-      await render({ challenges: [question('q1', 'Find the log'), question('q2', 'Read the dump')] });
-      el().style.display = 'block';
-      el().style.width = `${width}px`;
-    }
+  describe('the board', () => {
+    const tiles = () => [...el().querySelectorAll<HTMLButtonElement>('.tile')];
 
-    async function pickSecond() {
-      const pick = [...el().querySelectorAll<HTMLButtonElement>('.list-btn')].find(b => b.textContent!.includes('Read the dump'))!;
-      pick.click();
-      fixture.detectChanges();
-      await fixture.whenStable();
-    }
+    it('groups questions under their category, with the rest of the name on the tile, and marks solved ones', async () => {
+      await render({ challenges: [
+        { ...question('q1', 'Cheapest GPU'), category: 'Postgres: joins', difficulty: 'EASY', solved: true },
+        { ...question('q2', 'Stored secret'), category: 'MySQL: catalog' },
+        { ...question('q3', 'Opens later'), category: 'MySQL: catalog', state: 'LOCKED' },
+      ] });
+      await showChallenges();
+      expect([...el().querySelectorAll('.group-head h2')].map(h => h.textContent!.trim())).toEqual(['Postgres', 'MySQL']);
+      expect(tiles()[0].querySelector('.tile-sub')!.textContent).toContain('joins');
+      expect(tiles()[0].querySelectorAll('.dots i').length).toBe(2);
+      expect(tiles()[0].classList).toContain('solved');
+      expect(tiles()[0].getAttribute('aria-label')).toBe('Cheapest GPU, 100 points, solved');
+      expect(tiles()[2].classList).toContain('locked');
+      expect(el().querySelector('.group-head')!.textContent).toContain('1 of 1 solved');
+    });
 
-    it('keeps the address in step without scrolling the page to the top', async () => {
-      await renderAt(1200);
+    it('puts a picked question in the address, which opens its popup, and never opens a locked one', async () => {
+      await render({ challenges: [question('q1', 'Find the log'), { ...question('q2', 'Later'), state: 'LOCKED' }] });
+      await showChallenges();
       const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
-      await pickSecond();
-      expect(navigate).toHaveBeenCalledOnceWith([], { queryParams: { challenge: 'q2' }, replaceUrl: true, info: KEEP_SCROLL });
-      expect(el().querySelector('#ch-title')!.textContent).toContain('Read the dump');
+      tiles()[0].click();
+      expect(navigate).toHaveBeenCalledOnceWith([], { queryParams: { challenge: 'q1' }, queryParamsHandling: 'merge', info: KEEP_SCROLL });
+      tiles()[1].click();
+      expect(navigate).toHaveBeenCalledTimes(1);
     });
 
-    it('leaves the page where it is when the detail sits beside the list', async () => {
-      await renderAt(1200);
-      const scroll = spyOn(Element.prototype, 'scrollIntoView');
-      await pickSecond();
-      expect(scroll).not.toHaveBeenCalled();
-    });
-
-    it('scrolls only as far as the detail when it sits under the list', async () => {
-      await renderAt(420);
-      const scroll = spyOn(Element.prototype, 'scrollIntoView');
-      await pickSecond();
-      expect(scroll).toHaveBeenCalledTimes(1);
-      expect(scroll.calls.mostRecent().object as Element).toBe(el().querySelector('app-challenge-detail')!);
-      expect(scroll.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ block: 'nearest' }));
+    it('filters by search and by solved', async () => {
+      await render({ challenges: [{ ...question('q1', 'Find the log'), solved: true }, question('q2', 'Read the dump')] });
+      await showChallenges();
+      const search = el().querySelector<HTMLInputElement>('.board-search input')!;
+      search.value = 'dump';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(tiles().map(t => t.querySelector('.tile-title')!.textContent)).toEqual(['Read the dump']);
+      search.value = '';
+      search.dispatchEvent(new Event('input'));
+      [...el().querySelectorAll<HTMLButtonElement>('.seg button')].find(b => b.textContent!.trim() === 'Solved')!.click();
+      fixture.detectChanges();
+      expect(tiles().map(t => t.querySelector('.tile-title')!.textContent)).toEqual(['Find the log']);
     });
   });
 
@@ -187,8 +225,9 @@ describe('LabPage', () => {
           tracker: null, canControl: false, note: null, copiesRunning: 1, copies: [] },
         files: [], ...patch,
       };
-      const api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker']);
+      const api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker', 'solves']);
       api.overview.and.returnValue(of(data));
+      api.solves.and.returnValue(of([]));
       api.standings.and.returnValue(of({ roomId: 'r1', roomName: 'On Call', players: [], teams: [] }));
       const auth = new FakeAuthService();
       auth.signIn({ id: 'u1' }, roles);
@@ -221,16 +260,16 @@ describe('LabPage', () => {
     const page = () => harness.fixture.nativeElement as HTMLElement;
     const tab = (label: string) => [...page().querySelectorAll<HTMLAnchorElement>('.views .tab')].find(a => a.textContent!.trim() === label);
 
-    it('shows the question beside the list on a wide screen', async () => {
+    it('opens a linked question in a popup over the board, with nothing beside it', async () => {
       await open('/labs/r1?challenge=q2', true);
-      expect(page().querySelector('.lab-pane app-challenge-detail')).toBeNull();
-      expect(page().querySelector('.side-pane app-challenge-detail #ch-title')!.textContent).toContain('Read the dump');
+      expect(popup()!.querySelector('#ch-title')!.textContent).toContain('Read the dump');
+      expect(page().querySelector('.side-pane')!.classList).toContain('idle');
       expect(tab('Questions')!.getAttribute('aria-current')).toBe('page');
     });
 
     it('opens a sub-page in the right pane, beside the questions, under a breadcrumb back to the lab', async () => {
       await open('/labs/r1/details', true);
-      expect(page().querySelector('.lab-pane .challenge-list')).not.toBeNull();
+      expect(page().querySelector('.lab-pane .sections')).not.toBeNull();
       expect(page().querySelector('.side-pane .sub-stub')).not.toBeNull();
       expect(page().querySelector('.side-pane app-challenge-detail')).toBeNull();
       expect(page().querySelector('#lab-pane-h')!.textContent).toContain('Details');
@@ -254,9 +293,9 @@ describe('LabPage', () => {
       expect([...page().querySelectorAll('button')].some(b => b.textContent!.includes('Pop out'))).toBeFalse();
     });
 
-    it('keeps the question under the list on a narrow screen', async () => {
-      await open('/labs/r1', false);
-      expect(page().querySelector('.lab-pane app-challenge-detail')).not.toBeNull();
+    it('opens the popup on a narrow screen too', async () => {
+      await open('/labs/r1?challenge=q1', false);
+      expect(popup()!.querySelector('#ch-title')!.textContent).toContain('Find the log');
       expect(page().querySelector('.side-pane')!.classList).toContain('idle');
     });
 
@@ -295,11 +334,11 @@ describe('LabPage', () => {
       expect(document.activeElement?.id).toBe('lab-h');
     });
 
-    it('leaves a sub-page for the question picked on the left, without scrolling', async () => {
-      await open('/labs/r1/details', true);
+    it('opens a question over a sub-page without leaving it', async () => {
+      await open('/labs/r1/details', true, 'MEMBER', { me: { points: 100, rank: 1, solved: 1, teamId: null, teamName: null } });
       const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
-      [...page().querySelectorAll<HTMLButtonElement>('.list-btn')].find(b => b.textContent!.includes('Read the dump'))!.click();
-      expect(navigate).toHaveBeenCalledOnceWith(['/labs', 'r1'], { queryParams: { challenge: 'q2' }, info: KEEP_SCROLL });
+      [...page().querySelectorAll<HTMLButtonElement>('.tile')].find(b => b.textContent!.includes('Read the dump'))!.click();
+      expect(navigate).toHaveBeenCalledOnceWith([], { queryParams: { challenge: 'q2' }, queryParamsHandling: 'merge', info: KEEP_SCROLL });
     });
 
     it('shows Teams and Manage only to those who run the lab', async () => {
