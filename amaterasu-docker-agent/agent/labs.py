@@ -14,6 +14,7 @@ import socket
 import stat
 
 from . import compose, docker
+from . import segments as shared
 from .errors import BadRequest, Conflict, DockerError, ImagesMissing, NotFound
 from .firewall import HostFirewall
 
@@ -84,6 +85,7 @@ class Labs:
         self._locks = {}
         self._port_lock = asyncio.Lock()
         self.firewall = HostFirewall(config)
+        self.segments = shared.Segments(config)
         os.makedirs(config.labs_dir, exist_ok=True)
 
     # --- paths and state -------------------------------------------------------------------------
@@ -148,6 +150,8 @@ class Labs:
             bastion = {"service": meta["bastion"]["service"], "address": self.config.bastion_address,
                        "port": meta["bastion"]["port"],
                        "labSubnets": lab_subnets(containers, meta["bastion"]["service"])}
+        segments = [await self.segments.state(project, s, compose.bridge_name(project, s["network"]))
+                    for s in (meta or {}).get("segments") or []]
         return {
             "project": project,
             "state": lab_state(meta, services),
@@ -155,6 +159,7 @@ class Labs:
             "filesDir": self.files_dir(project),
             "services": services,
             "bastion": bastion,
+            "segments": segments,
             "createdAt": meta.get("createdAt") if meta else None,
         }
 
@@ -258,6 +263,10 @@ class Labs:
             # The agent may not share the host's network namespace; then only the agent's own records count
             return e.errno != errno.EADDRINUSE
 
+    def _other_metas(self, project):
+        return [(p, self.meta(p)) for p in os.listdir(self.config.labs_dir)
+                if p != project and compose.valid_project(p)]
+
     def _allocate_port(self, project):
         low, high = self.config.bastion_ports
         used = self._used_ports(project)
@@ -282,6 +291,7 @@ class Labs:
         text = body.get("compose")
         files = body.get("files") or []
         credentials = body.get("bastion")
+        requested = body.get("segments")
         if not isinstance(files, list) or credentials is not None and not isinstance(credentials, dict):
             raise BadRequest("files must be a list and bastion an object")
         async with self.lock(project):
@@ -290,6 +300,10 @@ class Labs:
                 await self._check_ownership(project)
             directory = self.dir(project)
             probe = compose.rewrite(text, project, directory, self.config)
+            segments = shared.validate(requested, probe.data.get("networks") or {}, self.config)
+            shared.check_vnis(project, segments, self._other_metas(project))
+            if meta and meta.get("segments") and [s for s in meta["segments"] if s not in segments]:
+                await self.segments.remove(project, [s for s in meta["segments"] if s not in segments])
             async with self._port_lock:
                 port = ((meta or {}).get("bastion") or {}).get("port")
                 if probe.bastion_service and self.config.player_address and not port:
@@ -298,13 +312,15 @@ class Labs:
                     port = None
                 if credentials is None and meta and meta.get("bastion"):
                     credentials = self._stored_credentials(project)
-                rewrite = compose.rewrite(text, project, directory, self.config, port, credentials)
+                rewrite = compose.rewrite(text, project, directory, self.config, port, credentials,
+                                          {s["network"] for s in segments})
                 os.makedirs(self.files_dir(project), exist_ok=True)
                 os.chmod(directory, 0o700)
                 created = (meta or {}).get("createdAt") or now()
                 new_meta = {"project": project, "createdAt": created, "updatedAt": now(),
                             "started": bool(meta and meta.get("started")),
-                            "bastion": {"service": rewrite.bastion_service, "port": port} if rewrite.bastion_service else None}
+                            "bastion": {"service": rewrite.bastion_service, "port": port} if rewrite.bastion_service else None,
+                            "segments": segments}
                 self._save_meta(project, new_meta)
             with open(os.path.join(directory, "compose.yaml"), "w", encoding="utf-8") as file:
                 file.write(text)
@@ -385,7 +401,18 @@ class Labs:
             self._save_meta(project, meta)
             if not result.ok:
                 raise DockerError("docker compose up failed", result.tail())
+            await self._join_segments(project, meta)
             return await self.status(project)
+
+    async def _join_segments(self, project, meta):
+        problems = []
+        for segment in meta.get("segments") or []:
+            try:
+                await self.segments.ensure(project, segment, compose.bridge_name(project, segment["network"]))
+            except RuntimeError as e:
+                problems.append(f"segment {segment['network']}: {e}")
+        if problems:
+            raise DockerError("The copy started but could not join its shared segments", problems)
 
     async def stop(self, project):
         self.require_project(project)
@@ -439,6 +466,9 @@ class Labs:
         async with self.lock(project):
             directory = self.dir(project)
             existed = os.path.isdir(directory)
+            meta = self.meta(project) if existed else None
+            if meta and meta.get("segments"):
+                await self.segments.remove(project, meta["segments"])
             if existed and os.path.exists(os.path.join(directory, "run.yaml")):
                 await docker.check(self._compose_args(project, "down", "-v", "--remove-orphans"),
                                    self.config.down_timeout, "docker compose down failed")

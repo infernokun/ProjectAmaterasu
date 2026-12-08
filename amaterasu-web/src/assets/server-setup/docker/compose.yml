@@ -19,6 +19,8 @@ services:
       AGENT_ADVERTISED_ADDRESS: ${AGENT_ADVERTISED_ADDRESS:-}
       AGENT_HOST_FIREWALL: ${AGENT_HOST_FIREWALL:-true}
       AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
+      # Mixed labs: the Proxmox hosts a copy's networks may be stretched to over VXLAN
+      AGENT_VXLAN_PEERS: ${AGENT_VXLAN_PEERS:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path on both sides: bind sources are host paths the daemon resolves

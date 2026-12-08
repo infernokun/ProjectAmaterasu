@@ -165,7 +165,8 @@ Creates or replaces a copy's files. Does not start anything; call `up` next.
 {
   "compose": "services:\n  web:\n    image: nginx:1.27-alpine\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n",
   "files": [{"path": "site/index.html", "content": "PGgxPkhpPC9oMT4=", "mode": "0644"}],
-  "bastion": {"user": "team-red", "password": "…"}
+  "bastion": {"user": "team-red", "password": "…"},
+  "segments": [{"network": "corp", "vni": 20001, "peers": ["192.168.10.11"]}]
 }
 ```
 
@@ -174,6 +175,8 @@ Creates or replaces a copy's files. Does not start anything; call `up` next.
   namespace of its relative bind mounts, see [rewrite](#what-the-agent-changes)). No `..`, no absolute
   paths. `mode` defaults to `0644`.
 - `bastion` (optional): per-copy credentials for the bastion service, see [bastion](#bastion-contract).
+- `segments` (optional): networks of this copy to stretch to Proxmox hosts over VXLAN, see
+  [shared segments](#shared-segments).
 
 `200` with the same body as `GET /v1/labs/{project}` plus `warnings`. Replacing a running copy rewrites
 its files only; the running containers change at the next `up`. Images are not checked here.
@@ -216,6 +219,7 @@ Status. `404` when the agent knows nothing of the project.
      "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"], "health": null}
   ],
   "bastion": {"service": "bastion", "address": "192.168.20.11", "port": 22004, "labSubnets": ["10.200.3.0/24"]},
+  "segments": [{"network": "corp", "vni": 20001, "peers": ["192.168.10.11"], "device": "amvx3f0c1d2e4a", "bridge": "amlab9b1e0c55d2", "up": true}],
   "createdAt": "2026-12-07T19:00:00Z"
 }
 ```
@@ -373,6 +377,28 @@ since Linux accepts a packet for any of its addresses on any interface; and drop
 `docker0` and every other Docker bridge, including networks the agent did not create. IPv6 is not
 covered by either: lab networks have no IPv6.
 
+## Shared segments
+
+A mixed lab runs part of its machines here and part as VMs on a Proxmox host. Each network they share
+is a *segment*: a VXLAN network the Amaterasu API creates on the Proxmox side (an SDN VXLAN zone and
+vnet with that VNI and this host among its peers) and names in `PUT`'s `segments`. The agent then adds
+a VXLAN port to the copy's bridge for that network, so containers and VMs are on one layer-2 network.
+
+- `network` must be one of the compose file's networks and have a fixed `ipam` subnet, the one the
+  VMs are addressed in. Docker gives the host the subnet's gateway address on the bridge (the first
+  address unless `ipam` sets `gateway`); keep it clear of the VMs' addresses. The host rules still
+  drop new connections from the segment to the host, and the network stays `internal`.
+- `vni`: 1-16777215, used by one copy at a time on this host (`409` otherwise).
+- `peers`: the Proxmox hosts' management addresses; each must be in `AGENT_VXLAN_PEERS`, or `400`.
+  Without `AGENT_VXLAN_PEERS` the host takes no segments.
+- The port is `amvx` and ten hex digits, VXLAN on UDP `AGENT_VXLAN_PORT` (4789) from
+  `AGENT_VXLAN_LOCAL` (default `AGENT_LISTEN`), with learning off and one all-zero FDB entry per peer,
+  as Proxmox SDN builds it. The segment's network gets MTU 1450, as Proxmox gives the vnet.
+- `up` and `start` add or repair the ports after Compose has made the bridges (`502` if one cannot be
+  added; the containers stay up). `DELETE`, and a `PUT` that drops a segment, remove them.
+- With `AGENT_HOST_FIREWALL` the agent also lets UDP 4789 in from each peer, to its own address, ahead of
+  ufw's chains. firewalld filters in its own table: `setup-host.sh --vxlan-peers` opens it there (and in ufw).
+
 ## Host requirements
 
 - Linux (Ubuntu, Debian, Fedora, RHEL-like or Alpine) with Docker Engine and the Compose plugin; images preloaded.
@@ -398,6 +424,9 @@ covered by either: lab networks have no IPv6.
 | `AGENT_TOKEN` / `AGENT_TOKEN_FILE` | | The bearer token, or a file holding it. Neither: one is generated into `AGENT_CONFIG_DIR/token` (mode 600) on first start |
 | `AGENT_TLS_CERT` / `AGENT_TLS_KEY` | | Your own certificate; otherwise one is generated into `AGENT_CONFIG_DIR` |
 | `AGENT_TLS_SANS` | | Extra names/addresses for the generated certificate, comma-separated |
+| `AGENT_VXLAN_PEERS` | | Proxmox hosts a copy's networks may be stretched to ([shared segments](#shared-segments)), comma-separated |
+| `AGENT_VXLAN_LOCAL` | `AGENT_LISTEN` | This host's address for VXLAN; required when `AGENT_LISTEN` is `0.0.0.0` |
+| `AGENT_VXLAN_PORT` | `4789` | |
 | `AGENT_PLAYER_ADDRESS` | | Host address bastion ports are published on (`0.0.0.0` needs `AGENT_ADVERTISED_ADDRESS`) |
 | `AGENT_ADVERTISED_ADDRESS` | `AGENT_PLAYER_ADDRESS` | Address reported for bastion ports, when players reach the host by another one |
 | `AGENT_HOST_FIREWALL` | `true` | Add the [isolation](#isolation) rules; needs `NET_ADMIN` |

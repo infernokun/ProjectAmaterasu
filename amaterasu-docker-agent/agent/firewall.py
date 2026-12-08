@@ -56,6 +56,20 @@ class HostFirewall:
                     continue
                 LOGGER.info("Added host rule %s", text)
             rules.append(text)
+        # VXLAN from the configured peers only, ahead of ufw/firewalld's own INPUT chains
+        if self.config.vxlan_peers and self.config.vxlan_local:
+            for peer in self.config.vxlan_peers:
+                rule = ["-p", "udp", "-s", peer, "-d", self.config.vxlan_local, "--dport",
+                        str(self.config.vxlan_port), "-j", "ACCEPT"]
+                text = " ".join(["INPUT", *rule])
+                code, _ = await self.iptables("-C", "INPUT", *rule)
+                if code != 0:
+                    code, err = await self.iptables("-I", "INPUT", "1", *rule)
+                    if code != 0:
+                        problems.append(f"{text}: {err or 'iptables failed'}")
+                        continue
+                    LOGGER.info("Added host rule %s", text)
+                rules.append(text)
         if problems and problems != self.state.get("problems"):
             LOGGER.warning("Host isolation incomplete: %s", "; ".join(problems))
         self.state = {"enabled": True, "enforced": not problems, "rules": rules, "problems": problems}

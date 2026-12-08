@@ -50,6 +50,10 @@ class Config:
     cmd_timeout: float = 60
     load_timeout: float = 1800
     max_json_mb: int = 64
+    # Shared segments (VXLAN to Proxmox SDN): the peers a copy may join, and this host's underlay address
+    vxlan_peers: list = field(default_factory=list)
+    vxlan_local: str | None = None
+    vxlan_port: int = 4789
     revision: str = "unknown"
 
     @property
@@ -71,8 +75,13 @@ class Config:
         advertised = env.get("AGENT_ADVERTISED_ADDRESS") or None
         if player in ("0.0.0.0", "::") and not advertised:
             raise ValueError("AGENT_PLAYER_ADDRESS binds every address; set AGENT_ADVERTISED_ADDRESS to the one players use")
+        listen = env.get("AGENT_LISTEN", "0.0.0.0")
+        peers = [str(ipaddress.ip_address(p)) for p in _list(env.get("AGENT_VXLAN_PEERS"))]
+        local = env.get("AGENT_VXLAN_LOCAL") or (listen if listen not in ("", "0.0.0.0", "::") else None)
+        if local:
+            local = str(ipaddress.ip_address(local))
         return cls(
-            listen=env.get("AGENT_LISTEN", "0.0.0.0"),
+            listen=listen,
             port=int(env.get("AGENT_PORT", "8443")),
             data_dir=os.path.abspath(env.get("AGENT_DATA_DIR", "/var/lib/amaterasu-agent")),
             config_dir=env.get("AGENT_CONFIG_DIR", "/config"),
@@ -93,5 +102,8 @@ class Config:
             cmd_timeout=float(env.get("AGENT_CMD_TIMEOUT", "60")),
             load_timeout=float(env.get("AGENT_LOAD_TIMEOUT", "1800")),
             max_json_mb=int(env.get("AGENT_MAX_JSON_MB", "64")),
+            vxlan_peers=peers,
+            vxlan_local=local,
+            vxlan_port=int(env.get("AGENT_VXLAN_PORT", "4789")),
             revision=env.get("GIT_SHA", "unknown"),
         )
