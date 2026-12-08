@@ -1,8 +1,8 @@
 # Amaterasu Docker agent: API v1
 
 The agent runs on each Docker lab host and is the only thing the Amaterasu API talks to on it. It
-runs Compose projects for lab copies, reports the host's stats and images, and opens a terminal into a
-lab container. It never pulls or builds images: everything a lab uses must already be loaded (`docker
+runs Compose projects for lab copies, reports the host's stats and images, opens a terminal into a
+lab container, and runs a lab's checker for code questions inside the player's copy. It never pulls or builds images: everything a lab uses must already be loaded (`docker
 load`, or `POST /v1/images/load`).
 
 - Base URL: `https://<management address>:8443` (`AGENT_LISTEN`, `AGENT_PORT`).
@@ -31,11 +31,14 @@ Every error has the same body:
 | 413 | `too_large` | A JSON body over `AGENT_MAX_JSON_MB` (default 64) |
 | 422 | `policy_violation` | The compose file breaks the [policy](#compose-policy); `details` lists each problem |
 | 422 | `invalid_compose` | Not YAML, or `docker compose config` rejects it; `details` has its output |
+| 429 | `busy` | A copy's [check](#post-v1labsprojectcheck) slots and queue are full |
+| 502 | `checker_error` | A lab's checker failed instead of giving a verdict |
 | 502 | `docker_error` | A docker command failed; `details` has the last lines of its output |
 | 503 | `docker_unavailable` | The docker CLI could not be started (not installed, or not executable) |
 | 504 | `timeout` | A docker command ran past its timeout and was killed. Safe to retry |
 
-Calls on one project are serialized: a second call waits for the first rather than failing. Every lab
+Calls on one project are serialized: a second call waits for the first rather than failing. Checks are
+the exception: they run alongside other calls, a few at a time per copy. Every lab
 call is safe to repeat: `up` on a running copy changes nothing, `down` on a copy that is gone answers
 `200` with `"removed": false`.
 
@@ -280,6 +283,43 @@ websocket subprotocol `bearer.<token>` (`Sec-WebSocket-Protocol`).
   `{"type": "exit", "code": 0}` is sent. A missing service or container closes with 4404, a failed exec
   with 4500.
 
+### `POST /v1/labs/{project}/check`
+
+Runs the lab's checker for a code or check question in the copy's runner container (see
+[runner contract](#runner-contract)), so a player's code never runs on the Amaterasu server.
+
+```json
+{"checkId": "get-hero", "code": "import requests\n…", "player": "ana", "team": "Red", "timeoutSeconds": 30}
+```
+
+- `checkId` (required): `^[a-z0-9][a-z0-9-]{0,63}$`.
+- `code` (optional): the player's code, at most 64 KiB of UTF-8, sent on the checker's stdin. Left out for a
+  check question; stdin is then empty.
+- `player`, `team` (optional): at most 128 printable characters each; `team` empty without a team.
+- `timeoutSeconds` (optional): the checker's wall-clock limit, 1-60, default 20; larger values are cut to 60.
+
+The agent finds the copy's running container of the service labelled `amaterasu.runner: "true"` and runs,
+as root, `docker exec -i -u 0 -e AMATERASU_PLAYER -e AMATERASU_TEAM -e AMATERASU_RUN_ID <container> sh -c …
+/usr/local/bin/amaterasu-check <checkId>`, where `AMATERASU_RUN_ID` is 32 random hex digits per run. The `sh`
+wrapper kills the checker with `timeout -s KILL` at the limit when the image has `timeout`; the agent stops
+waiting 5 s later either way.
+
+`200 {"pass": false, "message": "No GET to /heroes/1", "output": "…", "durationMs": 812}`: the checker's verdict
+from the last non-empty line of its stdout, with `message` cut to 2000 characters and `output` to 8 KiB. A
+failing verdict is still a `200`.
+
+| Status | Code | When |
+| ------ | ---- | ---- |
+| `400` | `bad_request` | Bad `checkId`, oversized `code`, bad `player`/`team`/`timeoutSeconds` |
+| `404` | `not_found` | No such copy, or no running runner container in it |
+| `429` | `busy` | Every check slot of the copy is taken and the queue is full, or no slot freed up within the timeout |
+| `502` | `checker_error` | The checker exited non-zero (stderr's tail in `details`), its last line is not a JSON object with a boolean `pass`, or it printed more than 256 KiB (killed) |
+| `504` | `timeout` | The checker ran past `timeoutSeconds` |
+
+Concurrency: up to 4 checks run at once in one copy and up to 8 more wait for a slot (each at most its own
+timeout); checks do not take the copy's lock, so they never wait behind a start or stop. A check that runs while
+its copy is being stopped fails with `502` or `404`.
+
 ## What the agent changes
 
 `run.yaml` is the submitted file with these changes, applied before the policy check:
@@ -327,6 +367,19 @@ listed in `details`; the file is refused as a whole.
 Not refused, worth knowing: `cap_add` within the allowlist, `sysctls` (Docker only allows namespaced
 ones), `tmpfs`, named volumes, fixed `ipam` subnets outside the reserved ranges (two copies of a lab with a
 fixed subnet cannot run on one host).
+
+## Runner contract
+
+- A lab with code or check questions labels exactly one service `amaterasu.runner: "true"`; the policy refuses
+  more than one. The rewrite keeps the label (normalised to `"true"`).
+- Its image has `/bin/sh` and an executable `/usr/local/bin/amaterasu-check`, called as
+  `amaterasu-check <check-id>` with the player's code (if any) on stdin and `AMATERASU_PLAYER`, `AMATERASU_TEAM`
+  and `AMATERASU_RUN_ID` in the environment.
+- The checker runs the player's code as an unprivileged user in a fresh temporary directory with its own
+  time, CPU, memory and process limits, and judges what it did.
+- The last line of stdout is `{"pass": true|false, "message": "…", "output": "…"}` with exit code 0 for both
+  verdicts; an unknown check id is `{"pass": false, "message": "Unknown check"}`. A non-zero exit or no JSON is
+  an error, not a verdict.
 
 ## Bastion contract
 

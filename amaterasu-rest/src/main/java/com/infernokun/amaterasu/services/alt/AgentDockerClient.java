@@ -512,6 +512,33 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
         }
     }
 
+    /** What a lab's checker said about one run (API.md, Checks). */
+    public record CheckResult(boolean passed, String message, String output, long durationMs) {
+    }
+
+    /**
+     * Runs the lab's checker in the copy's runner container: {@code amaterasu-check <checkId>} with the code on
+     * stdin. Throws AgentException when it could not judge: not_found (no copy or runner), timeout, busy,
+     * checker_error, or the agent being unreachable.
+     */
+    public CheckResult runCheck(LabTracker labTracker, RemoteServer server, String checkId, String code, String player,
+                                String team, int timeoutSeconds) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("checkId", checkId);
+        if (code != null) {
+            body.put("code", code);
+        }
+        body.put("player", player != null ? player : "");
+        body.put("team", team != null ? team : "");
+        body.put("timeoutSeconds", timeoutSeconds);
+        JsonNode result = call(server, HttpMethod.POST, labPath(labTracker) + "/check", body, true);
+        if (!result.path("pass").isBoolean()) {
+            throw new AgentException("bad_response", "The agent on " + server.getName() + " sent no verdict", List.of());
+        }
+        return new CheckResult(result.path("pass").asBoolean(), result.path("message").asText(""),
+                result.path("output").asText(""), result.path("durationMs").asLong());
+    }
+
     @Override
     public boolean inVolumes(LabTracker labTracker, String path) {
         // The agent refuses paths outside the copy's files, and symlinks

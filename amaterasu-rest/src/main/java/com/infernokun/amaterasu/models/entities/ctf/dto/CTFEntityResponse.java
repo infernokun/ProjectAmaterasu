@@ -7,6 +7,7 @@ import com.fasterxml.jackson.datatype.jsr310.deser.LocalDateTimeDeserializer;
 import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateTimeSerializer;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
+import com.infernokun.amaterasu.models.enums.CTFType;
 import com.infernokun.amaterasu.models.enums.DifficultyLevel;
 import lombok.*;
 
@@ -22,6 +23,9 @@ public class CTFEntityResponse extends StoredObject {
     private String description;
     private String category;
     private DifficultyLevel difficultyLevel;
+    private CTFType ctfType;
+    private String language;
+    private String starterCode;
     private List<HintResponse> hints;
     private Integer points;
     private String author;

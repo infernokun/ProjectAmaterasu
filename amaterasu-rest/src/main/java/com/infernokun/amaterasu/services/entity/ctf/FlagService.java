@@ -84,7 +84,11 @@ public class FlagService {
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm 'UTC'", Locale.ENGLISH)
             .withZone(ZoneOffset.UTC);
 
-    private record Answering(User user, Room room, CTFEntity ctfEntity, RoomUser roomUser) {
+    public record Answering(User user, Room room, CTFEntity ctfEntity, RoomUser roomUser) {
+    }
+
+    /** What one run of a lab's checker gave, kept on the attempt for staff. */
+    public record Run(String code, String message, String output) {
     }
 
     /**
@@ -94,14 +98,45 @@ public class FlagService {
     @Transactional
     public CTFEntityAnswerResponse submit(String userId, CTFEntityAnswerRequest request) {
         Answering answering = prepare(userId, request);
+        if (answering.ctfEntity().runsInLab()) {
+            throw new IllegalArgumentException("This question is answered by running it in your environment, not with a flag");
+        }
         answerThrottle.check(answering.room(), answering.user().getId());
-        return record(answering, request, validateFlag(request));
+        return record(answering, request, validateFlag(request), null);
+    }
+
+    /**
+     * The checks answering makes, for a question the lab's runner judges, before the runner is called: also
+     * refused once solved or out of attempts, so no run is wasted.
+     */
+    @Transactional
+    public Answering prepareRun(String userId, CTFEntityAnswerRequest request) {
+        Answering answering = prepare(userId, request);
+        if (!answering.ctfEntity().runsInLab()) {
+            throw new IllegalArgumentException("This question is answered with a flag");
+        }
+        ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional(answering.roomUser().getId(), answering.ctfEntity().getId())
+                .ifPresent(answer -> {
+                    if (Boolean.TRUE.equals(answer.getCorrect())) {
+                        throw new IllegalStateException("You already solved this");
+                    }
+                    if (answer.isMaxAttemptsReached()) {
+                        throw new IllegalStateException("Maximum attempts reached");
+                    }
+                });
+        return answering;
+    }
+
+    /** Records a run the checker judged, as an attempt like a flag answer; the lab's rules are checked again. */
+    @Transactional
+    public CTFEntityAnswerResponse recordRun(String userId, CTFEntityAnswerRequest request, boolean passed, Run run) {
+        return record(prepare(userId, request), request, passed, run);
     }
 
     @Transactional
     public CTFEntityAnswerResponse addAnsweredCTFEntity(String userId, CTFEntityAnswerRequest ctfEntityAnswerRequest,
                                                         boolean correct) {
-        return record(prepare(userId, ctfEntityAnswerRequest), ctfEntityAnswerRequest, correct);
+        return record(prepare(userId, ctfEntityAnswerRequest), ctfEntityAnswerRequest, correct, null);
     }
 
     private Answering prepare(String userId, CTFEntityAnswerRequest ctfEntityAnswerRequest) {
@@ -164,7 +199,8 @@ public class FlagService {
         }
     }
 
-    private CTFEntityAnswerResponse record(Answering answering, CTFEntityAnswerRequest ctfEntityAnswerRequest, boolean correct) {
+    private CTFEntityAnswerResponse record(Answering answering, CTFEntityAnswerRequest ctfEntityAnswerRequest, boolean correct,
+                                           Run run) {
         User user = answering.user();
         Room room = answering.room();
         CTFEntity ctfEntity = answering.ctfEntity();
@@ -193,6 +229,9 @@ public class FlagService {
         ctfEntityAnswerRequest.setSubmissionTime(LocalDateTime.now());
         ctfEntityAnswerRequest.setCorrect(correct);
         ctfEntityAnswerRequest.setCreditedBy(null);
+        ctfEntityAnswerRequest.setCode(run != null ? run.code() : null);
+        ctfEntityAnswerRequest.setMessage(run != null ? run.message() : null);
+        ctfEntityAnswerRequest.setOutput(run != null ? run.output() : null);
         ctfEntityAnswer.getAnswers().add(ctfEntityAnswerRequest);
         ctfEntityAnswer.getAttemptTimes().add(LocalDateTime.now());
         ctfEntityAnswer.setAttempts(ctfEntityAnswer.getAttempts() + 1);

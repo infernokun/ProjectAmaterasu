@@ -57,7 +57,11 @@
       <div class="small muted row teammates"><app-icon name="users" size="sm" />Solved by your teammate{{ challenge().solvedByTeammates.length === 1 ? '' : 's' }} {{ challenge().solvedByTeammates.join(', ') }}</div>
     }
 
-    @if (canAnswer()) {
+    @if (kind() !== 'FLAG') {
+      @if (canAnswer() || (kind() === 'CODE' && challenge().solved)) {
+        <app-challenge-runner [challenge]="challenge()" [canAnswer]="canAnswer()" />
+      }
+    } @else if (canAnswer()) {
       <form class="stack" (submit)="submit($event)">
         <div class="row between"><label class="label" for="flag-in">Answer</label><span class="small muted">{{ attemptsLabel() }}</span></div>
         <div class="row flag-row">

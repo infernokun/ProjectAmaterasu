@@ -3,7 +3,7 @@ import { AuthorChallenge } from './authoring.service';
 import { exportChallenges, parseImport } from './challenge-io';
 
 const challenge: AuthorChallenge = {
-  id: 'c1', roomId: 'r1', labId: null, question: 'Union Based Dump', category: 'Web', difficultyLevel: DifficultyLevel.MEDIUM,
+  id: 'c1', kind: 'FLAG', language: null, starterCode: '', checkId: '', roomId: 'r1', labId: null, question: 'Union Based Dump', category: 'Web', difficultyLevel: DifficultyLevel.MEDIUM,
   points: 300, maxAttempts: 5, description: 'Pull a hidden table.', visible: true,
   releaseDate: '2026-11-04 09:00:00', expirationDate: null, solutionExplanation: 'UNION SELECT', author: 'aokafor',
   flags: [{ flag: 'un10n_s3lect_all', caseSensitive: true, surroundWithTag: true, weight: 1 }],
@@ -24,6 +24,18 @@ describe('challenge import and export', () => {
     expect(result.challenges[0].flags[0].flag).toBe('un10n_s3lect_all');
     expect(result.challenges[0].hints[0]).toEqual({ hint: 'Count the columns', cost: 25, unlockAfterAttempts: 0, orderIndex: 0 });
     expect(result.challenges[0].releaseDate).toBe('2026-11-04 09:00:00');
+  });
+
+  it('keeps a code question\'s checker fields both ways', () => {
+    const code: AuthorChallenge = { ...challenge, kind: 'CODE', language: 'python', starterCode: 'import requests\n', checkId: 'get-hero', flags: [] };
+    const exported = exportChallenges([code, challenge]);
+    expect(exported[0]).toEqual(jasmine.objectContaining({ ctfType: 'CODE', checkId: 'get-hero', language: 'python', starterCode: 'import requests\n' }));
+    expect(exported[1].ctfType).toBeUndefined();
+    const imported = parseImport(JSON.stringify(exported), 'r2').challenges;
+    expect(imported[0]).toEqual(jasmine.objectContaining({ ctfType: 'CODE', checkId: 'get-hero', language: 'python' }));
+    expect(imported[1].ctfType).toBeUndefined();
+    expect(parseImport(JSON.stringify([{ question: 'Fixed?', type: 'check', check: 'fixed' }]), 'r2').challenges[0])
+      .toEqual(jasmine.objectContaining({ ctfType: 'CHECK', checkId: 'fixed' }));
   });
 
   it('accepts the populate script shape and ISO dates', () => {

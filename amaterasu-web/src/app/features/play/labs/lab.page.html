@@ -138,14 +138,19 @@
                       @let after = item.requires?.length ? 'After ' + item.requires![0].title + (item.requires!.length > 1 ? ' +' + (item.requires!.length - 1) : '') : null;
                       <button type="button" class="tile" [class.solved]="item.done" [class.mate]="mate" [class.locked]="locked" [class.after]="!!after"
                               [class.closed]="item.state === 'EXPIRED'" (click)="pick(item.id)"
-                              [attr.aria-label]="item.title + ', ' + item.points + ' points' + (item.done ? ', solved' : after ? ', ' + after : locked ? ', not open yet' : '')">
+                              [attr.aria-label]="item.title + (item.kind === 'CODE' ? ', code question' : '') + ', ' + item.points + ' points' + (item.done ? ', solved' : after ? ', ' + after : locked ? ', not open yet' : '')">
                         <span class="tile-top">
                           <span class="tile-sub">{{ parts.sub ?? (item.difficulty | titlecase) }}</span>
-                          @if (item.difficulty) {
-                            <span class="dots" [title]="item.difficulty | titlecase">
-                              @for (dot of dotsOf(item.difficulty); track $index) {<i></i>}
-                            </span>
-                          }
+                          <span class="tile-marks">
+                            @if (item.kind === 'CODE') {
+                              <span class="tile-code" title="Code question">&lt;/&gt;</span>
+                            }
+                            @if (item.difficulty) {
+                              <span class="dots" [title]="item.difficulty | titlecase">
+                                @for (dot of dotsOf(item.difficulty); track $index) {<i></i>}
+                              </span>
+                            }
+                          </span>
                         </span>
                         <strong class="tile-title">{{ item.title }}</strong>
                         <span class="tile-foot">

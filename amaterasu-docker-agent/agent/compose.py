@@ -15,6 +15,7 @@ from .firewall import BRIDGE_PREFIX
 MANAGED = "amaterasu.managed"
 TRACKER = "amaterasu.tracker"
 BASTION = "amaterasu.bastion"
+RUNNER = "amaterasu.runner"
 ACCESS_NETWORK = "amaterasu_access"
 MAX_COMPOSE_BYTES = 1024 * 1024
 
@@ -160,7 +161,7 @@ def check_policy(data, config):
         elif key not in TOP_KEYS and not str(key).startswith("x-"):
             problems.append(f"top-level {key} is not supported by the agent")
 
-    bastions = []
+    bastions, runners = [], []
     for name, service in data["services"].items():
         where = f"service {name}"
         if not isinstance(service, dict):
@@ -209,6 +210,8 @@ def check_policy(data, config):
             problems += [f"{where}: label {k} is reserved for the agent" for k in (MANAGED, TRACKER) if k in labels]
             if str(labels.get(BASTION, "")).lower() == "true":
                 bastions.append(name)
+            if str(labels.get(RUNNER, "")).lower() == "true":
+                runners.append(name)
         if env_dict(service.get("environment")) is None:
             problems.append(f"{where}: environment must be a mapping or a list")
         networks = service.get("networks")
@@ -216,6 +219,8 @@ def check_policy(data, config):
             problems.append(f"{where}: network {ACCESS_NETWORK} is reserved for the agent")
     if len(bastions) > 1:
         problems.append(f"only one service may be labelled {BASTION}: {', '.join(bastions)}")
+    if len(runners) > 1:
+        problems.append(f"only one service may be labelled {RUNNER}: {', '.join(runners)}")
 
     for name, network in (data.get("networks") or {}).items():
         where = f"network {name}"
@@ -331,6 +336,9 @@ def _volume_problems(where, volumes):
 
 def _add_labels(definition, project):
     labels = labels_dict(definition.get("labels")) or {}
+    # Checks find the runner by the exact value
+    if str(labels.get(RUNNER, "")).lower() == "true":
+        labels[RUNNER] = "true"
     labels[MANAGED] = "true"
     labels[TRACKER] = project
     definition["labels"] = labels

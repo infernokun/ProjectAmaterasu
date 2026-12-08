@@ -9,7 +9,7 @@ import { AuthorChallenge, AuthoringService } from './authoring.service';
 import { RoomEditorPage } from './room-editor.page';
 
 const challenge = (id: string, patch: Partial<AuthorChallenge> = {}): AuthorChallenge => ({
-  id, roomId: 'r1', labId: null, question: id, category: 'Web', difficultyLevel: DifficultyLevel.EASY, points: 100, maxAttempts: 5,
+  id, kind: 'FLAG', language: null, starterCode: '', checkId: '', roomId: 'r1', labId: null, question: id, category: 'Web', difficultyLevel: DifficultyLevel.EASY, points: 100, maxAttempts: 5,
   description: '', visible: true, releaseDate: '2026-11-04 09:00:00', expirationDate: null, solutionExplanation: '', author: null,
   flags: [{ flag: 'f', caseSensitive: true, surroundWithTag: true, weight: 1 }], hints: [], solveCount: 0, attemptCount: 0, attachments: [], ...patch,
 });

@@ -46,6 +46,13 @@ public class CTFEntity extends StoredObject {
     private DifficultyLevel difficultyLevel;
     @Enumerated(EnumType.STRING)
     private CTFType ctfType;
+    /** CODE: the language players write in; only python for now. */
+    private String language;
+    /** CODE: what the editor starts with. */
+    @Column(columnDefinition = "TEXT")
+    private String starterCode;
+    /** CODE and CHECK: the id the lab's runner checks with (amaterasu-check <checkId>). */
+    private String checkId;
     @Min(0)
     private Integer points;
     private String author;
@@ -70,6 +77,12 @@ public class CTFEntity extends StoredObject {
     private String labId;
     /** Position in the room; rooms list their challenges in this order. */
     private Integer sortOrder;
+
+    /** Whether the lab's runner judges answers instead of flags. */
+    @JsonIgnore
+    public boolean runsInLab() {
+        return ctfType != null && ctfType.runsInLab();
+    }
 
     // Stored at the API's precision; the database rounds sub-second values, which made a release
     // saved with nanoseconds compare later than the same instant in a query

@@ -111,6 +111,11 @@ export interface Submission {
   /** The player has the question now, however they got it. */
   questionSolved: boolean;
   nearMiss: NearMissView | null;
+  /** FLAG, CODE or CHECK. Code attempts keep the code that ran; code and check attempts keep the checker's message and output. */
+  kind?: 'FLAG' | 'CODE' | 'CHECK';
+  code?: string | null;
+  message?: string | null;
+  output?: string | null;
 }
 
 export interface SubmissionPage {

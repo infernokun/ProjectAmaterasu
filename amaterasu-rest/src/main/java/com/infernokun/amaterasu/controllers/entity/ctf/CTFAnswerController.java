@@ -41,6 +41,14 @@ public class CTFAnswerController {
     private final CTFEntityService ctfEntityService;
     private final ModelMapper modelMapper;
     private final CurrentUser currentUser;
+    private final RunnerAnswerService runnerAnswerService;
+
+    /** A run of a CODE question (with code) or a CHECK question (without). */
+    public record RunRequest(@NotBlank String roomId, @NotBlank String questionId, String code) {
+    }
+
+    public record LastCode(String code) {
+    }
 
     @GetMapping("/check")
     public ResponseEntity<ApiResponse<CTFEntityAnswerResponse>> checkChallengeStatus(
@@ -128,6 +136,31 @@ public class CTFAnswerController {
                 }).collect(Collectors.toList());
 
         return buildSuccessResponse("All challenge statuses retrieved", ctfEntityAnswerResponses, HttpStatus.OK);
+    }
+
+    /**
+     * Runs the lab's checker in the player's own copy and records its verdict as an attempt. A checker that could
+     * not judge (no running copy, an error, a timeout) is a 400 and not an attempt.
+     */
+    @PostMapping("/run")
+    public ResponseEntity<ApiResponse<RunnerAnswerService.RunResult>> run(@RequestBody @Valid RunRequest request) {
+        final String userId = SecurityContextHolder.getContext().getAuthentication().getName();
+        RunnerAnswerService.RunResult result = runnerAnswerService.run(userId, request.roomId(), request.questionId(),
+                request.code());
+        return buildSuccessResponse(result.passed() ? "Passed" : "Not yet", result, HttpStatus.OK);
+    }
+
+    /** The code the player last ran for a question, so the editor reopens with it. */
+    @GetMapping("/code")
+    public ResponseEntity<ApiResponse<LastCode>> lastCode(@RequestParam @NotBlank String roomId,
+                                                          @RequestParam @NotBlank String questionId) {
+        final String userId = SecurityContextHolder.getContext().getAuthentication().getName();
+        Room room = currentUser.requireCanSee(roomService.findByRoomId(roomId));
+        CTFEntity question = ctfEntityService.findCTFEntityById(questionId);
+        if (question.getRoom() == null || !room.getId().equals(question.getRoom().getId())) {
+            throw new IllegalArgumentException("That question is not in this lab");
+        }
+        return buildSuccessResponse("Last code", new LastCode(runnerAnswerService.lastCode(userId, questionId)), HttpStatus.OK);
     }
 
     @PostMapping

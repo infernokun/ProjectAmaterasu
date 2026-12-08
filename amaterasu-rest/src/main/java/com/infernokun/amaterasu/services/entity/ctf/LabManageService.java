@@ -234,7 +234,9 @@ public class LabManageService {
                         user.getId(), user.getUsername(), team != null ? team.getId() : null, team != null ? team.getName() : null,
                         question.getId(), question.getQuestion(), value(question.getPoints()), attempt.flag(),
                         toInstant(attempt.at()), attempt.correct(), attempt.request().getCreditedBy(),
-                        Boolean.TRUE.equals(answer.getCorrect()), lab.nearMiss(attempt)));
+                        Boolean.TRUE.equals(answer.getCorrect()), lab.nearMiss(attempt),
+                        question.runsInLab() ? question.getCtfType().name() : "FLAG", attempt.request().getCode(),
+                        attempt.request().getMessage(), attempt.request().getOutput()));
             }
         }
         submissions.sort(Comparator.comparing(LabManage.Submission::at, Comparator.nullsLast(Comparator.reverseOrder()))

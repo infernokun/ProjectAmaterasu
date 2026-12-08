@@ -9,13 +9,14 @@ import { ChallengeView, HintView } from '../data/play.models';
 import { LabFileDownload, fileSize } from '../labs/lab-file-download';
 import { LabMarkdownComponent } from '../labs/lab-markdown.component';
 import { categoryParts } from './category';
+import { ChallengeRunnerComponent } from './challenge-runner.component';
 import { RoomPlayStore } from './room-play.store';
 
 /** One question: what to do, its files, the answer form with attempts, and hints that cost points. */
 @Component({
   selector: 'app-challenge-detail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, TitleCasePipe, LabMarkdownComponent, MarkdownComponent],
+  imports: [IconComponent, TitleCasePipe, LabMarkdownComponent, MarkdownComponent, ChallengeRunnerComponent],
   templateUrl: './challenge-detail.component.html',
   styles: `
     :host { display: block; }
@@ -58,6 +59,7 @@ export class ChallengeDetailComponent {
   protected readonly canSeeLogin = computed(() => !!this.store.overview());
   protected readonly size = fileSize;
 
+  protected readonly kind = computed(() => this.challenge().kind ?? 'FLAG');
   protected readonly answer = signal('');
   protected readonly confirmingHint = signal<string | null>(null);
   protected readonly fmt = { ago, clock, dateTime };

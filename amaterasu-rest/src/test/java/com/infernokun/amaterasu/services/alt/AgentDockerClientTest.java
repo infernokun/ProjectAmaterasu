@@ -37,6 +37,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
@@ -95,6 +96,34 @@ class AgentDockerClientTest {
         assertThat(web.getState()).isEqualTo("running");
         assertThat(web.getVolumes().getFirst()).containsEntry("containerVolume", "/srv");
         assertThat(web.getIpAddresses()).containsExactly("10.200.0.2");
+    }
+
+    @Test
+    void aCheckSendsTheCodeAndReadsTheVerdict() {
+        agent.expect(requestTo(BASE + "/v1/labs/t1/check")).andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.checkId").value("get-hero"))
+                .andExpect(jsonPath("$.code").value("print(1)"))
+                .andExpect(jsonPath("$.player").value("ana"))
+                .andExpect(jsonPath("$.team").value(""))
+                .andExpect(jsonPath("$.timeoutSeconds").value(30))
+                .andRespond(withSuccess("{\"pass\": false, \"message\": \"No GET seen\", \"output\": \"1\\n\", \"durationMs\": 812}",
+                        MediaType.APPLICATION_JSON));
+
+        AgentDockerClient.CheckResult result = client.runCheck(tracker, server, "get-hero", "print(1)", "ana", null, 30);
+
+        agent.verify();
+        assertThat(result).isEqualTo(new AgentDockerClient.CheckResult(false, "No GET seen", "1\n", 812));
+    }
+
+    @Test
+    void aCheckThatCannotRunIsAnAgentError() {
+        agent.expect(requestTo(BASE + "/v1/labs/t1/check")).andExpect(jsonPath("$.code").doesNotExist())
+                .andRespond(withStatus(HttpStatus.GATEWAY_TIMEOUT).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"error\": {\"code\": \"timeout\", \"message\": \"The checker ran for more than 30 s\", \"details\": []}}"));
+
+        assertThatThrownBy(() -> client.runCheck(tracker, server, "fixed", null, "ana", "Red", 30))
+                .isInstanceOf(AgentDockerClient.AgentException.class)
+                .satisfies(e -> assertThat(((AgentDockerClient.AgentException) e).code()).isEqualTo("timeout"));
     }
 
     @Test

@@ -193,6 +193,9 @@ public class RoomPointsService {
     public Accepted acceptAnswer(Room room, CTFEntity question, String answerText, Boolean caseSensitive,
                                  boolean creditExisting, String reason) {
         requireInRoom(room, question);
+        if (question.runsInLab()) {
+            throw new IllegalArgumentException("The lab's checker judges " + question.getQuestion() + "; give credit instead");
+        }
         String text = answerText == null ? "" : answerText.trim();
         if (text.isEmpty() || text.length() > 1000) {
             throw new IllegalArgumentException("Give the answer to accept, up to 1000 characters");

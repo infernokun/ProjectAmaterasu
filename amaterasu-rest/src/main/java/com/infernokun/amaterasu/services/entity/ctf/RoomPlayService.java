@@ -435,7 +435,10 @@ public class RoomPlayService {
                 answer != null && Boolean.TRUE.equals(answer.getCorrect()),
                 answer != null ? toInstant(answer.getSolvedAt()) : null,
                 teammates,
-                requires);
+                requires,
+                challenge.runsInLab() ? challenge.getCtfType().name() : "FLAG",
+                challenge.getLanguage(),
+                hide ? null : challenge.getStarterCode());
     }
 
     /** Whether flags and hints are accepted for a challenge right now. */

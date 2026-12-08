@@ -16,6 +16,9 @@ public class CTFEntityRequest {
     private String category;
     private String difficultyLevel;
     private String ctfType;
+    private String language;
+    private String starterCode;
+    private String checkId;
     private Integer points;
     private String author;
     private List<String> tags;
