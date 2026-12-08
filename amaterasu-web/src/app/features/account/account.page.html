@@ -139,6 +139,13 @@
           <app-density-picker />
         </section>
       }
+
+      @case ('preferences') {
+        <section class="card stack loose" aria-labelledby="pref-h">
+          <h2 class="h2" id="pref-h">Preferences</h2>
+          <app-preferences-setting />
+        </section>
+      }
     }
   </div>
 </div>

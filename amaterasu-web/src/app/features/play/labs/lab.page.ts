@@ -7,6 +7,7 @@ import { firstValueFrom } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { KEEP_SCROLL, PageData } from '../../../core/page';
 import { SessionStore } from '../../../core/stores/session.store';
+import { PreferencesStore } from '../../../core/theme/preferences.store';
 import { ordinal, points } from '../../../shared/format';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
@@ -70,6 +71,7 @@ export class LabPage {
     { value: 'all', label: 'All' }, { value: 'open', label: 'Unsolved' }, { value: 'solved', label: 'Solved' },
   ];
   private readonly dialog = inject(MatDialog);
+  private readonly preferences = inject(PreferencesStore);
   private dialogRef: MatDialogRef<ChallengeDialogComponent> | null = null;
   private dialogFor: string | null = null;
   /** The question the viewer just closed: it stays closed until the address changes, though the lab reloads meanwhile. */
@@ -87,6 +89,8 @@ export class LabPage {
     return list;
   });
   protected readonly shown = computed<Section>(() => this.section() ?? 'challenges');
+  /** Staff reading their own notes instead of the players' scenario. */
+  protected readonly adminView = signal(false);
   protected readonly solvedPct = computed(() => {
     const total = this.overview()?.challenges.length ?? 0;
     return total ? Math.round((this.store.solvedCount() / total) * 100) : 0;
@@ -142,11 +146,17 @@ export class LabPage {
       const id = this.challenge();
       if (id) untracked(() => this.store.select(id));
     });
-    // A player who has not scored yet starts on the scenario; everyone else on the board
+    // Where the lab opens follows Preferences; by default the scenario until the viewer has scored
     effect(() => {
       const overview = this.overview();
       if (!overview || untracked(() => this.section()) !== null) return;
-      untracked(() => this.section.set(!overview.me.solved && overview.room.scenario && !this.challenge() ? 'scenario' : 'challenges'));
+      untracked(() => {
+        const start = this.preferences.labStart();
+        const scenario = !!overview.room.scenario && !this.challenge()
+          && (start === 'scenario' || (start === 'auto' && !overview.me.solved));
+        this.section.set(scenario ? 'scenario' : 'challenges');
+        if (this.preferences.hideSolved()) this.store.setStatus('open');
+      });
     });
     // ?challenge= opens that question's popup, so a question can be linked to
     effect(() => {
