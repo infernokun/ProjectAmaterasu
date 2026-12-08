@@ -9,7 +9,7 @@ ProjectAmaterasu is a training lab and CTF platform. A lab is a Markdown scenari
 | Directory | What it is |
 | --------- | ---------- |
 | [`amaterasu-web`](amaterasu-web/README.md) | Angular 22 frontend served by nginx, which also proxies `/api` to the API |
-| [`amaterasu-rest`](amaterasu-rest/README.md) | Spring Boot 3.5 REST API (Java 21). Postgres for storage, Redis for caching |
+| [`amaterasu-rest`](amaterasu-rest/README.md) | Spring Boot 3.5 REST API (Java 25). Postgres for storage, Redis for caching |
 | [`amaterasu-proxmox`](amaterasu-proxmox/README.md) | Python helper CLI for Proxmox, and a Proxmox API mock under `mock/` |
 | [`amaterasu-docker-agent`](amaterasu-docker-agent/README.md) | HTTPS agent on each Docker lab host: runs lab copies as Compose projects, offline ([API](amaterasu-docker-agent/API.md)) |
 | [`amaterasu-populate`](amaterasu-populate/README.md) | Scripts that seed sample labs and questions through the API |

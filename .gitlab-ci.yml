@@ -32,7 +32,7 @@ variables:
 
 test-rest:
   stage: test
-  image: gradle:9.9.3-jdk21
+  image: gradle:9.9.3-jdk25-corretto
   allow_failure: true
   interruptible: true
   script:
