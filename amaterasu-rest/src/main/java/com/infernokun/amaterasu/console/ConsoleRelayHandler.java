@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Relays a browser console websocket to the Proxmox node's vncwebsocket, byte for byte. The
@@ -45,12 +46,22 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
     private final RemoteServerService remoteServerService;
     private final ProxmoxConsoleConnector connector;
     private final Map<String, Relay> relays = new ConcurrentHashMap<>();
+    private final Consumer<String> activity;
+    /** The copy each open browser socket works in, by session id. */
+    private final Map<String, String> copies = new ConcurrentHashMap<>();
 
     public ConsoleRelayHandler(ConsoleSessions consoleSessions, RemoteServerService remoteServerService,
                                ProxmoxConsoleConnector connector) {
+        this(consoleSessions, remoteServerService, connector, trackerId -> { });
+    }
+
+    /** {@code activity} hears the copy's tracker id whenever the browser sends something. */
+    public ConsoleRelayHandler(ConsoleSessions consoleSessions, RemoteServerService remoteServerService,
+                               ProxmoxConsoleConnector connector, Consumer<String> activity) {
         this.consoleSessions = consoleSessions;
         this.remoteServerService = remoteServerService;
         this.connector = connector;
+        this.activity = activity;
     }
 
     @Override
@@ -81,6 +92,9 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
         Relay relay = new Relay(new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, SEND_BUFFER_LIMIT_BYTES),
                 server.getName());
         relays.put(session.getId(), relay);
+        if (pending.get().trackerId() != null) {
+            copies.put(session.getId(), pending.get().trackerId());
+        }
         log.info("CONSOLE {} opened VM {} on {}", userId, pending.get().vmid(), server.getName());
         connector.connect(server, pending.get().vmid(), pending.get().ticket(), relay)
                 .whenComplete((upstream, error) -> {
@@ -103,6 +117,10 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
             byte[] copy = new byte[payload.remaining()];
             payload.get(copy);
             relay.toUpstream(copy);
+            String trackerId = copies.get(session.getId());
+            if (trackerId != null) {
+                activity.accept(trackerId);
+            }
         }
     }
 
@@ -118,6 +136,7 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
 
     @Override
     public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus status) {
+        copies.remove(session.getId());
         Relay relay = relays.remove(session.getId());
         if (relay != null) {
             relay.closeUpstream();

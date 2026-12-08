@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, NgZone, afterNextRender, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { TitleCasePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, NavigationStart, Router, RouterLink, RouterOutlet } from '@angular/router';
@@ -18,6 +18,8 @@ import { PlayApiService } from '../data/play-api.service';
 import { ChallengeDialogComponent, ChallengeDialogData } from '../rooms/challenge-dialog.component';
 import { categoryParts } from '../rooms/category';
 import { RoomPlayStore, StatusFilter } from '../rooms/room-play.store';
+import { ToastService } from '../../../shared/services/toast.service';
+import { LifetimeWarnings } from './copy-lifetime';
 import { EnvironmentBarComponent } from './environment-bar.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
 import { LabFileDownload, fileSize } from './lab-file-download';
@@ -54,6 +56,10 @@ export class LabPage {
   private readonly api = inject(PlayApiService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
+  private readonly toast = inject(ToastService);
+  private readonly lifetimeWarnings = new LifetimeWarnings();
+  /** Ticks so a copy's automatic pause is announced in time. */
+  private readonly clock = signal(Date.now());
 
   readonly labId = input.required<string>();
   /** The selected question, kept in the address so it can be shared. */
@@ -125,6 +131,14 @@ export class LabPage {
   protected readonly back = computed(() => this.views()[0] ?? null);
 
   constructor() {
+    const timer = inject(NgZone).runOutsideAngular(() => setInterval(() => this.clock.set(Date.now()), 15_000));
+    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    // The viewer's copy, wherever they are in the lab: a warning before it pauses on its own, and when it did
+    effect(() => {
+      const tracker = trackerOf(this.environment());
+      const now = this.clock();
+      untracked(() => this.lifetimeWarnings.check(tracker, now).forEach(message => this.toast.show(message, 'info', 10_000)));
+    });
     this.sub.set(this.readSub());
     // Focus moves only for the viewer's own navigation, not on arrival
     let moved = false;

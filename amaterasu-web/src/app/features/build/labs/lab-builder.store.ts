@@ -9,7 +9,7 @@ import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
 import { serverHealth } from '../../admin/servers/server-health';
 import { CheckResult, analyzeCompose } from './compose-analysis';
-import { CatalogLab, LabBuilderService, LabRequest, NodeNetwork, VmTemplate } from './lab-builder.service';
+import { CatalogLab, CopyLifetimeLimits, LabBuilderService, LabRequest, NO_LIMITS, NodeNetwork, VmTemplate } from './lab-builder.service';
 
 export type BuilderType = LabType.DOCKER_COMPOSE | LabType.VIRTUAL_MACHINE | LabType.MIXED;
 type Load = 'idle' | 'loading' | 'loaded' | 'error';
@@ -28,6 +28,7 @@ interface BuilderState extends RequestState {
   version: string;
   capacity: number;
   description: string;
+  lifetime: CopyLifetimeLimits;
   servers: Server[];
   serverId: string | null;
   compose: string;
@@ -48,13 +49,21 @@ interface BuilderState extends RequestState {
 }
 
 const initial: BuilderState = {
-  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '',
+  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS,
   servers: [], serverId: null, compose: STARTER_COMPOSE, savedCompose: null, composeLoad: 'idle', composeError: '',
   templates: [], templatesLoad: 'idle', templatesError: '', networks: [], picked: [], validation: 'idle', results: [],
   saving: false, dirty: false, savedAt: null, ...initialRequestState,
 };
 
 const GB = 1024 ** 3;
+export const MAX_LIMIT_MINUTES = 7 * 24 * 60;
+export const MAX_EXTENSIONS = 100;
+
+/** A limit typed into the builder: empty or below 1 is off, anything else a whole number up to `max`. */
+export function limitValue(text: string, max: number): number | null {
+  const value = Math.round(Number(text));
+  return text.trim() === '' || !Number.isFinite(value) || value < 1 ? null : Math.min(value, max);
+}
 
 /**
  * One builder for Docker Compose, Proxmox VM and mixed labs: details, source, validation and capacity. A mixed lab
@@ -317,6 +326,7 @@ export const LabBuilderStore = signalStore(
           version: store.version().trim(),
           labType: store.type(),
           capacity: store.capacity(),
+          copyLifetime: store.lifetime(),
           ...(store.hasCompose() ? { dockerFile: store.compose() } : {}),
           ...(store.hasVms() ? { vms: store.picked() } : {}),
         };
@@ -355,7 +365,7 @@ export const LabBuilderStore = signalStore(
               original: lab,
               type: lab.labType === LabType.VIRTUAL_MACHINE || lab.labType === LabType.MIXED ? lab.labType : LabType.DOCKER_COMPOSE,
               name: lab.name, version: lab.version, capacity: lab.capacity, description: lab.description,
-              picked: [...lab.vmIds], compose: '',
+              picked: [...lab.vmIds], compose: '', lifetime: { ...NO_LIMITS, ...lab.copyLifetime },
             });
           }
           const serverId = pickServer();
@@ -377,6 +387,9 @@ export const LabBuilderStore = signalStore(
       },
       update(patch: Partial<Pick<BuilderState, 'name' | 'version' | 'capacity' | 'description'>>): void {
         patchState(store, { ...patch, dirty: true });
+      },
+      setLifetime(patch: Partial<CopyLifetimeLimits>): void {
+        patchState(store, { lifetime: { ...store.lifetime(), ...patch }, dirty: true });
       },
       setServer(serverId: string): void {
         patchState(store, { serverId });

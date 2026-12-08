@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.Optional;
 import java.util.List;
 
@@ -37,4 +38,9 @@ public interface LabTrackerRepository extends JpaRepository<LabTracker, String> 
     @Query("update LabTracker t set t.vms = :vms, t.labStatus = :status where t.id = :id and t.labStatus = :expected")
     int updateVmsIfStatus(@Param("id") String id, @Param("vms") List<ProxmoxVM> vms,
                           @Param("status") LabStatus status, @Param("expected") LabStatus expected);
+
+    // Never bumps the version either: activity is written while lab actions run
+    @Modifying
+    @Query("update LabTracker t set t.lastActivityAt = :at where t.id = :id and (t.lastActivityAt is null or t.lastActivityAt < :at)")
+    int touchActivity(@Param("id") String id, @Param("at") Instant at);
 }

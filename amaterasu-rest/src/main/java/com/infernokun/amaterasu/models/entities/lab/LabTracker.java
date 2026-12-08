@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.models.entities.lab;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
@@ -15,6 +16,7 @@ import com.infernokun.amaterasu.models.helper.ProxmoxVMListConverter;
 import com.infernokun.amaterasu.models.helper.StringListConverter;
 import jakarta.persistence.*;
 import lombok.*;
+import java.time.Instant;
 import java.util.List;
 import java.util.ArrayList;
 
@@ -70,6 +72,16 @@ public class LabTracker extends StoredObject {
     private String roomId;
     /** The one copy of a per-team environment that players without a team share. */
     private Boolean solo;
+    /** When a running copy pauses on its own, from its lab's copyLifetimeMinutes; null without a limit. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant expiresAt;
+    /** The last start, answer or console traffic in this copy, written at most once a minute. */
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    private Instant lastActivityAt;
+    /** Extends used since the copy last started fresh. */
+    private Integer extensionsUsed;
+    /** Why the copy was paused automatically, such as "Paused after 1 h"; cleared on the next start. */
+    private String autoPauseReason;
     /** A start, pause or stop in progress, from LabActionGuard. Never stored. */
     @Transient
     private String pendingAction;

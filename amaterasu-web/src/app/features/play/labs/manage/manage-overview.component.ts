@@ -5,6 +5,8 @@ import { ago } from '../../../../shared/format';
 import { EmptyStateComponent } from '../../../../shared/ui/empty-state.component';
 import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { ChartSeries, PointsChartComponent } from '../../scoreboard/points-chart.component';
+import { LabTracker } from '../../../../models/lab/lab-tracker.model';
+import { CopyLifetimeComponent } from '../copy-lifetime.component';
 import { ENVIRONMENT_STATUS_META } from '../environment-status';
 import { LabManageApi } from './lab-manage-api.service';
 import { ManageOverview } from './lab-manage.models';
@@ -16,7 +18,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
 @Component({
   selector: 'app-manage-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [EmptyStateComponent, SkeletonComponent, PointsChartComponent],
+  imports: [EmptyStateComponent, SkeletonComponent, PointsChartComponent, CopyLifetimeComponent],
   template: `
     @if (overview(); as o) {
       <div class="stack">
@@ -62,7 +64,16 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
             @for (copy of o.copies; track copy.target) {
               <div class="row between copy">
                 <span>{{ copy.label }} <span class="small muted">{{ copy.members }} {{ copy.members === 1 ? 'person' : 'people' }}</span></span>
-                <span class="chip" [class]="'chip s-' + statusMeta[copy.status].tone">{{ statusMeta[copy.status].label }}</span>
+                <span class="row copy-state">
+                  @if (trackers().get(copy.target); as t) {
+                    @if (copy.status === 'RUNNING') {
+                      <app-copy-lifetime [tracker]="t" [allowExtend]="true" (extended)="reload()" />
+                    } @else if (copy.status === 'PAUSED' && t.autoPauseReason) {
+                      <span class="small muted reason">{{ t.autoPauseReason }}</span>
+                    }
+                  }
+                  <span class="chip" [class]="'chip s-' + statusMeta[copy.status].tone">{{ statusMeta[copy.status].label }}</span>
+                </span>
               </div>
             }
           </section>
@@ -84,6 +95,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
     .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .copy { padding: 10px var(--pad-card); border-bottom: 1px solid var(--border); }
     .copy:last-child { border-bottom: 0; }
+    .copy-state { gap: 8px; justify-content: flex-end; }
     @container (max-width: 560px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi-val { font-size: 22px; } }
   `,
 })
@@ -111,6 +123,8 @@ export class ManageOverviewComponent {
     return first ? new Date(first).getTime() : null;
   });
   protected readonly running = computed(() => (this.overview()?.copies ?? []).filter(copy => copy.status === 'RUNNING').length);
+  protected readonly trackers = computed(() => new Map((this.overview()?.copies ?? [])
+    .map(copy => [copy.target, copy.tracker ? new LabTracker(copy.tracker) : null] as const)));
 
   constructor() {
     effect(() => {
@@ -118,6 +132,11 @@ export class ManageOverviewComponent {
       this.actions.version();
       if (id) untracked(() => this.load(id));
     });
+  }
+
+  protected reload(): void {
+    const id = this.actions.labId();
+    if (id) this.load(id);
   }
 
   private async load(id: string): Promise<void> {

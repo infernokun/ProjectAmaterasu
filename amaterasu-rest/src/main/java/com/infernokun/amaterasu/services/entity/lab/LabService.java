@@ -40,12 +40,14 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 @Service
 public class LabService extends BaseService {
@@ -203,6 +205,35 @@ public class LabService extends BaseService {
                 && (labRequest.getDockerFile() == null || labRequest.getDockerFile().isBlank())) {
             throw new IllegalArgumentException("The compose file is empty");
         }
+        requireValidLifetime(labRequest.getCopyLifetime());
+    }
+
+    static final int MAX_LIFETIME_MINUTES = 7 * 24 * 60;
+    static final int MAX_EXTENSIONS = 100;
+
+    private static void requireValidLifetime(LabRequest.CopyLifetime lifetime) {
+        if (lifetime == null) {
+            return;
+        }
+        for (Integer minutes : new Integer[]{lifetime.lifetimeMinutes(), lifetime.idlePauseMinutes(), lifetime.extendMinutes()}) {
+            if (minutes != null && (minutes < 0 || minutes > MAX_LIFETIME_MINUTES)) {
+                throw new IllegalArgumentException("Copy time limits go from 1 minute to 7 days; leave one empty for none");
+            }
+        }
+        if (lifetime.maxExtensions() != null && (lifetime.maxExtensions() < 0 || lifetime.maxExtensions() > MAX_EXTENSIONS)) {
+            throw new IllegalArgumentException("A copy can be extended at most " + MAX_EXTENSIONS + " times");
+        }
+    }
+
+    /** Copies started from now on use these; running ones keep their deadline unless the limit is removed. */
+    private static void applyLifetime(Lab lab, LabRequest.CopyLifetime lifetime) {
+        if (lifetime == null) {
+            return;
+        }
+        lab.setCopyLifetimeMinutes(CopyLifetimes.positive(lifetime.lifetimeMinutes()));
+        lab.setIdlePauseMinutes(CopyLifetimes.positive(lifetime.idlePauseMinutes()));
+        lab.setExtendMinutes(CopyLifetimes.positive(lifetime.extendMinutes()));
+        lab.setMaxExtensions(CopyLifetimes.positive(lifetime.maxExtensions()));
     }
 
     /** Edits a lab's details. Compose files change through uploadLabFile. */
@@ -226,6 +257,8 @@ public class LabService extends BaseService {
         if ((lab.getLabType() == LabType.VIRTUAL_MACHINE || lab.getLabType() == LabType.MIXED) && changes.getVms() != null && !changes.getVms().isEmpty()) {
             lab.setVmIds(new ArrayList<>(changes.getVms()));
         }
+        requireValidLifetime(changes.getCopyLifetime());
+        applyLifetime(lab, changes.getCopyLifetime());
         lab.setUpdatedAt(LocalDateTime.now());
         Lab saved = labRepository.save(lab);
         auditService.record("LAB_UPDATED", "LAB", saved.getId(), saved.getName(), null, null);
@@ -251,6 +284,7 @@ public class LabService extends BaseService {
                         .vmIds(labRequest.getLabType() == LabType.MIXED ? labRequest.getVms() : new ArrayList<>())
                         .build();
                 newLab.setCreatedBy(labRequest.getCreatedBy());
+                applyLifetime(newLab, labRequest.getCopyLifetime());
                 Lab savedLab = labRepository.save(newLab);
                 uploadLabFile(savedLab.getId(), labRequest.getDockerFile(), remoteServer);
 
@@ -273,6 +307,7 @@ public class LabService extends BaseService {
                         .status(LabStatus.ACTIVE)
                         .build();
                 newLab.setCreatedBy(labRequest.getCreatedBy());
+                applyLifetime(newLab, labRequest.getCopyLifetime());
                 return labRepository.save(newLab);
             }
             case DOCKER_CONTAINER -> throw new RuntimeException("Docker Container! Coming one day....");
@@ -398,6 +433,7 @@ public class LabService extends BaseService {
         }
 
         labTracker.setRemoteServer(server);
+        boolean fresh = !hasDeployment(labTracker);
         if (labTracker.getId() == null) {
             labTracker = labTrackerService.createLabTracker(labTracker);
         }
@@ -414,6 +450,11 @@ public class LabService extends BaseService {
         if (resultTracker.getLabStatus() == LabStatus.ACTIVE && resultTracker.getServices() != null
                 && resultTracker.getServices().stream().anyMatch(service -> !"running".equals(service.getState()))) {
             resultTracker.setLabStatus(LabStatus.DEGRADED);
+        }
+        if (labActionResult.isSuccessful()) {
+            CopyLifetimes.started(resultTracker, fresh, Instant.now());
+        } else {
+            CopyLifetimes.stopped(resultTracker, null);
         }
 
         try {
@@ -463,6 +504,86 @@ public class LabService extends BaseService {
         }
         LabActionResult result = labActionService.pauseLab(labTracker, server);
         return saveResult(result, labTracker, userId, LabStatus.PAUSED);
+    }
+
+    /**
+     * The janitor's pause: no caller and no transaction, so a failing server rolls nothing back. {@code reasonFor}
+     * rechecks the stored copy once it is held and returns null when it no longer has to pause.
+     */
+    public LabActionResult autoPause(String labTrackerId, Function<LabTracker, String> reasonFor) {
+        if (!labActionGuard.tryAcquire(labTrackerId, LabActionGuard.PAUSING)) {
+            return new LabActionResult(false, null, "Another action is already running for this lab");
+        }
+        String reason = null;
+        LabActionResult result = null;
+        LabTracker labTracker = null;
+        try {
+            labTracker = labTrackerService.findLabTrackerById(labTrackerId)
+                    .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED).orElse(null);
+            reason = labTracker == null || labTracker.getRemoteServer() == null ? null : reasonFor.apply(labTracker);
+            if (reason == null) {
+                return new LabActionResult(false, labTracker, "Nothing to pause");
+            }
+            announceBusy(labTrackerId);
+            LOGGER.info("Pausing lab tracker {}: {}", labTrackerId, reason);
+            result = saveResult(labActionService.pauseLab(labTracker, labTracker.getRemoteServer()), labTracker,
+                    AuditService.SYSTEM, LabStatus.PAUSED, reason);
+            return result;
+        } finally {
+            labActionGuard.release(labTrackerId);
+            if (reason != null) {
+                announceBusy(labTrackerId);
+                auditAutoPause(result, labTracker, reason);
+            }
+        }
+    }
+
+    private void auditAutoPause(LabActionResult result, LabTracker tracker, String reason) {
+        String teamId = tracker.getLabOwner() != null ? tracker.getLabOwner().getId() : null;
+        String server = tracker.getRemoteServer() != null ? tracker.getRemoteServer().getName() : null;
+        if (result != null && result.isSuccessful()) {
+            auditService.record("LAB_AUTO_PAUSED", "LAB_TRACKER", tracker.getId(), labName(tracker), teamId,
+                    reason + (server != null ? " on " + server : ""));
+        } else {
+            String output = result == null || result.getOutput() == null || result.getOutput().isBlank() ? "no output" : result.getOutput();
+            auditService.record("LAB_ACTION_FAILED", "LAB_TRACKER", tracker.getId(), labName(tracker), teamId,
+                    "Automatic pause failed" + (server != null ? " on " + server : "") + " (" + reason + "): " + output);
+        }
+    }
+
+    /**
+     * Pushes a running copy's automatic pause back by its lab's extend step. Players extend their team's or the
+     * solo copy they work in; a shared copy, and any other, only by the lab's facilitators and admins.
+     */
+    public LabTracker extend(String labTrackerId) {
+        LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
+                .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+        if (!(labTracker.isShared() ? currentUser.canControl(labTracker) : currentUser.canAccess(labTracker))) {
+            throw new AccessDeniedException("Only this copy's players and the lab's facilitators extend it");
+        }
+        if (!labActionGuard.tryAcquire(labTrackerId)) {
+            throw new ResourceInUseException("Another action is already running for this lab");
+        }
+        try {
+            // Read again under the guard: the janitor may have paused it meanwhile
+            LabTracker tracker = labTrackerService.findLabTrackerById(labTrackerId).orElse(labTracker);
+            String refused = CopyLifetimes.cannotExtend(tracker);
+            if (refused != null) {
+                throw new IllegalStateException(refused);
+            }
+            CopyLifetimes.extend(tracker, Instant.now());
+            tracker.setUpdatedBy(currentUser.id());
+            LabTracker saved = labTrackerService.updateLabTracker(tracker);
+            Lab lab = saved.getLabStarted();
+            auditService.record("LAB_EXTENDED", "LAB_TRACKER", saved.getId(), labName(saved),
+                    saved.getLabOwner() != null ? saved.getLabOwner().getId() : null,
+                    "By " + CopyLifetimes.duration(lab.getExtendMinutes()) + "; " + saved.getExtensionsUsed() + " of "
+                            + lab.getMaxExtensions() + (lab.getMaxExtensions() == 1 ? " extend" : " extends"));
+            return saved;
+        } finally {
+            labActionGuard.release(labTrackerId);
+        }
     }
 
     /** Removes the lab's containers or VMs. The tracker stays with the team and the next start is a fresh copy. */
@@ -662,6 +783,11 @@ public class LabService extends BaseService {
                     && result.getServices().stream().anyMatch(service -> !"running".equals(service.getState()))) {
                 result.setLabStatus(LabStatus.DEGRADED);
             }
+            if (started.isSuccessful()) {
+                CopyLifetimes.started(result, true, Instant.now());
+            } else {
+                CopyLifetimes.stopped(result, null);
+            }
             started.setLabTracker(labTrackerService.updateLabTracker(result));
             if (started.isSuccessful()) {
                 auditService.record("LAB_MOVED", "LAB_TRACKER", result.getId(), name, teamId,
@@ -747,12 +873,18 @@ public class LabService extends BaseService {
     }
 
     private LabActionResult saveResult(LabActionResult result, LabTracker labTracker, String userId, LabStatus onSuccess) {
+        return saveResult(result, labTracker, userId, onSuccess, null);
+    }
+
+    private LabActionResult saveResult(LabActionResult result, LabTracker labTracker, String userId, LabStatus onSuccess,
+                                       String autoPauseReason) {
         if (result.getLabTracker() == null) {
             result.setLabTracker(labTracker);
         }
         LabTracker tracker = result.getLabTracker();
         tracker.setUpdatedBy(userId);
         tracker.setLabStatus(result.isSuccessful() ? onSuccess : LabStatus.FAILED);
+        CopyLifetimes.stopped(tracker, result.isSuccessful() ? autoPauseReason : null);
         labTrackerService.updateLabTracker(tracker);
         return result;
     }

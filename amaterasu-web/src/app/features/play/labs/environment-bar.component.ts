@@ -11,7 +11,8 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentActionResult, EnvironmentCopy, EnvironmentStatus, EnvironmentView } from '../data/play.models';
-import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
+import { CopyLifetimeComponent } from './copy-lifetime.component';
+import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
 import { LabAccessComponent } from './lab-access.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
 import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
@@ -28,7 +29,7 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
 @Component({
   selector: 'app-environment-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, StatusBadgeComponent, LabAccessComponent],
+  imports: [RouterLink, IconComponent, StatusBadgeComponent, LabAccessComponent, CopyLifetimeComponent],
   template: `
     <section class="card env stack" aria-label="Environment">
       <div class="row between head">
@@ -38,6 +39,9 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
             <div class="row tight-row">
               <strong>{{ environment().labName }}</strong>
               <app-status-badge [tone]="meta().tone" [label]="meta().label" />
+              @if (status() === 'RUNNING') {
+                <app-copy-lifetime [tracker]="tracker()" [allowExtend]="ownExtend()" (extended)="applyTracker($event)" />
+              }
             </div>
             <span class="small muted">{{ modeLine() }}</span>
           </div>
@@ -57,6 +61,8 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
         }
       } @else if (status() === 'STARTING') {
         <div class="small dim">Building the environment. This usually takes a minute or two.</div>
+      } @else if (status() === 'PAUSED' && tracker()?.autoPauseReason; as reason) {
+        <div class="small dim note auto-paused" role="status"><app-icon name="clock" size="sm" />{{ reason }}. Progress is kept.{{ environment().canControl ? '' : ' An admin resumes it.' }}</div>
       } @else if (!environment().canControl) {
         <div class="small dim note" role="status"><app-icon name="clock" size="sm" />{{ environment().note || notRunning }}</div>
       } @else if (environment().note) {
@@ -97,6 +103,13 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
                   <span class="small muted">{{ copy.members }} {{ copy.members === 1 ? 'member' : 'members' }}</span>
                 }
                 <app-status-badge [tone]="copyMeta(copy).tone" [label]="copyMeta(copy).label" />
+                @if (copyTrackers().get(copy.target); as t) {
+                  @if (copyStatus(copy) === 'RUNNING') {
+                    <app-copy-lifetime [tracker]="t" [allowExtend]="true" (extended)="applyTracker($event)" />
+                  } @else if (copyStatus(copy) === 'PAUSED' && t.autoPauseReason) {
+                    <span class="small muted reason">{{ t.autoPauseReason }}</span>
+                  }
+                }
                 @if (copy.server) {
                   <span class="small on" [class.down]="!copy.serverOnline">on <span class="mono">{{ copy.server }}</span>@if (!copy.serverOnline) { (offline)}</span>
                 }
@@ -176,6 +189,10 @@ export class EnvironmentBarComponent {
 
   protected readonly tracker = computed(() => trackerOf(this.environment()));
   protected readonly copies = computed<EnvironmentCopy[]>(() => this.environment().copies ?? []);
+  protected readonly copyTrackers = computed(() => new Map(this.copies()
+    .map(copy => [copy.target, copy.tracker ? new LabTracker(copy.tracker) : null] as const)));
+  /** Players extend their team's or the solo copy; a shared copy only those who run the lab. */
+  protected readonly ownExtend = computed(() => this.environment().mode !== 'SHARED' || this.environment().canControl);
   /** The viewer's own copy among the copies; the shared one in a shared lab. */
   private readonly ownTarget = computed(() => {
     const environment = this.environment();
@@ -224,8 +241,13 @@ export class EnvironmentBarComponent {
   protected readonly detailsLink = computed<LabLink | null>(() =>
     this.tracker()?.id && this.status() === 'RUNNING' ? labDetailsLink(this.labId()) : null);
 
+  /** An extended copy, applied to the viewer's copy and the list of copies. */
+  protected applyTracker(tracker: LabTracker): void {
+    this.changed.emit(withTrackerChange(this.environment(), this.labId(), tracker, false, null));
+  }
+
   protected copyStatus(copy: EnvironmentCopy): EnvironmentStatus {
-    const tracker = copy.tracker ? new LabTracker(copy.tracker) : null;
+    const tracker = this.copyTrackers().get(copy.target) ?? null;
     return environmentStatus(tracker, this.busy()[copy.target] === 'start' ? 'STARTING' : null);
   }
 

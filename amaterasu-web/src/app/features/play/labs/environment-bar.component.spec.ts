@@ -28,7 +28,7 @@ describe('EnvironmentBarComponent', () => {
   });
 
   function render(environment: EnvironmentView) {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['environmentAction', 'access']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['environmentAction', 'access', 'extendCopy']);
     confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['open']);
     TestBed.configureTestingModule({
       imports: [EnvironmentBarComponent],
@@ -170,5 +170,56 @@ describe('EnvironmentBarComponent', () => {
     [...el().querySelectorAll<HTMLButtonElement>('.copies-head .btn')].find(b => b.textContent!.includes('Start for every team'))!.click();
     await fixture.whenStable();
     expect(api.environmentAction.calls.allArgs()).toEqual([['lab1', 'start', 'team:blue'], ['lab1', 'start', 'team:green']]);
+  });
+
+  describe('copy lifetime', () => {
+    const MIN = 60_000;
+    const limited = (left: number, patch: object = {}) => ({
+      ...running, id: 't2', roomId: null, labOwner: { id: 'red' }, extensionsUsed: 0,
+      expiresAt: new Date(Date.now() + left).toISOString(), lastActivityAt: new Date().toISOString(),
+      labStarted: { ...running.labStarted, copyLifetimeMinutes: 60, extendMinutes: 15, maxExtensions: 2 }, ...patch,
+    });
+    const playerView = (tracker: object, patch: Partial<EnvironmentView> = {}) => view({ mode: 'PER_TEAM', copyLabel: "Red's copy",
+      canControl: false, copies: [], trackerId: 't2', tracker, status: 'RUNNING', ...patch });
+
+    it("shows a player how long their team's copy has and lets them extend it near the end", async () => {
+      render(playerView(limited(10 * MIN)));
+      expect(el().querySelector('.head .lifetime')!.textContent).toContain('Pauses in 10 m');
+      const extended = limited(25 * MIN, { extensionsUsed: 1 });
+      api.extendCopy.and.returnValue(of(extended));
+      const emitted: EnvironmentView[] = [];
+      fixture.componentInstance.changed.subscribe(env => emitted.push(env));
+
+      el().querySelector<HTMLButtonElement>('.head .extend')!.click();
+      await fixture.whenStable();
+
+      expect(api.extendCopy).toHaveBeenCalledWith('t2');
+      expect((emitted[0].tracker as { extensionsUsed: number }).extensionsUsed).toBe(1);
+    });
+
+    it('gives players of a shared copy the countdown but not Extend', () => {
+      render(playerView(limited(10 * MIN, { roomId: 'lab1' }), { mode: 'SHARED', copyLabel: 'Shared copy' }));
+      expect(el().querySelector('.head .lifetime')).not.toBeNull();
+      expect(el().querySelector('.head .extend')).toBeNull();
+    });
+
+    it('says why a copy was paused on its own', () => {
+      render(playerView(limited(0, { labStatus: LabStatus.PAUSED, expiresAt: null, autoPauseReason: 'Paused after 1 h' }),
+        { status: 'PAUSED', note: 'Paused: an admin resumes this environment.' }));
+      expect(el().querySelector('.auto-paused')!.textContent).toContain('Paused after 1 h. Progress is kept. An admin resumes it.');
+      expect(el().querySelector('.lifetime')).toBeNull();
+    });
+
+    it('shows those who run the lab the time left on each copy', () => {
+      const blue = limited(40 * MIN, { id: 't3', labOwner: { id: 'blue' } });
+      const paused = limited(0, { id: 't4', labOwner: { id: 'green' }, labStatus: LabStatus.PAUSED, autoPauseReason: 'Paused after 30 m idle' });
+      render(view({ mode: 'PER_TEAM', copyLabel: 'Solo copy', copies: [
+        copy({ target: 'team:blue', label: 'Blue', teamId: 'blue', trackerId: 't3', tracker: blue, status: 'RUNNING' }),
+        copy({ target: 'team:green', label: 'Green', teamId: 'green', trackerId: 't4', tracker: paused, status: 'PAUSED' }),
+      ] }));
+      expect(el().querySelector('.copy[data-target="team:blue"] .lifetime')!.textContent).toContain('Pauses in 40 m');
+      expect(el().querySelector('.copy[data-target="team:blue"] .extend')).toBeNull();
+      expect(el().querySelector('.copy[data-target="team:green"] .reason')!.textContent).toContain('Paused after 30 m idle');
+    });
   });
 });

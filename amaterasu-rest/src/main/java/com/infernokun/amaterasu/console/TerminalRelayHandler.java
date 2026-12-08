@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * Relays a browser terminal to the Docker agent's exec websocket. Frames keep their kind: keystrokes and
@@ -37,12 +38,22 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
     private final RemoteServerService remoteServerService;
     private final AgentTerminalConnector connector;
     private final Map<String, Relay> relays = new ConcurrentHashMap<>();
+    private final Consumer<String> activity;
+    /** The copy each open browser socket works in, by session id. */
+    private final Map<String, String> copies = new ConcurrentHashMap<>();
 
     public TerminalRelayHandler(ConsoleSessions consoleSessions, RemoteServerService remoteServerService,
                                 AgentTerminalConnector connector) {
+        this(consoleSessions, remoteServerService, connector, trackerId -> { });
+    }
+
+    /** {@code activity} hears the copy's tracker id whenever the browser sends something. */
+    public TerminalRelayHandler(ConsoleSessions consoleSessions, RemoteServerService remoteServerService,
+                                AgentTerminalConnector connector, Consumer<String> activity) {
         this.consoleSessions = consoleSessions;
         this.remoteServerService = remoteServerService;
         this.connector = connector;
+        this.activity = activity;
     }
 
     @Override
@@ -69,6 +80,9 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
         Relay relay = new Relay(new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, SEND_BUFFER_LIMIT_BYTES),
                 server.getName());
         relays.put(session.getId(), relay);
+        if (pending.get().trackerId() != null) {
+            copies.put(session.getId(), pending.get().trackerId());
+        }
         log.info("TERMINAL {} opened {} of {} on {}", userId, terminal.service(), terminal.trackerId(), server.getName());
         connector.connect(server, terminal, relay).whenComplete((upstream, error) -> {
             if (error != null) {
@@ -96,6 +110,10 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
             payload.get(copy);
             relay.toUpstream(null, copy);
         }
+        String trackerId = copies.get(session.getId());
+        if (trackerId != null) {
+            activity.accept(trackerId);
+        }
     }
 
     @Override
@@ -105,6 +123,7 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
 
     @Override
     public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus status) {
+        copies.remove(session.getId());
         Relay relay = relays.remove(session.getId());
         if (relay != null) {
             relay.closeUpstream();

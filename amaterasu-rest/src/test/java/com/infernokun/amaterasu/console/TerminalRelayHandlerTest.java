@@ -160,4 +160,19 @@ class TerminalRelayHandlerTest {
         assertThat(status.getValue().getCode()).isEqualTo(ConsoleRelayHandler.CLOSE_UPSTREAM);
         assertThat(status.getValue().getReason()).contains("lab-1");
     }
+
+    @Test
+    void keystrokesCountAsActivityInTheTerminalsCopy() throws Exception {
+        List<String> touched = new java.util.ArrayList<>();
+        RemoteServerService servers = mock(RemoteServerService.class);
+        when(servers.findServerById("server-1")).thenReturn(server);
+        TerminalRelayHandler relay = new TerminalRelayHandler(sessions, servers, connector, touched::add);
+        when(connector.connect(eq(server), eq(terminal), any())).thenReturn(new CompletableFuture<>());
+        WebSocketSession alice = browser("alice", sessions.issueTerminal("alice", "server-1", terminal));
+        relay.afterConnectionEstablished(alice);
+
+        relay.handleMessage(alice, new TextMessage("ls\r"));
+
+        assertThat(touched).containsExactly("t1");
+    }
 }

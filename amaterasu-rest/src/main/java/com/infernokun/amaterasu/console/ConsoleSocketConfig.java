@@ -1,6 +1,7 @@
 package com.infernokun.amaterasu.console;
 
 import com.infernokun.amaterasu.config.AllowedOrigins;
+import com.infernokun.amaterasu.services.entity.lab.CopyActivityService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
@@ -17,15 +18,16 @@ public class ConsoleSocketConfig implements WebSocketConfigurer {
     private final RemoteServerService remoteServerService;
     private final ProxmoxConsoleConnector connector;
     private final AgentTerminalConnector terminalConnector;
+    private final CopyActivityService copyActivity;
 
     @Bean
     public ConsoleRelayHandler consoleRelayHandler() {
-        return new ConsoleRelayHandler(consoleSessions, remoteServerService, connector);
+        return new ConsoleRelayHandler(consoleSessions, remoteServerService, connector, copyActivity::touch);
     }
 
     @Bean
     public TerminalRelayHandler terminalRelayHandler() {
-        return new TerminalRelayHandler(consoleSessions, remoteServerService, terminalConnector);
+        return new TerminalRelayHandler(consoleSessions, remoteServerService, terminalConnector, copyActivity::touch);
     }
 
     @Override
