@@ -11,7 +11,7 @@ import { serverHealth } from '../../admin/servers/server-health';
 import { CheckResult, analyzeCompose } from './compose-analysis';
 import { CatalogLab, LabBuilderService, LabRequest, NodeNetwork, VmTemplate } from './lab-builder.service';
 
-export type BuilderType = LabType.DOCKER_COMPOSE | LabType.VIRTUAL_MACHINE;
+export type BuilderType = LabType.DOCKER_COMPOSE | LabType.VIRTUAL_MACHINE | LabType.MIXED;
 type Load = 'idle' | 'loading' | 'loaded' | 'error';
 
 export const STARTER_COMPOSE = `services:
@@ -56,27 +56,40 @@ const initial: BuilderState = {
 
 const GB = 1024 ** 3;
 
-/** One builder for Docker Compose and Proxmox VM labs: details, source, validation and capacity. */
+/**
+ * One builder for Docker Compose, Proxmox VM and mixed labs: details, source, validation and capacity. A mixed lab
+ * has templates on a Proxmox node and a compose file; a compose network named after a template's bridge is shared.
+ */
 export const LabBuilderStore = signalStore(
   withState<BuilderState>(initial),
   withComputed(store => {
     const compose = computed(() => store.type() === LabType.DOCKER_COMPOSE);
+    const mixed = computed(() => store.type() === LabType.MIXED);
+    const hasCompose = computed(() => compose() || mixed());
+    const hasVms = computed(() => !compose());
     const wantedServerType = computed(() => (compose() ? ServerType.DOCKER_HOST : ServerType.PROXMOX));
     const serversForType = computed(() => store.servers().filter(server => server.serverType === wantedServerType()));
     const server = computed(() => serversForType().find(s => s.id === store.serverId()) ?? null);
     const analysis = computed(() => analyzeCompose(store.compose()));
     const selectedTemplates = computed(() => store.templates().filter(t => store.picked().includes(t.vmid)));
-    const perCopy = computed(() => compose()
-      ? { cpus: analysis().perCopy.cpus, memoryGb: analysis().perCopy.memoryGb }
-      : {
-        cpus: selectedTemplates().reduce((sum, t) => sum + t.cpus, 0),
-        memoryGb: Math.round(selectedTemplates().reduce((sum, t) => sum + t.maxmem, 0) / GB * 10) / 10,
-      });
+    const perCopy = computed(() => {
+      const containers = hasCompose() ? analysis().perCopy : { cpus: 0, memoryGb: 0 };
+      const vms = hasVms() ? selectedTemplates() : [];
+      return {
+        cpus: Math.round((containers.cpus + vms.reduce((sum, t) => sum + t.cpus, 0)) * 10) / 10,
+        memoryGb: Math.round((containers.memoryGb + vms.reduce((sum, t) => sum + t.maxmem, 0) / GB) * 10) / 10,
+      };
+    });
     const problems = computed(() => store.results().filter(r => r.tone === 'bad').length);
     const warnings = computed(() => store.results().filter(r => r.tone === 'warn').length);
-    const sourceReady = computed(() => (compose() ? analysis().ok : store.picked().length > 0));
+    const sourceReady = computed(() => (!hasCompose() || analysis().ok) && (!hasVms() || store.picked().length > 0));
+    const sourceName = computed(() => (mixed() ? 'compose file and templates' : compose() ? 'compose file' : 'templates'));
     return {
       isCompose: compose,
+      isMixed: mixed,
+      hasCompose,
+      hasVms,
+      sourceName,
       serversForType,
       server,
       analysis,
@@ -91,12 +104,12 @@ export const LabBuilderStore = signalStore(
       /** Why Publish lab is not available yet, or null when it is. */
       publishBlocker: computed<string | null>(() => {
         if (!store.name().trim() || store.capacity() < 1 || !sourceReady()) {
-          return `Fill in the basics and the ${compose() ? 'compose file' : 'templates'} first`;
+          return `Fill in the basics and the ${sourceName()} first`;
         }
         if (store.validation() === 'done' && problems() > 0) {
           return 'Fix the problems Validation found first';
         }
-        if (compose() && (!store.labId() || store.dirty() || !store.original()?.ready)) {
+        if (hasCompose() && (!store.labId() || store.dirty() || !store.original()?.ready)) {
           return store.labId() && !store.dirty()
             ? 'Validate first. A Docker host has to accept the saved file; a check also runs every minute.'
             : 'Save the draft, then validate it on a Docker host';
@@ -157,9 +170,10 @@ export const LabBuilderStore = signalStore(
       if (!serverId) {
         return;
       }
-      if (store.type() === LabType.VIRTUAL_MACHINE) {
+      if (store.hasVms()) {
         loadTemplates(serverId);
-      } else if (store.labId()) {
+      }
+      if (store.hasCompose() && store.labId()) {
         loadCompose(store.labId()!, serverId);
       }
     };
@@ -186,6 +200,13 @@ export const LabBuilderStore = signalStore(
         results.push({ tone: 'bad', title: 'The file could not be checked', body: errorMessage(error) ?? 'The API did not answer.' });
       }
       if (!server) {
+        return results;
+      }
+      if (store.isMixed()) {
+        results.push({
+          tone: 'work', title: 'A Docker host checks the saved file within a minute',
+          body: 'The containers run on a Docker host with the agent, picked when a copy starts. Load the images on every such host.',
+        });
         return results;
       }
       if (!store.labId() || store.composeChanged()) {
@@ -263,10 +284,17 @@ export const LabBuilderStore = signalStore(
         results.push({ tone: 'active', title: 'Every template has a network card', body: "Each card moves to the team copy's private bridge at start." });
       }
       const known = new Set(store.networks().map(n => n.iface));
+      const shared = store.isMixed() ? new Set(store.analysis().networks.filter(n => bridges.has(n))) : new Set<string>();
       for (const bridge of bridges) {
-        results.push(known.size && !known.has(bridge)
+        results.push(shared.has(bridge)
+          ? { tone: 'active', title: `${bridge} is shared with the containers`, body: `Each team copy gets a VXLAN network joining these VMs and the compose network ${bridge}.` }
+          : known.size && !known.has(bridge)
           ? { tone: 'bad', title: `${bridge} does not exist on ${server.name}`, body: 'The templates point at a bridge the node does not have.' }
           : { tone: 'active', title: `Each team copy gets a private copy of ${bridge}`, body: 'Created at start as abrN, with no host address.' });
+      }
+      if (store.isMixed() && selected.length && !shared.size) {
+        results.push({ tone: 'bad', title: 'No network is shared between the VMs and the containers',
+          body: `Name a compose network after the bridge of the template NICs it should join${bridges.size ? ` (${[...bridges].join(', ')})` : ''}, and give it the same fixed subnet.` });
       }
       const totalMem = store.perCopy().memoryGb * Math.max(1, store.capacity());
       if (selected.length && totalMem > 0) {
@@ -289,12 +317,13 @@ export const LabBuilderStore = signalStore(
           version: store.version().trim(),
           labType: store.type(),
           capacity: store.capacity(),
-          ...(store.isCompose() ? { dockerFile: store.compose() } : { vms: store.picked() }),
+          ...(store.hasCompose() ? { dockerFile: store.compose() } : {}),
+          ...(store.hasVms() ? { vms: store.picked() } : {}),
         };
         let lab: CatalogLab;
         if (store.labId()) {
           lab = await firstValueFrom(api.update(store.labId()!, request));
-          if (store.isCompose() && store.composeChanged()) {
+          if (store.hasCompose() && store.composeChanged()) {
             await firstValueFrom(api.uploadCompose(lab.id, server.id, store.compose()));
           }
         } else {
@@ -302,7 +331,7 @@ export const LabBuilderStore = signalStore(
         }
         patchState(store, {
           labId: lab.id, original: lab, dirty: false, savedAt: Date.now(),
-          savedCompose: store.isCompose() ? store.compose() : store.savedCompose(),
+          savedCompose: store.hasCompose() ? store.compose() : store.savedCompose(),
         });
         labs.load(true);
         return lab;
@@ -324,7 +353,7 @@ export const LabBuilderStore = signalStore(
           if (lab) {
             patchState(store, {
               original: lab,
-              type: lab.labType === LabType.VIRTUAL_MACHINE ? LabType.VIRTUAL_MACHINE : LabType.DOCKER_COMPOSE,
+              type: lab.labType === LabType.VIRTUAL_MACHINE || lab.labType === LabType.MIXED ? lab.labType : LabType.DOCKER_COMPOSE,
               name: lab.name, version: lab.version, capacity: lab.capacity, description: lab.description,
               picked: [...lab.vmIds], compose: '',
             });
@@ -372,7 +401,8 @@ export const LabBuilderStore = signalStore(
       },
       async validate(): Promise<void> {
         patchState(store, { validation: 'running', results: [] });
-        const results = store.isCompose() ? await validateCompose() : await validateVms();
+        const results = store.isMixed() ? [...await validateVms(), ...await validateCompose()]
+          : store.isCompose() ? await validateCompose() : await validateVms();
         patchState(store, { validation: 'done', results });
       },
       /** Saves if needed, then makes the lab visible to teams. */

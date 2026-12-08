@@ -378,10 +378,18 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
 
     @Override
     public LabActionResult start(LabTracker labTracker, RemoteServer server, String compose) {
+        return start(labTracker, server, compose, List.of());
+    }
+
+    /** As above, with networks stretched to the copy's Proxmox node (API.md, Shared segments). */
+    public LabActionResult start(LabTracker labTracker, RemoteServer server, String compose, List<Map<String, Object>> segments) {
         String path = labPath(labTracker);
         try {
             Map<String, Object> body = new HashMap<>();
             body.put("compose", compose);
+            if (!segments.isEmpty()) {
+                body.put("segments", segments);
+            }
             Map<String, String> credentials = bastionCredentials(labTracker, compose);
             if (credentials != null) {
                 body.put("bastion", credentials);

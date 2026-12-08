@@ -308,6 +308,6 @@ public class LabEnvironmentService {
     }
 
     private static String serverKind(Lab environment) {
-        return environment.getLabType() == LabType.VIRTUAL_MACHINE ? "Proxmox node" : "Docker host";
+        return EnvironmentAvailabilityService.onProxmox(environment) ? "Proxmox node" : "Docker host";
     }
 }

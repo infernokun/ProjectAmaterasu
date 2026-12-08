@@ -44,12 +44,12 @@
     <div class="col-main console-main">
       <div class="tabs" role="tablist" aria-label="Lab console">
         <button type="button" class="tab" role="tab" [class.on]="tab() === 'units'" [attr.aria-selected]="tab() === 'units'" (click)="tab.set('units')">
-          {{ vm() ? 'VMs' : 'Services' }}<span class="nav-count">{{ unitCount() }}</span>
+          {{ unitsLabel() }}<span class="nav-count">{{ unitCount() }}</span>
         </button>
         @if (terminalServices().length) {
           <button type="button" class="tab" role="tab" [class.on]="tab() === 'terminal'" [attr.aria-selected]="tab() === 'terminal'" (click)="tab.set('terminal')">Terminal</button>
         }
-        @if (!vm() && session.canRun()) {
+        @if (containers() && session.canRun()) {
           <button type="button" class="tab" role="tab" [class.on]="tab() === 'logs'" [attr.aria-selected]="tab() === 'logs'" (click)="tab.set('logs')">Logs</button>
           <button type="button" class="tab" role="tab" [class.on]="tab() === 'files'" [attr.aria-selected]="tab() === 'files'" (click)="tab.set('files')">Files</button>
         }
@@ -60,10 +60,10 @@
 
       @switch (tab()) {
         @case ('units') {
-          @if (!vm()) {
-            @if (showAccess()) {
-              <app-lab-access [tracker]="t" />
-            }
+          @if (showAccess()) {
+            <app-lab-access [tracker]="t" />
+          }
+          @if (containers()) {
             <div class="card flush">
               @if (services().length) {
                 <div class="table-wrap">
@@ -98,10 +98,8 @@
                   [message]="state() === 'STOPPED' ? 'This copy was destroyed. Start a fresh copy to get its services back.' : 'Services show here once the lab is running. Refresh to check again.'" />
               }
             </div>
-          } @else {
-            @if (showAccess()) {
-              <app-lab-access [tracker]="t" />
-            }
+          }
+          @if (machines()) {
             @if (vms().length) {
               <div class="grid">
                 @for (machine of vms(); track machine.vmid) {
@@ -132,6 +130,12 @@
               <div class="banner"><app-icon name="shield" /><div>These VMs share private bridge <span class="mono">{{ t.bridges!.join(', ') }}</span>. It has no host address, so the lab cannot reach other teams or the Proxmox node.
                 @if (bastion(); as b) {
                   The bastion <span class="mono">{{ b.name }}</span> is the one way in: its first NIC sits on <span class="mono">{{ b.uplinkBridge ?? 'the LAN' }}</span>, where you SSH to it.
+                }</div></div>
+            }
+            @if (t.segments?.length) {
+              <div class="banner"><app-icon name="layers" /><div>Shared with the containers on {{ t.peerServer?.name ?? 'the Docker host' }}:
+                @for (segment of t.segments!; track segment.vnet; let last = $last) {
+                  <span class="mono">{{ segment.network }}</span> (vnet <span class="mono">{{ segment.vnet }}</span>, VXLAN {{ segment.vni }}){{ last ? '.' : ', ' }}
                 }</div></div>
             }
           }

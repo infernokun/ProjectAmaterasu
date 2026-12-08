@@ -4,10 +4,12 @@ import org.yaml.snakeyaml.Yaml;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,6 +42,24 @@ public final class ComposeFacts {
             // Not YAML: nothing to read
         }
         return Map.of();
+    }
+
+    /** The compose file's top-level network names. */
+    public static Set<String> networks(String compose) {
+        if (compose == null || compose.isBlank()) {
+            return Set.of();
+        }
+        try {
+            Object data = new Yaml().load(compose);
+            if (data instanceof Map<?, ?> map && map.get("networks") instanceof Map<?, ?> networks) {
+                Set<String> names = new LinkedHashSet<>();
+                networks.keySet().forEach(key -> names.add(String.valueOf(key)));
+                return names;
+            }
+        } catch (RuntimeException e) {
+            // Not YAML: nothing to read
+        }
+        return Set.of();
     }
 
     private static Map<?, ?> map(Object value) {

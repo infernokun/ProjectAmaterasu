@@ -53,9 +53,9 @@ public class TerminalController extends BaseController {
                 .orElseThrow(() -> new ResourceNotFoundException("Lab not found"));
         currentUser.requireTrackerAccess(tracker);
 
-        RemoteServer server = tracker.getRemoteServer();
-        if (tracker.getLabStarted() == null || tracker.getLabStarted().getLabType() != LabType.DOCKER_COMPOSE
-                || !RemoteServer.usesAgent(server)) {
+        RemoteServer server = LabTrackerService.dockerServerFor(tracker, null);
+        LabType type = tracker.getLabStarted() == null ? null : tracker.getLabStarted().getLabType();
+        if (type != LabType.DOCKER_COMPOSE && type != LabType.MIXED || !RemoteServer.usesAgent(server)) {
             return unavailable(HttpStatus.CONFLICT, "Terminals are only available for Docker labs on a server with the Amaterasu agent.");
         }
         String bastion = bastionService(tracker);

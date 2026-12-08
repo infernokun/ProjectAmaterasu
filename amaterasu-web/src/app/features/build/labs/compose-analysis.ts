@@ -18,6 +18,8 @@ export interface ComposeAnalysis {
   perCopy: { cpus: number; memoryGb: number };
   /** Services without a memory limit, which the estimate leaves out. */
   unlimited: string[];
+  /** Top-level network names; in a mixed lab, one named after a template bridge is shared with the VMs. */
+  networks: string[];
 }
 
 type Service = Record<string, unknown>;
@@ -27,7 +29,7 @@ type Service = Record<string, unknown>;
  * fixed names and moves bind mounts into the team's folder), plus problems worth fixing first.
  */
 export function analyzeCompose(source: string): ComposeAnalysis {
-  const empty: ComposeAnalysis = { ok: false, services: [], results: [], perCopy: { cpus: 0, memoryGb: 0 }, unlimited: [] };
+  const empty: ComposeAnalysis = { ok: false, services: [], results: [], perCopy: { cpus: 0, memoryGb: 0 }, unlimited: [], networks: [] };
   if (!source.trim()) {
     return { ...empty, results: [{ tone: 'bad', title: 'The file is empty', body: 'Paste or upload a docker-compose.yml.' }] };
   }
@@ -95,6 +97,7 @@ export function analyzeCompose(source: string): ComposeAnalysis {
     results,
     perCopy: { cpus: round(cpus), memoryGb: round(memoryGb) },
     unlimited,
+    networks: isRecord(doc) && isRecord(doc['networks']) ? Object.keys(doc['networks'] as Record<string, unknown>) : [],
   };
 }
 

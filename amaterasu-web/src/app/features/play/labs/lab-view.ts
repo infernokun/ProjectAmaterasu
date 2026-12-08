@@ -11,10 +11,16 @@ import { LabDisplayState, StatusTone, labStateMeta } from '../../../shared/lab-s
 /** Wording and allowed actions for one team lab, shared by Home, Labs and the lab console. */
 
 export const isVm = (lab: Lab | undefined) => lab?.labType === LabType.VIRTUAL_MACHINE;
+export const isMixed = (lab: Lab | undefined) => lab?.labType === LabType.MIXED;
+/** The copy has VMs: a VM or a mixed lab. */
+export const hasVms = (lab: Lab | undefined) => isVm(lab) || isMixed(lab);
+/** The copy has containers: a compose or a mixed lab. */
+export const hasContainers = (lab: Lab | undefined) => lab?.labType === LabType.DOCKER_COMPOSE || isMixed(lab);
 
 export function labTypeLabel(lab: Lab | undefined): string {
   switch (lab?.labType) {
     case LabType.VIRTUAL_MACHINE: return 'Proxmox VM';
+    case LabType.MIXED: return 'VMs and containers';
     case LabType.DOCKER_COMPOSE: return 'Docker Compose';
     case LabType.DOCKER_CONTAINER: return 'Docker container';
     case LabType.KUBERNETES: return 'Kubernetes';
@@ -87,7 +93,7 @@ export interface LabCardActions {
 export function labActions(tracker: LabTracker, state: LabDisplayState): LabCardActions {
   const working = labStateMeta(state).working;
   const running = RUNNING.has(state);
-  const compose = tracker.labStarted?.labType === LabType.DOCKER_COMPOSE;
+  const compose = hasContainers(tracker.labStarted);
   return {
     canOpen: !working,
     canPause: !working && running,
@@ -138,6 +144,14 @@ export function serviceName(tracker: LabTracker, service: DockerServiceInfo): st
 }
 
 export function unitCounts(tracker: LabTracker): { up: number; total: number; noun: string } {
+  if (isMixed(tracker.labStarted)) {
+    const vms = tracker.vms ?? [];
+    const services = tracker.services ?? [];
+    return {
+      up: vms.filter(vm => vm.status === 'running').length + services.filter(service => service.state === 'running').length,
+      total: vms.length + services.length, noun: 'VMs and services',
+    };
+  }
   if (isVm(tracker.labStarted)) {
     const vms = tracker.vms ?? [];
     return { up: vms.filter(vm => vm.status === 'running').length, total: vms.length, noun: 'VMs' };
@@ -154,7 +168,7 @@ export function labDetail(tracker: LabTracker, state: LabDisplayState): string {
   switch (state) {
     case LabStatus.ACTIVE: {
       if (total === 0) return vm ? 'Running. Reach the VMs through the Proxmox console.' : 'Running.';
-      if (!vm) return `${up} of ${total} services running.${bastionOf(tracker) ? ' SSH in through the bastion or open its terminal.' : ''}`;
+      if (!vm) return `${up} of ${total} ${noun} running.${bastionOf(tracker) ? ' SSH in through the bastion or open its terminal.' : ''}`;
       const starting = (tracker.vms ?? []).filter(startingUp).length;
       const reach = bastionOf(tracker) ? 'SSH in through the bastion or use the console.' : 'Reach them through the Proxmox console.';
       return `${up} of ${total} VMs running${starting ? `, ${starting} starting up` : ''}. ${reach}`;
@@ -167,6 +181,7 @@ export function labDetail(tracker: LabTracker, state: LabDisplayState): string {
     }
     case LabStatus.PAUSED:
       return vm ? 'VMs shut down, disks kept. Resume picks up where your team left off.'
+        : isMixed(tracker.labStarted) ? 'VMs shut down and containers stopped, both kept. Resume picks up where your team left off.'
         : 'Containers kept. Resume picks up where your team left off.';
     case LabStatus.STOPPED:
       return 'This copy was destroyed. Starting again builds a fresh one.';
@@ -181,12 +196,16 @@ export function labDetail(tracker: LabTracker, state: LabDisplayState): string {
 
 /** What Stop destroys, for the confirmation. */
 export function stopWarning(tracker: LabTracker): string {
+  if (isMixed(tracker.labStarted)) {
+    return 'The cloned VMs, their networks, and the containers with their volumes and uploaded files are destroyed.';
+  }
   return isVm(tracker.labStarted)
     ? 'The cloned VMs and their bridges are destroyed.'
     : 'Containers, volumes and uploaded files are removed.';
 }
 
 export function pauseHelp(tracker: LabTracker): string {
+  if (isMixed(tracker.labStarted)) return 'Shuts the VMs down and stops the containers, keeping both';
   return isVm(tracker.labStarted) ? 'Shuts the VMs down and keeps their disks' : 'Stops the containers and keeps them';
 }
 

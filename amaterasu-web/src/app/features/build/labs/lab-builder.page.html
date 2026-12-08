@@ -50,8 +50,11 @@
           <div class="seg" role="group" aria-label="Lab type">
             <button type="button" [class.on]="store.isCompose()" [disabled]="!!store.labId() && !store.isCompose()"
                     (click)="pickType(types.DOCKER_COMPOSE)"><app-icon name="compose" size="sm" />Docker Compose</button>
-            <button type="button" [class.on]="!store.isCompose()" [disabled]="!!store.labId() && store.isCompose()"
+            <button type="button" [class.on]="store.type() === types.VIRTUAL_MACHINE" [disabled]="!!store.labId() && store.type() !== types.VIRTUAL_MACHINE"
                     (click)="pickType(types.VIRTUAL_MACHINE)"><app-icon name="monitor" size="sm" />Proxmox VM</button>
+            <button type="button" [class.on]="store.isMixed()" [disabled]="!!store.labId() && !store.isMixed()"
+                    title="VMs on a Proxmox node and containers on a Docker host, on shared networks"
+                    (click)="pickType(types.MIXED)"><app-icon name="layers" size="sm" />VMs + containers</button>
           </div>
         </div>
         <div class="form-grid">
@@ -87,7 +90,7 @@
         </label>
       </section>
 
-      @if (store.isCompose()) {
+      @if (store.hasCompose()) {
         <section class="card flush" aria-labelledby="src-h">
           <div class="card-head">
             <div>
@@ -116,7 +119,8 @@
             }
           </div>
         </section>
-      } @else {
+      }
+      @if (store.hasVms()) {
         <section class="card flush" aria-labelledby="tpl-h">
           <div class="card-head">
             <div>
@@ -188,7 +192,9 @@
           <span class="chip" [class]="validationChip().tone"><span class="dot"></span>{{ validationChip().label }}</span>
         </div>
         <p class="small dim">
-          @if (store.isCompose()) {
+          @if (store.isMixed()) {
+            Checks the templates and their bridges, that a compose network shares a template bridge, and parses the file. A Docker host checks the saved file within a minute.
+          } @else if (store.isCompose()) {
             Parses the file, shows what changes per team copy, and runs docker compose config on the host once the lab is saved.
           } @else {
             Checks that every template exists on the node, has a network card to move onto the team bridge, and that its bridges exist.
@@ -258,7 +264,7 @@
       <section class="card stack" aria-labelledby="prev-h">
         <h2 class="h2" id="prev-h">What teams will see</h2>
         <div class="card stack preview">
-          <div class="row between"><span class="tag">{{ store.isCompose() ? 'Docker Compose' : 'Proxmox VM' }}</span>
+          <div class="row between"><span class="tag">{{ store.isMixed() ? 'VMs and containers' : store.isCompose() ? 'Docker Compose' : 'Proxmox VM' }}</span>
             <span class="small muted">{{ unitsLabel() }}</span></div>
           <strong>{{ title() }}</strong>
           <span class="small dim">{{ store.description() || 'No description yet.' }}</span>

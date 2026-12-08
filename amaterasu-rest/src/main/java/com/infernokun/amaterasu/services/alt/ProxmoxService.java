@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.services.alt;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.LabActionResult;
+import com.infernokun.amaterasu.models.LabSegment;
 import com.infernokun.amaterasu.models.ServerCheck;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
@@ -547,6 +548,11 @@ public class ProxmoxService extends BaseService {
      * recorded on the tracker as they are created, so a failed deploy can still be torn down.
      */
     public LabActionResult deployProxmoxLab(LabTracker labTracker, RemoteServer remoteServer) {
+        return deployProxmoxLab(labTracker, remoteServer, Map.of());
+    }
+
+    /** As above; {@code shared} maps template bridges to SDN vnets made beforehand (a mixed copy's segments). */
+    public LabActionResult deployProxmoxLab(LabTracker labTracker, RemoteServer remoteServer, Map<String, String> shared) {
         requireProxmox(remoteServer);
         List<String> responses = new ArrayList<>();
         int failures = 0;
@@ -572,7 +578,7 @@ public class ProxmoxService extends BaseService {
             Set<String> sourceBridges = new LinkedHashSet<>();
             templateConfigs.values().forEach(config -> config.getNetworks().forEach((nic, net) -> {
                 String bridge = bridgeOf(net);
-                if (bridge != null && !config.isUplink(nic)) {
+                if (bridge != null && !config.isUplink(nic) && !shared.containsKey(bridge)) {
                     sourceBridges.add(bridge);
                 }
             }));
@@ -581,6 +587,7 @@ public class ProxmoxService extends BaseService {
             if (bridgeMap.size() != sourceBridges.size()) {
                 return failed(labTracker, "Failed to create lab networks\n" + String.join("\n", responses));
             }
+            bridgeMap.putAll(shared);
 
             List<ProxmoxVM> clones = new ArrayList<>();
             labTracker.setVms(clones);
@@ -620,7 +627,8 @@ public class ProxmoxService extends BaseService {
                 }
 
                 ResponseEntity<ProxmoxActionResponse> update = sendProxmoxRequest(
-                        nodeApi(remoteServer, "/qemu/" + newVmid + "/config"), labNetworkConfig(source, bridgeMap),
+                        nodeApi(remoteServer, "/qemu/" + newVmid + "/config"),
+                        labNetworkConfig(source, bridgeMap, new HashSet<>(shared.values())),
                         HttpMethod.PUT, remoteServer);
                 responses.add("Network config " + newVmid + ": " + describe(update));
                 if (!update.getStatusCode().is2xxSuccessful()) {
@@ -758,6 +766,9 @@ public class ProxmoxService extends BaseService {
                 } else {
                     failures++;
                 }
+                if (!removeSegments(remoteServer, labTracker, responses)) {
+                    failures++;
+                }
             } else {
                 refreshVMs(labTracker, remoteServer);
             }
@@ -770,6 +781,152 @@ public class ProxmoxService extends BaseService {
         } catch (Exception e) {
             return failed(labTracker, "Teardown failed: " + e.getMessage());
         }
+    }
+
+    // --- Shared segments (mixed labs): one SDN VXLAN vnet per network shared with a Docker host -----------
+
+    static final String SEGMENT_ZONE = "amlabs";
+    static final int SEGMENT_VNI_BASE = 4100000;
+    static final int SEGMENT_VNI_COUNT = 99999;
+
+    /** The bridges the templates' lab NICs are on (not a bastion's uplink). */
+    public Set<String> templateBridges(RemoteServer remoteServer, List<Integer> templateIds) {
+        Set<String> bridges = new LinkedHashSet<>();
+        for (Integer id : templateIds) {
+            ProxmoxVMConfig config = getVmConfigById(remoteServer, id);
+            config.getNetworks().forEach((nic, net) -> {
+                String bridge = bridgeOf(net);
+                if (bridge != null && !config.isUplink(nic)) {
+                    bridges.add(bridge);
+                }
+            });
+        }
+        return bridges;
+    }
+
+    /**
+     * Makes a vnet in the {@value #SEGMENT_ZONE} VXLAN zone for each of {@code networks} (template bridge to compose
+     * network), with {@code dockerPeer} among the zone's peers, and applies the SDN. VNIs in {@code taken} are skipped
+     * (other copies', on any node). Returns the segments made; fewer than asked means it failed and undid its vnets.
+     */
+    public List<LabSegment> createSegments(RemoteServer remoteServer, LabTracker labTracker, Map<String, String> networks,
+                                           String dockerPeer, Set<Integer> taken, List<String> responses) {
+        requireProxmox(remoteServer);
+        List<LabSegment> made = new ArrayList<>();
+        synchronized (bridgeLock(remoteServer)) {
+            if (!ensureSegmentZone(remoteServer, dockerPeer, responses)) {
+                return made;
+            }
+            Set<Integer> used = new HashSet<>(taken);
+            getList(remoteServer, api(remoteServer, "/cluster/sdn/vnets")).forEach(vnet -> {
+                Object tag = vnet.get("tag");
+                if (tag != null) {
+                    used.add(Integer.parseInt(tag.toString()));
+                }
+            });
+            int next = SEGMENT_VNI_BASE + 1;
+            for (Map.Entry<String, String> entry : networks.entrySet()) {
+                while (used.contains(next)) {
+                    next++;
+                }
+                if (next > SEGMENT_VNI_BASE + SEGMENT_VNI_COUNT) {
+                    responses.add("No free VXLAN id left");
+                    break;
+                }
+                int vni = next;
+                used.add(vni);
+                String vnet = String.format("amx%05d", vni - SEGMENT_VNI_BASE);
+                ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(api(remoteServer, "/cluster/sdn/vnets"),
+                        Map.of("vnet", vnet, "zone", SEGMENT_ZONE, "tag", vni, "alias", "amaterasu lab " + labTracker.getId()),
+                        HttpMethod.POST, remoteServer);
+                responses.add("Create vnet " + vnet + " (VXLAN " + vni + ") for " + entry.getKey() + ": " + describe(response));
+                if (!response.getStatusCode().is2xxSuccessful()) {
+                    break;
+                }
+                made.add(new LabSegment(entry.getKey(), entry.getValue(), vnet, vni));
+            }
+            labTracker.setSegments(new ArrayList<>(made));
+            if (made.size() != networks.size() || !applySdn(remoteServer, responses)) {
+                removeSegments(remoteServer, labTracker, responses);
+                return new ArrayList<>();
+            }
+        }
+        return made;
+    }
+
+    private boolean ensureSegmentZone(RemoteServer remoteServer, String dockerPeer, List<String> responses) {
+        Map<String, Object> zone = getList(remoteServer, api(remoteServer, "/cluster/sdn/zones")).stream()
+                .filter(z -> SEGMENT_ZONE.equals(z.get("zone")))
+                .findFirst().orElse(null);
+        if (zone == null) {
+            ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(api(remoteServer, "/cluster/sdn/zones"),
+                    Map.of("zone", SEGMENT_ZONE, "type", "vxlan", "mtu", 1450,
+                            "peers", remoteServer.getIpAddress() + "," + dockerPeer),
+                    HttpMethod.POST, remoteServer);
+            responses.add("Create SDN zone " + SEGMENT_ZONE + ": " + describe(response));
+            return response.getStatusCode().is2xxSuccessful();
+        }
+        if (!"vxlan".equals(zone.get("type"))) {
+            responses.add("SDN zone " + SEGMENT_ZONE + " exists but is not a VXLAN zone");
+            return false;
+        }
+        Set<String> peers = new LinkedHashSet<>(List.of(String.valueOf(zone.getOrDefault("peers", "")).split("[,\\s]+")));
+        peers.remove("");
+        if (peers.contains(dockerPeer) && peers.contains(remoteServer.getIpAddress())) {
+            return true;
+        }
+        peers.add(remoteServer.getIpAddress());
+        peers.add(dockerPeer);
+        ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(
+                api(remoteServer, "/cluster/sdn/zones/" + SEGMENT_ZONE), Map.of("peers", String.join(",", peers)),
+                HttpMethod.PUT, remoteServer);
+        responses.add("Add " + dockerPeer + " to SDN zone " + SEGMENT_ZONE + ": " + describe(response));
+        return response.getStatusCode().is2xxSuccessful();
+    }
+
+    /** Removes the copy's vnets and applies the SDN; the zone stays for other copies. */
+    public boolean removeSegments(RemoteServer remoteServer, LabTracker labTracker, List<String> responses) {
+        List<LabSegment> segments = labTracker.getSegments() == null ? List.of() : labTracker.getSegments();
+        if (segments.isEmpty()) {
+            return true;
+        }
+        synchronized (bridgeLock(remoteServer)) {
+            Set<String> existing = getList(remoteServer, api(remoteServer, "/cluster/sdn/vnets")).stream()
+                    .map(v -> String.valueOf(v.get("vnet"))).collect(Collectors.toSet());
+            boolean ok = true;
+            for (LabSegment segment : segments) {
+                if (!existing.contains(segment.vnet())) {
+                    continue;
+                }
+                ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(
+                        api(remoteServer, "/cluster/sdn/vnets/" + segment.vnet()), null, HttpMethod.DELETE, remoteServer);
+                responses.add("Remove vnet " + segment.vnet() + ": " + describe(response));
+                ok &= response.getStatusCode().is2xxSuccessful();
+            }
+            ok &= applySdn(remoteServer, responses);
+            if (ok) {
+                labTracker.setSegments(new ArrayList<>());
+            }
+            return ok;
+        }
+    }
+
+    private boolean applySdn(RemoteServer remoteServer, List<String> responses) {
+        ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(
+                api(remoteServer, "/cluster/sdn"), Map.of(), HttpMethod.PUT, remoteServer);
+        responses.add("Apply SDN: " + describe(response));
+        return response.getStatusCode().is2xxSuccessful() && waitForTask(remoteServer, upid(response), TASK_TIMEOUT);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> getList(RemoteServer remoteServer, String url) {
+        ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
+                url, HttpMethod.GET, new HttpEntity<>(createHeaders(remoteServer)), new ParameterizedTypeReference<>() { });
+        Object data = response.getBody() != null ? response.getBody().get("data") : null;
+        if (!(data instanceof List<?> list)) {
+            throw new RestClientException("Proxmox sent no list for " + url);
+        }
+        return (List<Map<String, Object>>) list;
     }
 
     private Map<String, String> createLabBridges(RemoteServer remoteServer, Set<String> sourceBridges,
@@ -995,6 +1152,11 @@ public class ProxmoxService extends BaseService {
      * template's MAC, so PVE generates a fresh one per clone.
      */
     static Map<String, Object> labNetworkConfig(ProxmoxVMConfig source, Map<String, String> bridgeMap) {
+        return labNetworkConfig(source, bridgeMap, Set.of());
+    }
+
+    /** NICs moved onto a {@code vnets} bridge take its MTU (1450 for VXLAN) with mtu=1. */
+    static Map<String, Object> labNetworkConfig(ProxmoxVMConfig source, Map<String, String> bridgeMap, Set<String> vnets) {
         Map<String, Object> config = new TreeMap<>();
         source.getNetworks().forEach((nic, value) -> {
             String fresh = withoutMac(value);
@@ -1005,11 +1167,25 @@ public class ProxmoxService extends BaseService {
                     throw new IllegalStateException("No lab bridge for " + nic + " on " + bridge);
                 }
                 fresh = BRIDGE.matcher(fresh).replaceFirst("bridge=" + Matcher.quoteReplacement(bridgeMap.get(bridge)));
+                if (vnets.contains(bridgeMap.get(bridge))) {
+                    fresh = withMtuFromBridge(fresh);
+                }
             }
             config.put(nic, fresh);
         });
         config.put("agent", "1");
         return config;
+    }
+
+    static String withMtuFromBridge(String nic) {
+        List<String> kept = new ArrayList<>();
+        for (String part : nic.split(",")) {
+            if (!part.trim().startsWith("mtu=")) {
+                kept.add(part);
+            }
+        }
+        kept.add("mtu=1");
+        return String.join(",", kept);
     }
 
     /** "virtio=BC:24:11:D1:F1:8C,bridge=vmbr0,firewall=1" becomes "virtio,bridge=vmbr0,firewall=1". */

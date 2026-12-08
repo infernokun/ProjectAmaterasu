@@ -30,7 +30,7 @@ import { LabFilesComponent } from './lab-files.component';
 import { LabLogsComponent } from './lab-logs.component';
 import { ServiceTerminalComponent } from './service-terminal.component';
 import {
-  allowedActions, bastionOf, changedAgo, isRunningState, isVm, labActions, labTypeLabel, loginUser, pauseHelp, serviceName, stopWarning, vmLook,
+  allowedActions, bastionOf, changedAgo, hasContainers, hasVms, isRunningState, labActions, labTypeLabel, loginUser, pauseHelp, serviceName, stopWarning, vmLook,
 } from './lab-view';
 
 type Tab = 'units' | 'terminal' | 'logs' | 'files' | 'activity';
@@ -95,7 +95,9 @@ export class LabConsolePage {
     const tracker = this.tracker();
     return tracker ? allowedActions(labActions(tracker, this.state()), this.session.canRun(), this.session.isAdmin()) : null;
   });
-  protected readonly vm = computed(() => isVm(this.tracker()?.labStarted));
+  /** The copy has VMs, containers, or both (a mixed lab). */
+  protected readonly machines = computed(() => hasVms(this.tracker()?.labStarted));
+  protected readonly containers = computed(() => hasContainers(this.tracker()?.labStarted));
   protected readonly typeLabel = computed(() => labTypeLabel(this.tracker()?.labStarted));
   protected readonly since = computed(() => (this.tracker() ? changedAgo(this.tracker()!) : ''));
   protected readonly services = computed(() => this.tracker()?.services ?? []);
@@ -110,7 +112,7 @@ export class LabConsolePage {
    */
   protected readonly terminalServices = computed(() => {
     const tracker = this.tracker();
-    if (!tracker || this.vm() || this.connection() !== 'agent' || !isRunningState(this.state())) return [];
+    if (!tracker || !this.containers() || this.connection() !== 'agent' || !isRunningState(this.state())) return [];
     const running = this.services().filter(service => service.state === 'running').map(service => serviceName(tracker, service));
     if (this.session.canRun()) return running;
     const bastion = tracker.dockerBastion?.name;
@@ -125,7 +127,8 @@ export class LabConsolePage {
     const bastion = this.tracker()?.dockerBastion?.name;
     return bastion && services.includes(bastion) ? bastion : services[0] ?? null;
   });
-  protected readonly unitCount = computed(() => (this.vm() ? this.vms().length : this.services().length));
+  protected readonly unitCount = computed(() => (this.machines() ? this.vms().length : 0) + (this.containers() ? this.services().length : 0));
+  protected readonly unitsLabel = computed(() => (this.machines() && this.containers() ? 'Machines' : this.machines() ? 'VMs' : 'Services'));
   protected readonly serviceNames = computed(() => {
     const tracker = this.tracker();
     return tracker ? this.services().map(service => serviceName(tracker, service)) : [];
@@ -217,9 +220,10 @@ export class LabConsolePage {
     return service.health && service.state === 'running' ? `${service.state} · ${service.health}` : service.state;
   }
 
-  /** "agent" or "SSH" for a Docker copy's server, from the servers list the page already reads. */
+  /** "agent" or "SSH" for the server a copy's containers run on (a mixed copy's Docker host). */
   protected readonly connection = computed(() => {
-    const server = this.server();
+    const tracker = this.tracker();
+    const server = tracker?.peerServer ?? this.server();
     if (!server || server.serverType !== ServerType.DOCKER_HOST) return '';
     return server.dockerConnection === 'AGENT' ? 'agent' : 'SSH';
   });

@@ -195,11 +195,11 @@ public class LabService extends BaseService {
         if (labRequest.getCapacity() < 1) {
             throw new IllegalArgumentException("A lab needs room for at least one team copy");
         }
-        if (labRequest.getLabType() == LabType.VIRTUAL_MACHINE
+        if ((labRequest.getLabType() == LabType.VIRTUAL_MACHINE || labRequest.getLabType() == LabType.MIXED)
                 && (labRequest.getVms() == null || labRequest.getVms().isEmpty())) {
             throw new IllegalArgumentException("Pick at least one VM template");
         }
-        if (labRequest.getLabType() == LabType.DOCKER_COMPOSE
+        if ((labRequest.getLabType() == LabType.DOCKER_COMPOSE || labRequest.getLabType() == LabType.MIXED)
                 && (labRequest.getDockerFile() == null || labRequest.getDockerFile().isBlank())) {
             throw new IllegalArgumentException("The compose file is empty");
         }
@@ -223,7 +223,7 @@ public class LabService extends BaseService {
         if (changes.getCapacity() > 0) {
             lab.setCapacity(changes.getCapacity());
         }
-        if (lab.getLabType() == LabType.VIRTUAL_MACHINE && changes.getVms() != null && !changes.getVms().isEmpty()) {
+        if ((lab.getLabType() == LabType.VIRTUAL_MACHINE || lab.getLabType() == LabType.MIXED) && changes.getVms() != null && !changes.getVms().isEmpty()) {
             lab.setVmIds(new ArrayList<>(changes.getVms()));
         }
         lab.setUpdatedAt(LocalDateTime.now());
@@ -238,7 +238,7 @@ public class LabService extends BaseService {
         Lab newLab = null;
 
         switch (labRequest.getLabType()) {
-            case DOCKER_COMPOSE -> {
+            case DOCKER_COMPOSE, MIXED -> {
 
                 newLab = Lab.builder()
                         .name(labRequest.getName())
@@ -248,6 +248,7 @@ public class LabService extends BaseService {
                         .dockerFile(composeFileSlug(labRequest.getName()) + "_" + timestamp + ".yml")
                         .version(labRequest.getVersion())
                         .capacity(labRequest.getCapacity())
+                        .vmIds(labRequest.getLabType() == LabType.MIXED ? labRequest.getVms() : new ArrayList<>())
                         .build();
                 newLab.setCreatedBy(labRequest.getCreatedBy());
                 Lab savedLab = labRepository.save(newLab);
@@ -301,7 +302,7 @@ public class LabService extends BaseService {
         Lab lab = findLabById(labId);
 
         switch (lab.getLabType()) {
-            case DOCKER_COMPOSE -> {
+            case DOCKER_COMPOSE, MIXED -> {
                 labFileUploadService.uploadDockerComposeFile(lab, content);
                 if (remoteServer == null || remoteServer.getServerType() != ServerType.DOCKER_HOST) {
                     return "Saved. It is checked on a Docker host within a minute.";
@@ -593,10 +594,11 @@ public class LabService extends BaseService {
             throw new IllegalArgumentException(name + " is already on " + target.getName());
         }
         LabType type = labTracker.getLabStarted() != null ? labTracker.getLabStarted().getLabType() : null;
+        boolean onProxmox = type == LabType.VIRTUAL_MACHINE || type == LabType.MIXED;
         if (type == LabType.DOCKER_COMPOSE && target.getServerType() != ServerType.DOCKER_HOST
-                || type == LabType.VIRTUAL_MACHINE && target.getServerType() != ServerType.PROXMOX) {
+                || onProxmox && target.getServerType() != ServerType.PROXMOX) {
             throw new IllegalArgumentException(target.getName() + " cannot run this kind of lab. Pick a "
-                    + (type == LabType.VIRTUAL_MACHINE ? "Proxmox node." : "Docker host."));
+                    + (onProxmox ? "Proxmox node." : "Docker host."));
         }
         if (RemoteServerService.takesNoNewLabs(target)) {
             throw new IllegalStateException(noNewLabsMessage(target));
@@ -777,7 +779,7 @@ public class LabService extends BaseService {
      */
     public ComposeCheck checkCompose(String labId, RemoteServer remoteServer) {
         Lab lab = findLabById(labId);
-        if (lab.getLabType() != LabType.DOCKER_COMPOSE) {
+        if (lab.getLabType() != LabType.DOCKER_COMPOSE && lab.getLabType() != LabType.MIXED) {
             throw new LabReadinessException("Only compose environments have a file to check");
         }
         if (remoteServer.getServerType() != ServerType.DOCKER_HOST) {
@@ -820,7 +822,7 @@ public class LabService extends BaseService {
 
     /** A compose lab's stored file: "yml" and its parsed "json". */
     public Map<String, Object> getLabFile(Lab lab, RemoteServer remoteServer) {
-        if (lab.getLabType() != LabType.DOCKER_COMPOSE) {
+        if (lab.getLabType() != LabType.DOCKER_COMPOSE && lab.getLabType() != LabType.MIXED) {
             throw new LabReadinessException("Lab type not implemented...");
         }
         String yml = labComposeService.require(lab, remoteServer);
@@ -832,10 +834,15 @@ public class LabService extends BaseService {
 
     /** The compose file a copy runs with, from the host it is on. */
     public Map<String, Object> getLabConfiguration(LabTracker labTracker, RemoteServer remoteServer) {
-        if (labTracker.getLabStarted().getLabType() != LabType.DOCKER_COMPOSE) {
+        LabType type = labTracker.getLabStarted().getLabType();
+        if (type != LabType.DOCKER_COMPOSE && type != LabType.MIXED) {
             throw new LabReadinessException("Lab type not implemented...");
         }
-        RemoteServer server = LabTrackerService.serverFor(labTracker, remoteServer);
+        RemoteServer server = type == LabType.MIXED ? labTracker.getPeerServer()
+                : LabTrackerService.serverFor(labTracker, remoteServer);
+        if (server == null) {
+            throw new LabReadinessException("The copy's containers are not deployed");
+        }
         try {
             return dockerHosts.client(server).copyCompose(labTracker, server);
         } catch (RuntimeException e) {

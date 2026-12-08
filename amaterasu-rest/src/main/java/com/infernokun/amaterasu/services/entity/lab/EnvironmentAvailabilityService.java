@@ -206,8 +206,7 @@ public class EnvironmentAvailabilityService {
     }
 
     private static boolean needsTemplates(Lab environment, RemoteServer server) {
-        return server.getServerType() == ServerType.PROXMOX && environment.getLabType() == LabType.VIRTUAL_MACHINE
-                && online(server);
+        return server.getServerType() == ServerType.PROXMOX && onProxmox(environment) && online(server);
     }
 
     /** A validated Compose environment on an online Docker host: its images are checked there. */
@@ -371,7 +370,7 @@ public class EnvironmentAvailabilityService {
             free -= labVms.stream().mapToLong(vmid -> found.unclaimed().getOrDefault(vmid, 0L)).sum() / GIB;
             List<Integer> vmIds = environment.getVmIds() != null ? environment.getVmIds() : List.of();
             List<Long> sizes = vmIds.stream().map(id -> found.memory().getOrDefault(id, 0L)).toList();
-            if (environment.getLabType() == LabType.VIRTUAL_MACHINE && !sizes.isEmpty() && sizes.stream().allMatch(size -> size > 0)) {
+            if (onProxmox(environment) && !sizes.isEmpty() && sizes.stream().allMatch(size -> size > 0)) {
                 need = sizes.stream().mapToLong(Long::longValue).sum() / GIB;
             }
         }
@@ -478,7 +477,8 @@ public class EnvironmentAvailabilityService {
     }
 
     Fit fit(Lab environment, RemoteServer server, Templates found, Images loaded) {
-        boolean vm = environment.getLabType() == LabType.VIRTUAL_MACHINE;
+        // A mixed copy is placed by its VMs; its containers go to a Docker host when it starts
+        boolean vm = onProxmox(environment);
         boolean compose = environment.getLabType() == LabType.DOCKER_COMPOSE;
         List<Integer> vmIds = environment.getVmIds() != null ? environment.getVmIds() : List.of();
         boolean rightType = (vm && server.getServerType() == ServerType.PROXMOX)
@@ -605,7 +605,11 @@ public class EnvironmentAvailabilityService {
     }
 
     static ServerType serverTypeFor(Lab environment) {
-        return environment.getLabType() == LabType.VIRTUAL_MACHINE ? ServerType.PROXMOX : ServerType.DOCKER_HOST;
+        return onProxmox(environment) ? ServerType.PROXMOX : ServerType.DOCKER_HOST;
+    }
+
+    static boolean onProxmox(Lab environment) {
+        return environment.getLabType() == LabType.VIRTUAL_MACHINE || environment.getLabType() == LabType.MIXED;
     }
 
     private static String ids(List<Integer> ids) {
