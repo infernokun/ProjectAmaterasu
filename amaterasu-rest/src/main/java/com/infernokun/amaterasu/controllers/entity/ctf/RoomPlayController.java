@@ -109,6 +109,12 @@ public class RoomPlayController {
                 roomPlayService.environment(roomId, currentUser.id())), status);
     }
 
+    @GetMapping("/{roomId}/challenges/{challengeId}/solves")
+    public ResponseEntity<ApiResponse<List<RoomOverview.Solve>>> solves(@PathVariable String roomId, @PathVariable String challengeId) {
+        currentUser.requireCanSee(roomService.findByRoomId(roomId));
+        return buildSuccessResponse("Solves", roomPlayService.solves(roomId, challengeId), HttpStatus.OK);
+    }
+
     @GetMapping("/{roomId}/standings")
     public ResponseEntity<ApiResponse<RoomStandings>> standings(@PathVariable String roomId) {
         currentUser.requireCanSee(roomService.findByRoomId(roomId));

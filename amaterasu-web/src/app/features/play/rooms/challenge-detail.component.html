@@ -1,5 +1,12 @@
-<section class="card flush" aria-labelledby="ch-title">
+<section class="card flush" [class.plain]="inDialog()" aria-labelledby="ch-title">
   <div class="card-body stack loose">
+    @if (inDialog()) {
+      <div class="stack tight dlg-head">
+        <span class="small muted">{{ where() }}</span>
+        <h2 class="title" id="ch-title">{{ challenge().title }}</h2>
+        <span class="num pts" [class.ok]="challenge().solved || teamSolved()">{{ challenge().points }}</span>
+      </div>
+    } @else {
     <div class="stack tight">
       <div class="row">
         <span class="tag">{{ challenge().category }}</span>
@@ -11,6 +18,7 @@
       </div>
       <h2 class="h1 title" id="ch-title">{{ challenge().title }}</h2>
     </div>
+    }
 
     @if (challenge().state === 'LOCKED') {
       <div class="banner"><app-icon name="clock" /><div>This question opens {{ fmt.dateTime(challenge().releaseDate) }}. It will appear here automatically.</div></div>

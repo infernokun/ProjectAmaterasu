@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 
-export type SeriesTone = 'you' | 'o1' | 'o2' | 'o3';
+export type SeriesTone = 'you' | 'o1' | 'o2' | 'o3' | 'c1' | 'c2' | 'c3' | 'c4' | 'c5' | 'c6' | 'c7' | 'c8' | 'c9';
 
 export interface ChartSeries {
   name: string;
@@ -14,7 +14,13 @@ const LEFT = 44;
 const RIGHT = 720;
 const TOP = 16;
 const BOTTOM = 236;
-const SWATCH: Record<SeriesTone, string> = { you: 'var(--accent)', o1: 'var(--text-2)', o2: 'var(--text-3)', o3: 'var(--border-2)' };
+/** Line colours: the viewer's accent, greys for a few others, and nine categorical colours for a top ten. */
+export const SWATCH: Record<SeriesTone, string> = {
+  you: 'var(--accent)', o1: 'var(--text-2)', o2: 'var(--text-3)', o3: 'var(--border-2)',
+  c1: 'var(--info)', c2: 'var(--ok)', c3: 'var(--warn)', c4: 'var(--pause)', c5: 'var(--bad)', c6: 'var(--text-2)',
+  c7: 'color-mix(in srgb, var(--info) 50%, var(--ok))', c8: 'color-mix(in srgb, var(--warn) 50%, var(--bad))',
+  c9: 'color-mix(in srgb, var(--pause) 50%, var(--info))',
+};
 
 function niceStep(max: number): number {
   const rough = Math.max(1, max) / 4;
@@ -50,8 +56,11 @@ function totalAt(series: ChartSeries, at: number): number {
           <line class="xh" [attr.x1]="hoverX()" [attr.x2]="hoverX()" y1="16" y2="236" />
         }
         @for (line of lines(); track line.name) {
-          <polyline class="ln" [class]="'ln ' + line.tone" [attr.points]="line.path" />
-          <text class="endl" [class]="'endl ' + line.tone" [attr.x]="right + 10" [attr.y]="line.labelY">{{ line.name }}</text>
+          <polyline class="ln" [class]="'ln ' + line.tone" [style.stroke]="swatch[line.tone]" [attr.points]="line.path" />
+          <!-- Past a few lines the names collide; the legend names them instead -->
+          @if (lines().length <= 4) {
+            <text class="endl" [class]="'endl ' + line.tone" [attr.x]="right + 10" [attr.y]="line.labelY">{{ line.name }}</text>
+          }
         }
         @for (mark of marks(); track $index) {
           <circle class="mk" [attr.cx]="mark.x" [attr.cy]="mark.y" r="4.5" />
@@ -91,6 +100,7 @@ function totalAt(series: ChartSeries, at: number): number {
   `,
 })
 export class PointsChartComponent {
+  protected readonly swatch = SWATCH;
   readonly series = input.required<ChartSeries[]>();
   readonly label = input('Points over time');
   /** Where the time axis starts (epoch ms); the first point when left out or later. */

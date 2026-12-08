@@ -8,11 +8,12 @@ export interface Ranked {
 }
 
 /** Top three plus the viewer, as chart lines. */
-export function topSeries(rows: Ranked[], youId: string | undefined): ChartSeries[] {
-  const picked = rows.slice(0, 3);
+/** The first `count` rows and the viewer; past three, each line gets a colour of its own. */
+export function topSeries(rows: Ranked[], youId: string | undefined, count = 3): ChartSeries[] {
+  const picked = rows.slice(0, count);
   const you = rows.find(row => row.id === youId);
   if (you && !picked.includes(you)) picked.push(you);
-  const others: SeriesTone[] = ['o1', 'o2', 'o3'];
+  const others: SeriesTone[] = count > 3 ? ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9'] : ['o1', 'o2', 'o3'];
   let next = 0;
   return picked.map(row => ({
     name: row.name,

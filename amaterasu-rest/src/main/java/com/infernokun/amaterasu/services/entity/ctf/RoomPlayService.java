@@ -6,6 +6,7 @@ import com.infernokun.amaterasu.models.entities.ctf.TeamPointsAward;
 import com.infernokun.amaterasu.repositories.ctf.TeamPointsAwardRepository;
 import com.infernokun.amaterasu.models.PointsHistoryEntry;
 import com.infernokun.amaterasu.models.entities.Team;
+import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntityAnswer;
@@ -158,6 +159,33 @@ public class RoomPlayService {
         Room room = roomService.findByRoomId(roomId);
         User viewer = Optional.ofNullable(viewerId).flatMap(userRepository::findById).orElse(null);
         return labEnvironmentService.view(room, viewer, currentUser.isAuthenticated() && currentUser.canRun(room));
+    }
+
+    /** A playable question's solves, as everyone in the lab may see them. */
+    public List<RoomOverview.Solve> solves(String roomId, String challengeId) {
+        Room room = roomService.findByRoomId(roomId);
+        CTFEntity challenge = playable(ctfEntityService.findCTFEntitiesByRoomId(roomId)).stream()
+                .filter(candidate -> candidate.getId().equals(challengeId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("No question " + challengeId + " in this lab"));
+        if (stateOf(challenge, LocalDateTime.now()) == ChallengeState.LOCKED) {
+            return List.of();
+        }
+        Map<String, Team> teamsByUser = teamResolver.teamsByUser(room);
+        List<CTFEntityAnswer> solved = answerRepository.findByCtfEntityId(challenge.getId()).stream()
+                .filter(answer -> Boolean.TRUE.equals(answer.getCorrect()) && answer.getSolvedAt() != null
+                        && answer.getCreditedBy() == null && answer.getRoomUser() != null
+                        && roomId.equals(answer.getRoomUser().getRoom().getId()))
+                .sorted(Comparator.comparing(CTFEntityAnswer::getSolvedAt))
+                .toList();
+        List<RoomOverview.Solve> solves = new ArrayList<>();
+        for (CTFEntityAnswer answer : solved) {
+            User user = answer.getRoomUser().getUser();
+            Team team = teamsByUser.get(user.getId());
+            solves.add(new RoomOverview.Solve(solves.size() + 1, user.getUsername(), team != null ? team.getName() : null,
+                    toInstant(answer.getSolvedAt())));
+        }
+        return solves;
     }
 
     public RoomStandings standings(String roomId) {

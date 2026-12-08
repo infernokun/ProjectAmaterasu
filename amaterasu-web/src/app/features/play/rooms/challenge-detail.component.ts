@@ -8,6 +8,7 @@ import { MarkdownComponent } from '../../../shared/ui/markdown.component';
 import { ChallengeView, HintView } from '../data/play.models';
 import { LabFileDownload, fileSize } from '../labs/lab-file-download';
 import { LabMarkdownComponent } from '../labs/lab-markdown.component';
+import { categoryParts } from './category';
 import { RoomPlayStore } from './room-play.store';
 
 /** One question: what to do, its files, the answer form with attempts, and hints that cost points. */
@@ -28,6 +29,12 @@ import { RoomPlayStore } from './room-play.store';
     .hint-text { margin-top: 4px; }
     .attempt-bar > span { background: var(--warn); }
     .teammates { gap: 6px; align-items: center; }
+    .plain { border: 0; background: transparent; box-shadow: none; }
+    .plain > .card-body { padding: 0; }
+    .dlg-head { align-items: center; text-align: center; gap: 4px; }
+    .dlg-head .title { margin: 0; font-size: 21px; font-weight: 600; }
+    .pts { font-size: 18px; font-weight: 600; color: var(--accent); }
+    .pts.ok { color: var(--ok); }
   `,
 })
 export class ChallengeDetailComponent {
@@ -36,6 +43,14 @@ export class ChallengeDetailComponent {
   private readonly session = inject(SessionStore);
 
   readonly challenge = input.required<ChallengeView>();
+  /** In the board's popup: a centred header, no card around it. */
+  readonly inDialog = input(false);
+  /** "Postgres · joins · Easy" */
+  protected readonly where = computed(() => {
+    const { group, sub } = categoryParts(this.challenge().category);
+    const difficulty = this.challenge().difficulty;
+    return [group, sub, difficulty ? difficulty.charAt(0) + difficulty.slice(1).toLowerCase() : null].filter(Boolean).join(' · ');
+  });
 
   private readonly files = inject(LabFileDownload);
   protected readonly environment = computed(() => this.store.overview()?.environment ?? null);

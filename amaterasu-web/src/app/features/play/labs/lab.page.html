@@ -1,7 +1,7 @@
 @if (overview(); as o) {
   @if (!whole()) {
-    <header class="page-head">
-      <div class="stack tight">
+    <header class="page-head lab-head">
+      <div class="stack tight head-main">
         <div class="row">
           @if (o.environment) {
             <app-status-badge [tone]="envMeta().tone" [label]="envMeta().label" />
@@ -11,10 +11,8 @@
           @if (o.me.teamName) {
             <span class="tag" title="Your team">Team {{ o.me.teamName }}</span>
           }
-          <span class="tag">{{ o.challenges.length }} {{ o.challenges.length === 1 ? 'question' : 'questions' }}</span>
-          <span class="tag">{{ o.playerCount }} {{ o.playerCount === 1 ? 'player' : 'players' }}</span>
           @if (o.room.surroundTag) {
-            <span class="tag mono">Flags look like {{ o.room.surroundTag }}</span>
+            <span class="tag mono" title="Flags look like this">{{ o.room.surroundTag }}</span>
           }
         </div>
         <h1 class="h1 lab-title" id="lab-h" tabindex="-1">{{ o.room.name }}</h1>
@@ -22,10 +20,11 @@
           <p class="sub">{{ byline() }}</p>
         }
       </div>
-      <div class="row">
-        <div class="card stat"><div class="kpi-label">Your points</div><div class="num stat-val">{{ fmt.points(o.me.points) }}</div></div>
-        <div class="card stat"><div class="kpi-label">Rank</div><div class="stat-val">{{ o.me.rank ? fmt.ordinal(o.me.rank) : '-' }}</div></div>
-        <div class="card stat"><div class="kpi-label">Solved</div><div class="num stat-val">{{ o.me.solved }} / {{ o.challenges.length }}</div></div>
+      <div class="row head-stats">
+        <div class="stat"><span class="kpi-label">Points</span><strong class="num stat-val">{{ fmt.points(o.me.points) }}</strong></div>
+        <div class="stat"><span class="kpi-label">Rank</span><strong class="stat-val">{{ o.me.rank ? fmt.ordinal(o.me.rank) : '-' }}<span class="muted small"> of {{ o.playerCount }}</span></strong></div>
+        <div class="stat solved-stat"><span class="kpi-label">Solved {{ store.solvedCount() }} / {{ o.challenges.length }}</span>
+          <span class="bar ok" aria-hidden="true"><span [style.width.%]="solvedPct()"></span></span></div>
         <a class="btn" [routerLink]="['/labs', o.room.id, 'scoreboard']"><app-icon name="trophy" />Scoreboard</a>
       </div>
     </header>
@@ -43,115 +42,122 @@
 
   <div class="workspace" [class.whole]="whole()" [class.has-sub]="!!sub()">
     @if (!whole()) {
-      <div class="lab-pane stack loose">
+      <div class="lab-pane stack">
         @if (o.environment; as env) {
           <app-environment-bar [labId]="o.room.id" [environment]="env" (changed)="store.setEnvironment($event)" />
         }
 
-        <app-scenario-card [scenario]="o.room.scenario" [environment]="o.environment" [canSeeLogin]="true" />
-
-        @if (o.room.adminScenario) {
-          <section class="card stack tight admin-scenario" aria-labelledby="admin-scenario-h">
-            <div class="row between">
-              <h2 class="h2 row" id="admin-scenario-h"><app-icon name="lock" size="sm" />Admin scenario</h2>
-              <span class="tag">Staff only, players do not see this</span>
-            </div>
-            <app-lab-markdown [source]="o.room.adminScenario" [environment]="o.environment" [canSeeLogin]="true" />
-          </section>
-        }
-
-        @if (o.files.length) {
-          <section class="card stack tight" aria-labelledby="files-h">
-            <h2 class="h2" id="files-h">Files</h2>
-            <div class="row">
-              @for (file of o.files; track file.id) {
-                <button type="button" class="btn sm" (click)="download(file.id, file.name)" [title]="'Download ' + file.name">
-                  <app-icon name="download" size="sm" />{{ file.name }}<span class="muted small">{{ size(file.size) }}</span></button>
-              }
-            </div>
-          </section>
-        }
-
-        <div class="row between section-head">
-          <h2 class="h2">Questions</h2>
-          @if (o.environment && envStatus() !== 'RUNNING') {
-            <span class="small muted row env-note"><app-icon name="clock" size="sm" />{{ o.room.canRun ? 'Start the environment to work on these' : 'The environment runs once an admin starts it' }}</span>
+        <nav class="tabs sections" aria-label="Lab sections">
+          @for (section of sections(); track section.key) {
+            <button type="button" class="tab" [class.on]="section.key === shown()" [attr.aria-pressed]="section.key === shown()"
+                    (click)="showSection(section.key)">{{ section.label }}</button>
           }
-        </div>
+        </nav>
 
-        @if (o.challenges.length) {
-          <div class="row between filters">
-            @if (store.categories().length <= 8) {
-              <div class="row" role="group" aria-label="Category">
-                @for (category of store.categories(); track category) {
-                  <button type="button" class="pick" [class.on]="store.category() === category" [attr.aria-pressed]="store.category() === category" (click)="store.setCategory(category)">{{ category }}</button>
+        @switch (shown()) {
+          @case ('scenario') {
+            <app-scenario-card [scenario]="o.room.scenario" [environment]="o.environment" [canSeeLogin]="true" />
+            @if (o.room.adminScenario) {
+              <section class="card stack tight admin-scenario" aria-labelledby="admin-scenario-h">
+                <div class="row between">
+                  <h2 class="h2 row" id="admin-scenario-h"><app-icon name="lock" size="sm" />Admin scenario</h2>
+                  <span class="tag">Staff only, players do not see this</span>
+                </div>
+                <app-lab-markdown [source]="o.room.adminScenario" [environment]="o.environment" [canSeeLogin]="true" />
+              </section>
+            }
+          }
+          @case ('files') {
+            <section class="card stack tight" aria-label="Files">
+              <div class="row">
+                @for (file of o.files; track file.id) {
+                  <button type="button" class="btn sm" (click)="download(file.id, file.name)" [title]="'Download ' + file.name">
+                    <app-icon name="download" size="sm" />{{ file.name }}<span class="muted small">{{ size(file.size) }}</span></button>
                 }
               </div>
-            } @else {
-              <label class="field category-pick"><span class="visually-hidden">Category</span>
-                <select class="input" [value]="store.category()" (change)="store.setCategory($any($event.target).value)">
-                  @for (category of store.categories(); track category) {
-                    <option [value]="category" [selected]="store.category() === category">{{ category === 'All' ? 'All categories' : category }}</option>
-                  }
-                </select></label>
-            }
-            <div class="seg" role="group" aria-label="Status">
-              @for (status of statuses; track status.value) {
-                <button type="button" [class.on]="store.status() === status.value" [attr.aria-pressed]="store.status() === status.value" (click)="store.setStatus(status.value)">{{ status.label }}</button>
-              }
-            </div>
-          </div>
-
-          <div class="cols lab-cols">
-            <section class="card flush challenge-list" aria-label="Questions">
-              @for (group of store.groups(); track group.name) {
-                <div class="row between group-head"><span class="nav-label">{{ group.name }}</span><span class="small muted">{{ group.done }} of {{ group.total }} solved</span></div>
-                @for (item of group.items; track item.id) {
-                  @let current = !sub() && store.selected()?.id === item.id;
-                  <button type="button" class="list-btn" [class.on]="current" [attr.aria-current]="current" (click)="pick(item.id)">
-                    <span class="feed-ico item-ico" [class.s-active]="item.done">
-                      @if (item.done) {
-                        <app-icon name="check" size="sm" />
-                      } @else if (item.state === 'LOCKED') {
-                        <app-icon name="lock" size="sm" />
-                      } @else {
-                        <span class="pill-dot open-dot"></span>
-                      }
-                    </span>
-                    <span class="grow">
-                      <span class="item-title">{{ item.title }}</span>
-                      <span class="small muted">{{ item.difficulty ? (item.difficulty | titlecase) + ' · ' : '' }}{{ item.solves }} {{ item.solves === 1 ? 'solve' : 'solves' }}{{ item.state === 'LOCKED' ? ' · not open yet' : item.state === 'EXPIRED' ? ' · closed' : '' }}{{ item.solvedByTeammates.length ? ' · solved by ' + item.solvedByTeammates.join(', ') : '' }}</span>
-                    </span>
-                    <span class="num item-points">{{ item.points }}</span>
-                  </button>
-                }
-              } @empty {
-                <div class="empty">No questions match this filter.</div>
-              }
             </section>
+          }
+          @case ('leaderboard') {
+            <app-lab-leaderboard [labId]="o.room.id" [myTeamId]="o.me.teamId" />
+          }
+          @default {
+            @if (o.challenges.length) {
+              <div class="row filters">
+                <label class="search board-search"><app-icon name="search" size="sm" />
+                  <span class="visually-hidden">Search questions</span>
+                  <input type="search" placeholder="Search questions" [value]="store.search()" (input)="store.setSearch($any($event.target).value)">
+                </label>
+                <div class="seg" role="group" aria-label="Show">
+                  @for (status of statuses; track status.value) {
+                    <button type="button" [class.on]="store.status() === status.value" [attr.aria-pressed]="store.status() === status.value" (click)="store.setStatus(status.value)">{{ status.label }}</button>
+                  }
+                </div>
+                @if (o.environment && envStatus() !== 'RUNNING') {
+                  <span class="small muted row env-note"><app-icon name="clock" size="sm" />{{ o.room.canRun ? 'Start the environment to work on these' : 'The environment runs once an admin starts it' }}</span>
+                }
+                <span class="grow"></span>
+                <span class="legend small muted" aria-hidden="true">
+                  <span><i class="key solved"></i>Solved</span>
+                  @if (o.me.teamId) {<span><i class="key mate"></i>By a teammate</span>}
+                  <span><i class="key locked"></i>Not open yet</span>
+                </span>
+              </div>
 
-            @if (!split()) {
-              @if (store.selected(); as challenge) {
-                <app-challenge-detail class="detail" [challenge]="challenge" />
+              @for (group of store.groups(); track group.name) {
+                <section class="board-group" [attr.aria-label]="group.name">
+                  <div class="row group-head">
+                    <h2 class="h2">{{ group.name }}</h2>
+                    <span class="small muted">{{ group.done }} of {{ group.total }} solved · {{ group.points }} pts</span>
+                  </div>
+                  <div class="board">
+                    @for (item of group.items; track item.id) {
+                      @let parts = partsOf(item.category);
+                      @let mate = !item.done && item.solvedByTeammates.length > 0;
+                      @let locked = item.state === 'LOCKED';
+                      <button type="button" class="tile" [class.solved]="item.done" [class.mate]="mate" [class.locked]="locked"
+                              [class.closed]="item.state === 'EXPIRED'" (click)="pick(item.id)"
+                              [attr.aria-label]="item.title + ', ' + item.points + ' points' + (item.done ? ', solved' : locked ? ', not open yet' : '')">
+                        <span class="tile-top">
+                          <span class="tile-sub">{{ parts.sub ?? (item.difficulty | titlecase) }}</span>
+                          @if (item.difficulty) {
+                            <span class="dots" [title]="item.difficulty | titlecase">
+                              @for (dot of dotsOf(item.difficulty); track $index) {<i></i>}
+                            </span>
+                          }
+                        </span>
+                        <strong class="tile-title">{{ item.title }}</strong>
+                        <span class="tile-foot">
+                          <span class="num tile-pts">{{ item.points }}</span>
+                          <span class="muted">{{ locked ? 'Not open yet' : item.state === 'EXPIRED' ? 'Closed' : mate ? 'by ' + item.solvedByTeammates[0] : item.solves + (item.solves === 1 ? ' solve' : ' solves') }}</span>
+                        </span>
+                        @if (item.done) {
+                          <span class="tile-check" aria-hidden="true"><app-icon name="check" size="sm" /></span>
+                        } @else if (locked) {
+                          <span class="tile-lock" aria-hidden="true"><app-icon name="lock" size="sm" /></span>
+                        }
+                      </button>
+                    }
+                  </div>
+                </section>
+              } @empty {
+                <section class="card"><app-empty-state icon="search" title="No questions match" message="Clear the search or show all questions." /></section>
               }
+            } @else {
+              <section class="card"><app-empty-state icon="flag" title="No questions yet" message="Questions show here as soon as the lab's authors publish them." /></section>
             }
-          </div>
-        } @else {
-          <section class="card"><app-empty-state icon="flag" title="No questions yet" message="Questions show here as soon as the lab's authors publish them." /></section>
+          }
         }
-
-        <app-lab-leaderboard [labId]="o.room.id" [myTeamId]="o.me.teamId" />
       </div>
     }
 
     <!-- One outlet in one place, so a sub-page (a live console) survives a resize or a pop out -->
-    <section class="side-pane" [class.idle]="!sub() && !split()" tabindex="-1"
+    <section class="side-pane" [class.idle]="!sub()" tabindex="-1"
              [attr.aria-labelledby]="sub() ? 'lab-pane-h' : null" [attr.aria-label]="sub() ? null : 'Selected question'">
       @if (sub(); as page) {
         <div class="row pane-head">
           @if (back(); as b) {
             <a class="btn sm ghost back" [routerLink]="b.commands" [queryParams]="b.queryParams" [info]="split() ? keepScroll : undefined"
-               [attr.aria-label]="'Back to ' + o.room.name"><app-icon name="chevronLeft" size="sm" />{{ whole() ? o.room.name : 'Questions' }}</a>
+               [attr.aria-label]="'Back to ' + o.room.name"><app-icon name="chevronLeft" size="sm" />{{ whole() ? o.room.name : 'Challenges' }}</a>
           }
           <h2 class="h3 pane-title" id="lab-pane-h" tabindex="-1">{{ page.title }}</h2>
           @if (split()) {
@@ -166,15 +172,6 @@
         </div>
       }
       <router-outlet />
-      @if (!sub() && split()) {
-        @if (store.selected(); as challenge) {
-          <app-challenge-detail class="detail" [challenge]="challenge" />
-        } @else {
-          <section class="card">
-            <app-empty-state icon="flag" title="Pick a question" message="Its description, files and answer box open here. Details, Console and the other views above open here too." />
-          </section>
-        }
-      }
     </section>
   </div>
 } @else if (store.error()) {
