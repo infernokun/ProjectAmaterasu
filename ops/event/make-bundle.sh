@@ -9,8 +9,9 @@
 # registry.local.infernokun.com/infernokun/project-amaterasu/amaterasu-<service>:<sha> (docker login
 # there first). --build builds them from this checkout instead (SHA defaults to HEAD).
 # --lab-server also packs what Docker lab servers need into lab-server/: the Docker packages for
-# Debian 13 (ops/docker-host/fetch-packages.sh), the agent image built from amaterasu-docker-agent and
-# the lab images from amaterasu-labs/make-images.sh; ops/docker-host/setup-host.sh installs them.
+# Debian 13 (fetch-packages.sh), the agent image built from amaterasu-docker-agent, the lab images from
+# amaterasu-labs/make-images.sh and the setup files, which setup-host.sh installs. The setup files live in
+# amaterasu-web/src/assets/server-setup/docker, where the web app serves them in its server guide.
 set -euo pipefail
 
 SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -56,6 +57,7 @@ ours=("$REGISTRY/$NAMESPACE/amaterasu-rest:$TAG" "$REGISTRY/$NAMESPACE/amaterasu
 built() { $BUILD && [[ " ${ours[*]} " == *" $1 "* ]]; }
 
 name=amaterasu-$TAG
+setup=$SRC/amaterasu-web/src/assets/server-setup/docker
 files=(docker-compose.yml .env.example ops)
 agent_image=amaterasu-docker-agent:$TAG
 if $LAB_SERVER; then
@@ -70,7 +72,8 @@ printf 'file:  %s\n' "${files[@]}"
 if $LAB_SERVER; then
   echo "lab server: $agent_image (built here from amaterasu-docker-agent)"
   "$SRC/amaterasu-labs/make-images.sh" --list | sed 's/^/lab server: /'
-  "$SRC/ops/docker-host/fetch-packages.sh" --dry-run --out lab-server/debs | sed 's/^/lab server: /'
+  echo "lab server: setup files from ${setup#"$SRC"/}"
+  "$setup/fetch-packages.sh" --dry-run --out lab-server/debs | sed 's/^/lab server: /'
 fi
 $DRY && exit 0
 
@@ -104,11 +107,12 @@ if $LAB_SERVER; then
   docker save -o "$lab/agent-image.tar" "$agent_image"
   echo "$agent_image" > "$lab/agent-image.txt"
   "$SRC/amaterasu-labs/make-images.sh" --save "$lab/lab-images.tar"
-  "$SRC/ops/docker-host/fetch-packages.sh" --out "$lab/debs"
+  "$setup/fetch-packages.sh" --out "$lab/debs"
+  cp -R "$setup" "$lab/setup"
 fi
 tar -C "$work" -czf "$OUT/$name.tar.gz.part" "$name"
 mv "$OUT/$name.tar.gz.part" "$OUT/$name.tar.gz"
 (cd "$OUT" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 cp "$SRC/ops/event/amaterasu.sh" "$OUT/amaterasu.sh"
-$LAB_SERVER && cp "$SRC/ops/docker-host/setup-host.sh" "$OUT/setup-host.sh"
+$LAB_SERVER && cp "$setup/setup-host.sh" "$OUT/setup-host.sh"
 echo "done: $OUT/$name.tar.gz ($(du -h "$OUT/$name.tar.gz" | cut -f1)), $name.tar.gz.sha256, amaterasu.sh$($LAB_SERVER && echo ", setup-host.sh")"

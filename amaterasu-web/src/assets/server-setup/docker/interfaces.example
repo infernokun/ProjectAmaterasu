@@ -1,0 +1,15 @@
+# /etc/network/interfaces on a lab server with one cable: management untagged (VLAN 10) and the
+# player network tagged as VLAN 20. ifupdown makes the VLAN interface from the ".20" in its name.
+# CHANGE-ME: enp1s0 is the wired interface (ip -br link), and the addresses are this server's.
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+auto enp1s0
+iface enp1s0 inet static
+    address 192.168.10.11/24
+
+auto enp1s0.20
+iface enp1s0.20 inet static
+    address 192.168.20.11/24

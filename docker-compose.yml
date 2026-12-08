@@ -97,6 +97,28 @@ services:
     volumes:
       - amaterasu-proxmox-mock:/data
 
+  # Docker lab server mock: Docker-in-Docker with the Docker agent on its own daemon. Test and demo only,
+  # never part of an event install: it needs privileged. Run amaterasu-docker-agent/mock/prepare.sh
+  # first. Register it in Admin > Servers as a Docker agent, address amaterasu-docker-mock, port 8443.
+  amaterasu-docker-mock:
+    image: amaterasu-docker-mock:local
+    build: ./amaterasu-docker-agent/mock
+    profiles: ["mock"]
+    restart: always
+    privileged: true
+    environment:
+      # The address bastions report for `ssh -p`: this host's LAN address
+      MOCK_DOCKER_ADDRESS: "${MOCK_DOCKER_ADDRESS:-}"
+      MOCK_DOCKER_TOKEN: "${MOCK_DOCKER_TOKEN:-}"
+      AGENT_BASTION_PORTS: "${MOCK_DOCKER_BASTION_PORTS:-22000-22019}"
+    ports:
+      - "${MOCK_DOCKER_API_PORT:-8443}:8443"
+      # Same ports inside and out: bastions advertise them
+      - "${MOCK_DOCKER_BASTION_PORTS:-22000-22019}:${MOCK_DOCKER_BASTION_PORTS:-22000-22019}"
+    volumes:
+      - amaterasu-docker-mock:/var/lib/docker
+      - ./amaterasu-docker-agent/mock/images:/images:ro
+
   # Event laptop extras (ops/event/README.md), off unless COMPOSE_PROFILES names them.
   # tls: HTTPS on 443 for every address in TLS_SITES, 80 redirects. Host network, so a client that
   # connects by IP gets the certificate for the address it used.
@@ -148,3 +170,4 @@ volumes:
   amaterasu-rest:
   amaterasu-proxmox-mock:
   amaterasu-tls:
+  amaterasu-docker-mock:

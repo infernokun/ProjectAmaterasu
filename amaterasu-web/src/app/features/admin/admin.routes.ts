@@ -15,6 +15,12 @@ export const ADMIN_ROUTES: Routes = [
     loadComponent: () => import('./servers/admin-servers.page').then(m => m.AdminServersPage),
     data: { section: 'Admin', title: 'Servers' },
   }),
+  { path: 'servers/guide', pathMatch: 'full', redirectTo: 'servers/guide/docker' },
+  page({
+    path: 'servers/guide/:kind',
+    loadComponent: () => import('./servers/guides/server-guide.page').then(m => m.ServerGuidePage),
+    data: { section: 'Admin', title: 'Set up a server' },
+  }),
   page({
     path: 'audit',
     loadComponent: () => import('./audit/audit.page').then(m => m.AuditPage),
