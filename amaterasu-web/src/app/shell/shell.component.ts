@@ -4,6 +4,7 @@ import { BreakpointObserver } from '@angular/cdk/layout';
 import { ActivatedRouteSnapshot, NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { MatSidenav, MatSidenavContainer, MatSidenavContent } from '@angular/material/sidenav';
 import { filter, map } from 'rxjs';
+import { AnnouncementToaster } from '../core/announcements';
 import { PageData, keepsScroll } from '../core/page';
 import { Crumb, CrumbsService } from '../core/crumbs.service';
 import { LabTrackersStore } from '../core/stores/lab-trackers.store';
@@ -38,6 +39,7 @@ export class ShellComponent {
   constructor() {
     // Applies the saved theme as soon as someone signs in
     inject(ThemeStore);
+    inject(AnnouncementToaster);
     effect(() => {
       if (!this.narrow()) {
         this.drawerOpen.set(false);

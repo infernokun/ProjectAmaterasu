@@ -55,6 +55,14 @@ describe('NotificationsStore', () => {
     expect(store.hasMore()).toBeTrue();
   });
 
+  it("drops a deleted announcement's notification", async () => {
+    api.list.and.returnValue(of(page([{ ...note('n1'), type: 'ANNOUNCEMENT', link: '/home?announcement=x1' }, note('b', true)])));
+    const store = await signedInStore();
+    socket.next({ type: 'announcement', action: 'removed', announcement: { id: 'x1', roomId: null } });
+    expect(store.items().map(item => item.id)).toEqual(['b']);
+    expect(store.unread()).toBe(0);
+  });
+
   it('puts notifications from the socket on top, once', async () => {
     const store = await signedInStore();
     socket.next({ type: 'notification', notification: note('c') });

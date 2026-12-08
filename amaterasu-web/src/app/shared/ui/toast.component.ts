@@ -4,7 +4,7 @@ import { IconComponent } from './icon.component';
 
 export interface ToastData {
   message: string;
-  tone: 'ok' | 'info' | 'bad';
+  tone: 'ok' | 'info' | 'warn' | 'bad';
 }
 
 @Component({
@@ -12,7 +12,7 @@ export interface ToastData {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [IconComponent],
   template: `
-    <app-icon [name]="data.tone === 'bad' ? 'alert' : data.tone === 'info' ? 'bell' : 'check'" />
+    <app-icon [name]="data.tone === 'bad' || data.tone === 'warn' ? 'alert' : data.tone === 'info' ? 'bell' : 'check'" />
     <span>{{ data.message }}</span>
   `,
   styles: `:host { display: flex; align-items: center; gap: 10px; font-weight: 500; }`,

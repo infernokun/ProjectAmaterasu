@@ -9,6 +9,7 @@ import { KEEP_SCROLL, PageData } from '../../../core/page';
 import { SessionStore } from '../../../core/stores/session.store';
 import { PreferencesStore } from '../../../core/theme/preferences.store';
 import { ordinal, points } from '../../../shared/format';
+import { AnnouncementsStripComponent } from '../../../shared/ui/announcements-strip.component';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
@@ -39,7 +40,7 @@ const DIFFICULTY_DOTS: Record<string, number> = { BEGINNER: 1, EASY: 2, MEDIUM: 
   selector: 'app-lab-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, RouterOutlet, TitleCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
-    EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent],
+    EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent, AnnouncementsStripComponent],
   providers: [RoomPlayStore],
   templateUrl: './lab.page.html',
   styleUrl: './lab.page.scss',

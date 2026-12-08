@@ -22,6 +22,10 @@ public interface NotificationRepository extends JpaRepository<Notification, Stri
     int markAllRead(@Param("recipientId") String recipientId, @Param("now") Instant now);
 
     @Modifying
+    @Query("DELETE FROM Notification n WHERE n.type = :type AND n.link = :link")
+    int deleteByTypeAndLink(@Param("type") String type, @Param("link") String link);
+
+    @Modifying
     @Query("DELETE FROM Notification n WHERE n.createdAt < :before")
     int deleteOlderThan(@Param("before") Instant before);
 }

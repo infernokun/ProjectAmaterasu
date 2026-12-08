@@ -26,10 +26,16 @@
           }
         </select>
       }
+      <button type="button" class="btn" [attr.aria-expanded]="composing()" (click)="composing.set(!composing())">
+        <app-icon name="compose" />Announce</button>
       <a class="btn" [routerLink]="['/labs', live.roomId, 'scoreboard']"><app-icon name="trophy" />Scoreboard</a>
       <button type="button" class="btn primary" (click)="openAward()" [disabled]="!live.players.length"><app-icon name="award" />Award points</button>
     </div>
   </header>
+
+  @if (composing()) {
+    <app-announcement-compose [roomId]="live.roomId" [roomName]="live.roomName" [canEveryone]="session.isAdmin()" />
+  }
 
   <div class="kpis">
     <div class="card"><div class="kpi-label">Solves, last 15 min</div><div class="kpi-val">{{ live.solvesRecent }}</div><div class="kpi-note">{{ live.solvesTotal }} in total</div></div>

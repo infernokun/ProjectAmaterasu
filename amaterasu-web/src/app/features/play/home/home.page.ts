@@ -4,6 +4,7 @@ import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
 import { RoomsStore } from '../../../core/stores/rooms.store';
 import { SessionStore } from '../../../core/stores/session.store';
 import { ago, initials, ordinal, points, signed } from '../../../shared/format';
+import { AnnouncementsStripComponent } from '../../../shared/ui/announcements-strip.component';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { PageHeaderComponent } from '../../../shared/ui/page-header.component';
@@ -18,7 +19,7 @@ import { HomeStore } from './home.store';
   selector: 'app-home-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, PageHeaderComponent, IconComponent, EmptyStateComponent, SkeletonComponent, TeamLabCardComponent,
-    LiveNoteComponent],
+    LiveNoteComponent, AnnouncementsStripComponent],
   providers: [HomeStore],
   templateUrl: './home.page.html',
   styleUrl: './home.page.scss',
