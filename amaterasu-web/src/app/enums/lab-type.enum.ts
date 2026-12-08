@@ -2,6 +2,8 @@ export enum LabType {
   DOCKER_CONTAINER = 'DOCKER_CONTAINER',
   DOCKER_COMPOSE = 'DOCKER_COMPOSE',
   VIRTUAL_MACHINE = 'VIRTUAL_MACHINE',
+  /** Proxmox VMs and Docker containers on shared networks. */
+  MIXED = 'MIXED',
   KUBERNETES = 'KUBERNETES',
   UNKNOWN = 'UNKNOWN'
 }

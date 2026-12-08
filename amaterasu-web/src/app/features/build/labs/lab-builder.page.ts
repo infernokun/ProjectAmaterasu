@@ -78,7 +78,7 @@ export class LabBuilderPage {
 
   protected readonly saveHint = computed(() => {
     if (!this.store.canSave()) {
-      return `Fill in the basics and the ${this.store.isCompose() ? 'compose file' : 'templates'} first`;
+      return `Fill in the basics and the ${this.store.sourceName()} first`;
     }
     return this.store.dirty() || !this.store.labId() ? '' : 'Nothing changed since the last save';
   });
@@ -104,7 +104,7 @@ export class LabBuilderPage {
       this.store.validated(),
       this.store.published() && !this.store.dirty(),
     ];
-    const labels = ['Basics', this.store.isCompose() ? 'Compose file' : 'Pick templates', 'Validate', 'Publish'];
+    const labels = ['Basics', this.store.isMixed() ? 'Compose and templates' : this.store.isCompose() ? 'Compose file' : 'Pick templates', 'Validate', 'Publish'];
     const now = done.findIndex(d => !d);
     return labels.map((label, i) => ({ label, state: done[i] ? 'done' : i === now ? 'now' : '' }));
   });
@@ -130,6 +130,11 @@ export class LabBuilderPage {
   });
 
   protected readonly unitsLabel = computed(() => {
+    if (this.store.isMixed()) {
+      const services = this.store.analysis().services.length;
+      const vms = this.store.picked().length;
+      return `${vms} ${vms === 1 ? 'VM' : 'VMs'}, ${services} ${services === 1 ? 'service' : 'services'}`;
+    }
     if (this.store.isCompose()) {
       const count = this.store.analysis().services.length;
       return `${count} ${count === 1 ? 'service' : 'services'}`;

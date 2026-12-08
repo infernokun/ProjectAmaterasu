@@ -10,7 +10,7 @@ export function getServerType(labType: LabType): ServerType {
     ].includes(labType)
   ) {
     return ServerType.DOCKER_HOST;
-  } else if ([LabType.VIRTUAL_MACHINE].includes(labType)) {
+  } else if ([LabType.VIRTUAL_MACHINE, LabType.MIXED].includes(labType)) {
     return ServerType.PROXMOX;
   } else {
     return ServerType.UNKNOWN;

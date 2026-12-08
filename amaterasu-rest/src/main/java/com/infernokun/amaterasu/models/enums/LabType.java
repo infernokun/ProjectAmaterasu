@@ -13,6 +13,8 @@ public enum LabType {
     DOCKER_CONTAINER("DOCKER_CONTAINER"),
     DOCKER_COMPOSE("DOCKER_COMPOSE"),
     VIRTUAL_MACHINE("VIRTUAL_MACHINE"),
+    /** Proxmox VMs and Docker containers on shared networks (VXLAN). */
+    MIXED("MIXED"),
     KUBERNETES("KUBERNETES");
 
     private final String value;

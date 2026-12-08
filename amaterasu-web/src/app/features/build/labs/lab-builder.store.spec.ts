@@ -144,6 +144,36 @@ describe('LabBuilderStore', () => {
     expect(store.validated()).toBeFalse();
   });
 
+  it('builds mixed labs from templates and a compose file sharing a bridge', async () => {
+    api.networkCards.and.returnValue(of({ net0: 'virtio=AA,bridge=vmbr1' }));
+    api.create.and.callFake(request => of({ id: 'lab9', ...request, vmIds: request.vms ?? [], published: false, ready: false } as unknown as CatalogLab));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init(null);
+    store.setType(LabType.MIXED);
+    await flush();
+    expect(store.serverId()).toBe('pve-a');
+    store.update({ name: 'Grid' });
+    store.toggleTemplate(9001);
+    store.setCompose('services:\n  hmi:\n    image: nginx:1.27-alpine\n    mem_limit: 1g\n    networks: [vmbr2]\nnetworks:\n  vmbr2: {}\n');
+    expect(store.perCopy()).toEqual({ cpus: 2, memoryGb: 5 });
+
+    await store.validate();
+    expect(store.results().map(r => r.title)).toContain('No network is shared between the VMs and the containers');
+
+    store.setCompose('services:\n  hmi:\n    image: nginx:1.27-alpine\n    mem_limit: 1g\n    networks: [vmbr1]\nnetworks:\n  vmbr1: {}\n');
+    await store.validate();
+    const titles = store.results().map(r => r.title);
+    expect(titles).toContain('vmbr1 is shared with the containers');
+    expect(titles).toContain('A Docker host checks the saved file within a minute');
+    expect(api.checkOnServer).not.toHaveBeenCalled();
+
+    await store.save();
+    const request = api.create.calls.mostRecent().args[0];
+    expect(request.labType).toBe(LabType.MIXED);
+    expect(request.vms).toEqual([9001]);
+    expect(request.dockerFile).toContain('vmbr1');
+  });
+
   it('keeps a compose draft from publishing until a Docker host accepted the saved file', async () => {
     api.lab.and.returnValue(of(lab()));
     api.composeFile.and.returnValue(of('services:\n  web:\n    image: nginx\n'));

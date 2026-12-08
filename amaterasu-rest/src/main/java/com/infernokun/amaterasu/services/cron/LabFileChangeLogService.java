@@ -50,7 +50,9 @@ public class LabFileChangeLogService extends BaseService {
         if (host.isEmpty()) {
             return;
         }
-        for (Lab lab : labService.findByLabType(LabType.DOCKER_COMPOSE)) {
+        List<Lab> labs = new java.util.ArrayList<>(labService.findByLabType(LabType.DOCKER_COMPOSE));
+        labs.addAll(labService.findByLabType(LabType.MIXED));
+        for (Lab lab : labs) {
             if (lab.isReady() || lab.getStatus() == LabStatus.DELETED
                     || lab.getComposeContent() == null || lab.getComposeContent().isBlank()) {
                 continue;

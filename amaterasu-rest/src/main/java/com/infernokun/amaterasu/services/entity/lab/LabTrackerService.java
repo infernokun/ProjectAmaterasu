@@ -157,9 +157,12 @@ public class LabTrackerService extends BaseService {
 
     public String getLabLogs(LabTracker labTracker, RemoteServer remoteServer, String service) {
         switch (labTracker.getLabStarted().getLabType()) {
-            case DOCKER_COMPOSE -> {
+            case DOCKER_COMPOSE, MIXED -> {
                 try {
-                    RemoteServer server = serverFor(labTracker, remoteServer);
+                    RemoteServer server = dockerServerFor(labTracker, remoteServer);
+                    if (server == null) {
+                        throw new LabReadinessException("The copy's containers are not deployed");
+                    }
                     return dockerHosts.client(server).logs(labTracker, server, service);
                 } catch (RemoteCommandException e) {
                     throw new LabReadinessException(e.getMessage());
@@ -180,7 +183,10 @@ public class LabTrackerService extends BaseService {
         if (volumeChanges.size() != files.size()) {
             throw new IllegalArgumentException("Expected " + volumeChanges.size() + " files but got " + files.size());
         }
-        RemoteServer server = serverFor(labTracker, remoteServer);
+        RemoteServer server = dockerServerFor(labTracker, remoteServer);
+        if (server == null) {
+            throw new IllegalArgumentException("The copy's containers are not deployed");
+        }
         DockerHostClient client = dockerHosts.client(server);
 
         List<DockerHostClient.VolumeFile> writes = new ArrayList<>();
@@ -210,17 +216,22 @@ public class LabTrackerService extends BaseService {
     }
 
     public LabTracker refreshLabTracker(LabTracker labTracker) {
-        if (labTracker.getLabStarted().getLabType() != LabType.DOCKER_COMPOSE || labTracker.getRemoteServer() == null
+        LabType type = labTracker.getLabStarted().getLabType();
+        RemoteServer server = dockerServerFor(labTracker, null);
+        if (type != LabType.DOCKER_COMPOSE && type != LabType.MIXED || server == null
                 || labTracker.getLabStatus() == LabStatus.STOPPED || labTracker.getLabStatus() == LabStatus.DELETED) {
             return labTracker;
         }
 
-        RemoteServer server = labTracker.getRemoteServer();
         Optional<List<DockerServiceInfo>> services = dockerHosts.client(server).inspect(labTracker, server);
         if (services.isEmpty()) {
             return labTracker;
         }
         labTracker.setServices(services.get());
+        // A mixed copy's status also covers its VMs, which ProxmoxLabStatsService watches
+        if (type == LabType.MIXED) {
+            return saveAndPublish(labTracker);
+        }
 
         long notRunning = services.get().stream().filter(service -> !"running".equals(service.getState())).count();
         if (labTracker.getLabStatus() == LabStatus.PAUSED && notRunning == services.get().size()) {
@@ -241,6 +252,12 @@ public class LabTrackerService extends BaseService {
     /** The server a tracker was deployed on wins over whatever server the client sent. */
     public static RemoteServer serverFor(LabTracker labTracker, RemoteServer requested) {
         return labTracker.getRemoteServer() != null ? labTracker.getRemoteServer() : requested;
+    }
+
+    /** Where the copy's containers run: a mixed copy's Docker host, else its server. */
+    public static RemoteServer dockerServerFor(LabTracker labTracker, RemoteServer requested) {
+        return labTracker.getLabStarted() != null && labTracker.getLabStarted().getLabType() == LabType.MIXED
+                ? labTracker.getPeerServer() : serverFor(labTracker, requested);
     }
 
     public void deleteAll(List<LabTracker> labTrackers) {

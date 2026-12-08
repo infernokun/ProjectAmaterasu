@@ -38,7 +38,8 @@ public class ProxmoxLabStatsService extends BaseService {
 
         labTrackers.forEach(labTracker -> {
             // Only poll VM labs on Proxmox servers
-            if (labTracker.getLabStarted().getLabType() != LabType.VIRTUAL_MACHINE || labTracker.getRemoteServer() == null
+            LabType type = labTracker.getLabStarted().getLabType();
+            if (type != LabType.VIRTUAL_MACHINE && type != LabType.MIXED || labTracker.getRemoteServer() == null
                     || labTracker.getRemoteServer().getServerType() != ServerType.PROXMOX) return;
             if (labActionGuard.isBusy(labTracker.getId())) return;
             try {

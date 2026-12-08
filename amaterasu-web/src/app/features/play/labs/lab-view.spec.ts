@@ -31,6 +31,16 @@ describe('lab view rules', () => {
     expect(labDetail(tracker, LabStatus.DEGRADED)).toBe('1 of 2 services running. kibana is not running.');
   });
 
+  it('counts a mixed copy\'s VMs and services together, and restarts its services', () => {
+    const tracker = new LabTracker({
+      id: 'lt2', labStatus: LabStatus.DEGRADED, labStarted: { labType: LabType.MIXED, name: 'Grid' },
+      vms: [{ vmid: 101, name: 'router', status: 'running' }],
+      services: [{ name: 'lt2-hmi-1', service: 'hmi', state: 'running' }, { name: 'lt2-plc-1', service: 'plc', state: 'exited' }],
+    } as never);
+    expect(labDetail(tracker, LabStatus.DEGRADED)).toBe('2 of 3 VMs and services running. plc is not running.');
+    expect(labActions(tracker, LabStatus.DEGRADED).canRestart).toBeTrue();
+  });
+
   it('places the lifecycle step', () => {
     expect(lifeStep('RESUMING')).toBe('run');
     expect(lifeStep(LabStatus.PAUSED)).toBe('pause');

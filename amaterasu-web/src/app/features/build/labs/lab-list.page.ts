@@ -69,7 +69,7 @@ interface RunsOn {
                           <span class="chip" [class]="'s-' + server.cell.tone" [title]="server.serverName + ': ' + server.cell.detail">
                             <app-icon [name]="server.ready ? 'check' : 'close'" size="sm" />{{ server.serverName }}</span>
                         } @empty {
-                          <span class="small muted">No {{ lab.labType === vm ? 'Proxmox node' : 'Docker host' }} yet</span>
+                          <span class="small muted">No {{ lab.labType === vm || lab.labType === mixed ? 'Proxmox node' : 'Docker host' }} yet</span>
                         }
                       </div>
                     } @else {
@@ -123,6 +123,7 @@ export class LabListPage {
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
   protected readonly vm = LabType.VIRTUAL_MACHINE;
+  protected readonly mixed = LabType.MIXED;
 
   /** What each server can run; null while loading or when it could not be read. */
   private readonly availability = toSignal(inject(ServersService).availability().pipe(catchError(() => of(null))),
@@ -153,7 +154,7 @@ export class LabListPage {
   }
 
   protected typeLabel(lab: Lab): string {
-    return lab.labType === LabType.VIRTUAL_MACHINE ? 'Proxmox VM' : 'Docker Compose';
+    return lab.labType === LabType.MIXED ? 'VMs and containers' : lab.labType === LabType.VIRTUAL_MACHINE ? 'Proxmox VM' : 'Docker Compose';
   }
 
   protected updated(lab: Lab): string {

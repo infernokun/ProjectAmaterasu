@@ -48,14 +48,15 @@ public class LabTrackerLiveController {
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
                 .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
         currentUser.requireTrackerControl(labTracker);
-        if (labTracker.getLabStarted().getLabType() != LabType.DOCKER_COMPOSE || labTracker.getRemoteServer() == null) {
+        var server = LabTrackerService.dockerServerFor(labTracker, null);
+        LabType type = labTracker.getLabStarted().getLabType();
+        if (type != LabType.DOCKER_COMPOSE && type != LabType.MIXED || server == null) {
             throw new IllegalArgumentException("Only running Docker Compose labs have services to restart");
         }
         if (!labActionGuard.tryAcquire(labTrackerId)) {
             throw new IllegalStateException("Another action is already running for this lab");
         }
         try {
-            var server = labTracker.getRemoteServer();
             var result = dockerHosts.client(server).restart(labTracker, server, List.of(service));
             if (!result.isSuccess()) {
                 throw new IllegalStateException("Could not restart " + service + ": " + result.getError());

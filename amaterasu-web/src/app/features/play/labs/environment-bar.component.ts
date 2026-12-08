@@ -236,7 +236,7 @@ export class EnvironmentBarComponent {
 
   protected async startFresh(copy: EnvironmentCopy): Promise<void> {
     const name = this.environment().labName;
-    const what = this.vm() ? 'VMs' : 'containers';
+    const what = this.vm() ? 'VMs' : this.environment().labType === 'MIXED' ? 'VMs and containers' : 'containers';
     const choice = await firstValueFrom(this.confirm.open({
       title: `Start a fresh ${name} on ${copy.freshOn}?`,
       message: `${copy.label} is on ${copy.server}, which is offline. A fresh copy starts on ${copy.freshOn}, and progress in the old one is lost. `

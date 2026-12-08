@@ -3,12 +3,14 @@ package com.infernokun.amaterasu.models.entities.lab;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
+import com.infernokun.amaterasu.models.LabSegment;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.helper.DockerBastionConverter;
 import com.infernokun.amaterasu.models.helper.DockerServiceInfoConverter;
+import com.infernokun.amaterasu.models.helper.LabSegmentListConverter;
 import com.infernokun.amaterasu.models.helper.ProxmoxVMListConverter;
 import com.infernokun.amaterasu.models.helper.StringListConverter;
 import jakarta.persistence.*;
@@ -51,6 +53,15 @@ public class LabTracker extends StoredObject {
     @ManyToOne
     @JoinColumn(name = "remote_server_id")
     private RemoteServer remoteServer;
+    /** A mixed copy's Docker host; remoteServer is its Proxmox node. */
+    @ManyToOne
+    @JoinColumn(name = "peer_server_id")
+    private RemoteServer peerServer;
+    /** A mixed copy's networks shared between its VMs and containers. */
+    @Column(columnDefinition = "TEXT")
+    @Convert(converter = LabSegmentListConverter.class)
+    @Builder.Default
+    private List<LabSegment> segments = new ArrayList<>();
     /** The copy's login password (VMs, or a Docker bastion), AES encrypted. Only GET /api/lab-tracker/{id}/access reveals it. */
     @JsonIgnore
     @Column(columnDefinition = "TEXT")

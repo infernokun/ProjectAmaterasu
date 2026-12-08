@@ -220,6 +220,7 @@ public class SearchService {
             case DOCKER_COMPOSE -> "Docker Compose";
             case DOCKER_CONTAINER -> "Docker container";
             case VIRTUAL_MACHINE -> "Proxmox VM";
+            case MIXED -> "Proxmox VMs and Docker";
             case KUBERNETES -> "Kubernetes";
             default -> "Lab";
         };

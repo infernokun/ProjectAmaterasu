@@ -53,7 +53,8 @@ public class ConsoleController extends BaseController {
             throw new ResourceNotFoundException("VM " + vmid + " is not part of this lab");
         }
         RemoteServer server = tracker.getRemoteServer();
-        if ((tracker.getLabStarted() != null && tracker.getLabStarted().getLabType() != LabType.VIRTUAL_MACHINE)
+        if ((tracker.getLabStarted() != null && tracker.getLabStarted().getLabType() != LabType.VIRTUAL_MACHINE
+                && tracker.getLabStarted().getLabType() != LabType.MIXED)
                 || server == null || server.getServerType() != ServerType.PROXMOX) {
             return unavailable(HttpStatus.CONFLICT, "Consoles are only available for VMs on a Proxmox node.");
         }

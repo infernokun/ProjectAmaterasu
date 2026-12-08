@@ -17,7 +17,11 @@ export class LabTracker extends StoredObject {
   /** A Docker copy's published bastion; unset without one. */
   dockerBastion?: DockerBastion | null;
   remoteServer?: RemoteServer;
+  /** A mixed copy's Docker host; remoteServer is its Proxmox node. */
+  peerServer?: RemoteServer | null;
   bridges?: string[];
+  /** A mixed copy's networks shared between its VMs and containers. */
+  segments?: LabSegment[];
   /** The lab a shared copy runs for; unset for a team's copy. */
   roomId?: string | null;
   /** The copy every user without a team shares, in a lab run one copy per team. */
@@ -36,7 +40,9 @@ export class LabTracker extends StoredObject {
       this.vms = serverResult.vms ?? [];
       this.dockerBastion = serverResult.dockerBastion ?? null;
       this.remoteServer = serverResult.remoteServer;
+      this.peerServer = serverResult.peerServer ?? null;
       this.bridges = serverResult.bridges ?? [];
+      this.segments = serverResult.segments ?? [];
       this.roomId = serverResult.roomId ?? null;
       this.solo = !!serverResult.solo;
       this.pendingAction = serverResult.pendingAction ?? null;
@@ -64,4 +70,12 @@ export class LabTrackerServicesForm extends SimpleFormData {
     );
     this.questions.forEach((e) => (e.cb = updateResultsCB));
   }
+}
+
+/** One network a mixed copy shares: the templates' bridge, the compose network and the SDN vnet joining them. */
+export interface LabSegment {
+  bridge: string;
+  network: string;
+  vnet: string;
+  vni: number;
 }

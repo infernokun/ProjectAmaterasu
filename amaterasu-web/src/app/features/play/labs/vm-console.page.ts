@@ -14,7 +14,7 @@ import { LabLink, labConsoleLink, labDetailsLink } from './lab-address';
 import { ConsoleService } from './console.service';
 import { ConsoleState, disconnectReason, unavailableReason } from './console-state';
 import { LabAccessComponent } from './lab-access.component';
-import { isVm, labTypeLabel } from './lab-view';
+import { hasVms, labTypeLabel } from './lab-view';
 import { RFB_LOADER, RfbClient } from './novnc';
 
 const STATE_LOOK: Record<ConsoleState, { tone: StatusTone; label: string }> = {
@@ -154,7 +154,7 @@ export class VmConsolePage {
     if (!tracker) {
       return this.unavailable(this.loadError() || 'This lab could not be loaded.');
     }
-    if (!isVm(tracker.labStarted)) {
+    if (!hasVms(tracker.labStarted)) {
       return this.unavailable('Consoles are only for Proxmox VM labs. This lab runs containers.');
     }
     if (!this.vm()) {
