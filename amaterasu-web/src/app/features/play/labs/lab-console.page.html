@@ -1,7 +1,8 @@
 @if (tracker(); as t) {
   <header class="page-head">
     <div class="stack tight">
-      <div class="row"><span class="tag">{{ typeLabel() }}</span><app-status-badge [state]="state()" /></div>
+      <div class="row"><span class="tag">{{ typeLabel() }}</span><app-status-badge [state]="state()" />
+        <app-copy-lifetime [tracker]="t" [allowExtend]="!t.roomId || session.canRun()" (extended)="applyExtended($event)" /></div>
       <h1 class="h1">{{ t.labStarted?.name }}</h1>
       <div class="small muted row">
         <span>On <strong class="dim">{{ server()?.name ?? 'no server yet' }}</strong></span><span aria-hidden="true">·</span>
@@ -34,7 +35,7 @@
   </header>
 
   @if (state() === 'PAUSED') {
-    <div class="banner info"><app-icon name="pause" /><div>This lab is paused. {{ pauseHelp() }}. Resume to keep working.</div></div>
+    <div class="banner info"><app-icon name="pause" /><div>{{ t.autoPauseReason ? t.autoPauseReason + '.' : 'This lab is paused.' }} {{ pauseHelp() }}. Resume to keep working.</div></div>
   }
   @if (state() === 'FAILED') {
     <div class="banner bad"><app-icon name="alert" /><div>The last action on this lab failed. Check the logs, then start a fresh copy.</div></div>

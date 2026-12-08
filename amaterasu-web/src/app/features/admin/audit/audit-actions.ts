@@ -24,6 +24,7 @@ export const ACTION_GROUPS: ActionGroup[] = [
   },
   { key: 'scores', label: 'Points', actions: ['POINTS_AWARDED', 'FLAG_SOLVED'] },
   { key: 'servers', label: 'Servers', actions: ['SERVER_ADDED', 'SERVER_DELETED'] },
+  { key: 'announcements', label: 'Announcements', actions: ['ANNOUNCEMENT_POSTED', 'ANNOUNCEMENT_DELETED'] },
 ];
 
 export const TARGET_TYPES: { value: string; label: string }[] = [
@@ -36,6 +37,7 @@ export const TARGET_TYPES: { value: string; label: string }[] = [
   { value: 'CHALLENGE', label: 'Questions' },
   { value: 'SERVER', label: 'Servers' },
   { value: 'SESSION', label: 'Sessions' },
+  { value: 'ANNOUNCEMENT', label: 'Site-wide announcements' },
 ];
 
 const LABELS: Record<string, [string, StatusTone]> = {
@@ -71,6 +73,8 @@ const LABELS: Record<string, [string, StatusTone]> = {
   FLAG_SOLVED: ['Solved a question', 'active'],
   SERVER_ADDED: ['Added server', 'accent'],
   SERVER_DELETED: ['Deleted server', 'bad'],
+  ANNOUNCEMENT_POSTED: ['Posted announcement', 'accent'],
+  ANNOUNCEMENT_DELETED: ['Deleted announcement', 'off'],
 };
 
 /** A readable label and color for an action; unknown actions read as their words. */

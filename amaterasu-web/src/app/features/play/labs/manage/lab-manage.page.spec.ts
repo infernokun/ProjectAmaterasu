@@ -3,11 +3,14 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { MatDialog } from '@angular/material/dialog';
 import { provideRouter } from '@angular/router';
 import { Observable, Subject, of, throwError } from 'rxjs';
+import { AnnouncementsService } from '../../../../core/services/announcements.service';
 import { AuthService } from '../../../../services/auth.service';
 import { WebsocketService } from '../../../../services/websocket.service';
 import { ToastService } from '../../../../shared/services/toast.service';
 import { FakeAuthService } from '../../../../testing/fake-auth';
 import { AwardDialogComponent } from '../../../run/live/award-dialog.component';
+import { LabStatus } from '../../../../enums/lab-status.enum';
+import { PlayApiService } from '../../data/play-api.service';
 import { LabManageApi } from './lab-manage-api.service';
 import { LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, Submission, SubmissionPage } from './lab-manage.models';
 import { LabManagePage } from './lab-manage.page';
@@ -57,12 +60,13 @@ describe('LabManagePage', () => {
   const auth = new FakeAuthService();
 
   async function create(role = 'FACILITATOR',
-                        teams: Observable<LabTeamsView> = of({ roomName: 'Winter Range', teamCredit: 'SHARED_SOLVES' } as LabTeamsView)) {
+                        teams: Observable<LabTeamsView> = of({ roomName: 'Winter Range', teamCredit: 'SHARED_SOLVES' } as LabTeamsView),
+                        view: ManageOverview = overview) {
     auth.signIn({ id: 'f1', username: 'dkim' }, role);
     api = jasmine.createSpyObj<LabManageApi>('LabManageApi', ['teams', 'overview', 'submissions', 'players', 'player', 'questions',
       'activity']);
     api.teams.and.returnValue(teams);
-    api.overview.and.returnValue(of(overview));
+    api.overview.and.returnValue(of(view));
     api.submissions.and.returnValue(of(page));
     api.players.and.returnValue(of(players));
     api.player.and.returnValue(of(detail));
@@ -83,6 +87,8 @@ describe('LabManagePage', () => {
         { provide: MatDialog, useValue: dialog },
         { provide: ToastService, useValue: jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']) },
         { provide: WebsocketService, useValue: { getMessage: () => socket.asObservable() } },
+        { provide: PlayApiService, useValue: jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy']) },
+        { provide: AnnouncementsService, useValue: { list: () => of([]), post: jasmine.createSpy('post') } },
       ],
     });
     fixture = TestBed.createComponent(LabManagePage);
@@ -111,6 +117,21 @@ describe('LabManagePage', () => {
     expect(el().textContent).toContain('3 / 4');
     expect(el().textContent).toContain('Find the admin');
     expect(el().querySelector('app-points-chart')).not.toBeNull();
+  });
+
+  it('shows how long each running copy has, and why a paused one stopped', async () => {
+    const lab = { id: 'def1', name: 'Hunt', copyLifetimeMinutes: 60, extendMinutes: 15, maxExtensions: 1 };
+    const red = { id: 't1', labStatus: LabStatus.ACTIVE, labStarted: lab, extensionsUsed: 0,
+      expiresAt: new Date(Date.now() + 40 * 60_000).toISOString(), lastActivityAt: new Date().toISOString() };
+    const blue = { ...red, id: 't2', labStatus: LabStatus.PAUSED, expiresAt: null, autoPauseReason: 'Paused after 1 h' };
+    const copy = { teamId: null, solo: false, members: 2, server: 'pve-a', serverOnline: true, startsOn: 'pve-a' };
+    await create('FACILITATOR', undefined, { ...overview, environmentMode: 'PER_TEAM', copies: [
+      { ...copy, target: 'team:red', label: 'Red', status: 'RUNNING', trackerId: 't1', tracker: red },
+      { ...copy, target: 'team:blue', label: 'Blue', status: 'PAUSED', trackerId: 't2', tracker: blue },
+    ] });
+    const rows = [...el().querySelectorAll('.copy')].map(row => row.textContent!.replace(/\s+/g, ' ').trim());
+    expect(rows[0]).toContain('Pauses in 40 m');
+    expect(rows[1]).toContain('Paused after 1 h');
   });
 
   it('marks near misses in Submissions and gives credit for one', async () => {
@@ -215,6 +236,21 @@ describe('LabManagePage', () => {
     await new Promise(resolve => setTimeout(resolve, 900));
     await settle();
     expect(api.overview).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a compose box for this lab, with Everyone only for admins', async () => {
+    await create();
+    expect(el().querySelector('app-announcement-compose')).toBeNull();
+    button('Announce').click();
+    await settle();
+    expect(el().querySelector('app-announcement-compose textarea')!.getAttribute('placeholder')).toContain('Winter Range');
+    expect(el().querySelector('[aria-label="Send to"]')).toBeNull();
+
+    TestBed.resetTestingModule();
+    await create('ADMIN');
+    button('Announce').click();
+    await settle();
+    expect(el().querySelector('[aria-label="Send to"]')!.textContent).toContain('Everyone');
   });
 
   it('tells people who do not run the lab', async () => {

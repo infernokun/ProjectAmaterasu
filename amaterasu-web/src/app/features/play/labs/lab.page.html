@@ -1,4 +1,5 @@
 @if (overview(); as o) {
+  <app-announcements-strip [roomId]="o.room.id" [canManage]="o.room.canRun" [canManageAll]="session.isAdmin()" />
   @if (!whole()) {
     <header class="page-head lab-head">
       <div class="stack tight head-main">

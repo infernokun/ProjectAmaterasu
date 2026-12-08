@@ -6,7 +6,7 @@ import { ServerType } from '../../../enums/server-type.enum';
 import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
 import { CatalogLab, LabBuilderService } from './lab-builder.service';
-import { LabBuilderStore } from './lab-builder.store';
+import { LabBuilderStore, limitValue } from './lab-builder.store';
 
 const server = (id: string, type: ServerType, status: LabStatus | null = LabStatus.ACTIVE): Server => ({
   id, name: id, ipAddress: '10.0.0.1', port: 22, serverType: type, noNewLabs: false,
@@ -207,5 +207,38 @@ describe('LabBuilderStore', () => {
     await store.unpublish();
     expect(api.unpublish).toHaveBeenCalledWith('lab1');
     expect(store.published()).toBeFalse();
+  });
+
+  it('loads, edits and saves the copy lifetime with the rest of the environment', async () => {
+    const limits = { lifetimeMinutes: 60, idlePauseMinutes: null, extendMinutes: 15, maxExtensions: 2 };
+    api.lab.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001], copyLifetime: limits })));
+    api.update.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001] })));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init('lab1');
+    await flush();
+    expect(store.lifetime()).toEqual(limits);
+    expect(store.dirty()).toBeFalse();
+
+    store.setLifetime({ idlePauseMinutes: 30, maxExtensions: null });
+    expect(store.dirty()).toBeTrue();
+    await store.save();
+
+    expect(api.update.calls.mostRecent().args[1].copyLifetime)
+      .toEqual({ lifetimeMinutes: 60, idlePauseMinutes: 30, extendMinutes: 15, maxExtensions: null });
+  });
+
+  it('starts new environments without limits', async () => {
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init(null);
+    expect(store.lifetime()).toEqual({ lifetimeMinutes: null, idlePauseMinutes: null, extendMinutes: null, maxExtensions: null });
+  });
+
+  it('reads a typed limit: empty or below 1 is off, the rest whole and capped', () => {
+    expect(limitValue('', 100)).toBeNull();
+    expect(limitValue('0', 100)).toBeNull();
+    expect(limitValue('-4', 100)).toBeNull();
+    expect(limitValue('abc', 100)).toBeNull();
+    expect(limitValue('45.4', 100)).toBe(45);
+    expect(limitValue('500', 100)).toBe(100);
   });
 });

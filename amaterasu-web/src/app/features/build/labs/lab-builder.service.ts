@@ -19,7 +19,19 @@ export interface CatalogLab {
   vmIds: number[];
   createdBy: string | null;
   updatedAt: string | null;
+  /** How long copies run; every limit null when they run until someone pauses them. */
+  copyLifetime?: CopyLifetimeLimits;
 }
+
+/** In minutes, except maxExtensions; null is off. */
+export interface CopyLifetimeLimits {
+  lifetimeMinutes: number | null;
+  idlePauseMinutes: number | null;
+  extendMinutes: number | null;
+  maxExtensions: number | null;
+}
+
+export const NO_LIMITS: CopyLifetimeLimits = { lifetimeMinutes: null, idlePauseMinutes: null, extendMinutes: null, maxExtensions: null };
 
 export interface LabRequest {
   name: string;
@@ -29,6 +41,7 @@ export interface LabRequest {
   capacity: number;
   dockerFile?: string;
   vms?: number[];
+  copyLifetime?: CopyLifetimeLimits;
 }
 
 export interface VmTemplate {
@@ -165,5 +178,11 @@ function toLab(raw: any): CatalogLab {
     vmIds: raw.vmIds ?? [],
     createdBy: raw.createdBy ?? null,
     updatedAt: raw.updatedAt ?? null,
+    copyLifetime: {
+      lifetimeMinutes: raw.copyLifetimeMinutes ?? null,
+      idlePauseMinutes: raw.idlePauseMinutes ?? null,
+      extendMinutes: raw.extendMinutes ?? null,
+      maxExtensions: raw.maxExtensions ?? null,
+    },
   };
 }

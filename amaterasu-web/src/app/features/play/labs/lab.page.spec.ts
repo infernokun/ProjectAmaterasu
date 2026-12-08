@@ -5,6 +5,8 @@ import { Router, provideRouter, withComponentInputBinding, withRouterConfig } fr
 import { RouterTestingHarness } from '@angular/router/testing';
 import { Subject, of, throwError } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
+import { AnnouncementsService } from '../../../core/services/announcements.service';
+import { Announcement } from '../../../models/announcement.model';
 import { KEEP_SCROLL } from '../../../core/page';
 import { RoomsStore } from '../../../core/stores/rooms.store';
 import { AuthService } from '../../../services/auth.service';
@@ -25,9 +27,17 @@ const question = (id: string, title: string): ChallengeView => ({ id, title, cat
   maxAttempts: null, solves: 0, state: 'OPEN', releaseDate: null, expirationDate: null, description: 'Look', attachments: [], hints: [],
   attempts: 0, solved: false, solvedAt: null, solvedByTeammates: [] });
 
+let posted: Announcement[] = [];
+const announcements = { list: jasmine.createSpy('list').and.callFake(() => of(posted)) };
+
 describe('LabPage', () => {
   let fixture: ComponentFixture<LabPage>;
   let overview: RoomOverview;
+
+  beforeEach(() => {
+    posted = [];
+    announcements.list.calls.reset();
+  });
 
   afterEach(() => {
     try {
@@ -64,6 +74,7 @@ describe('LabPage', () => {
         { provide: PlayApiService, useValue: api },
         { provide: AuthService, useValue: auth },
         { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+        { provide: AnnouncementsService, useValue: announcements },
         { provide: RoomsStore, useValue: { setCurrentRoom: jasmine.createSpy('setCurrentRoom') } },
         { provide: LAB_SPLIT, useValue: signal(false) },
       ],
@@ -95,6 +106,19 @@ describe('LabPage', () => {
     await fixture.whenStable();
     expect(popup()!.querySelector('#ch-title')!.textContent).toContain('Find the log');
     expect(popup()!.querySelector('input#flag-in')).not.toBeNull();
+  });
+
+  it("shows the lab's announcements above everything, with no delete for players", async () => {
+    posted = [{ id: 'a1', roomId: 'r1', roomName: 'On Call', message: 'Break at **noon**', severity: 'INFO', authorUsername: 'sbell',
+      createdAt: new Date().toISOString() }];
+    await render();
+    await new Promise(resolve => setTimeout(resolve));
+    fixture.detectChanges();
+    expect(announcements.list).toHaveBeenCalledWith('r1');
+    const strip = el().querySelector('app-announcements-strip')!;
+    expect(strip.textContent).toContain('Break at noon');
+    expect(strip.compareDocumentPosition(el().querySelector('.lab-head')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(strip.querySelector('[aria-label="Delete this announcement for everyone"]')).toBeNull();
   });
 
   it('starts a player who has not scored on the scenario, and everyone else on the board', async () => {
@@ -255,6 +279,7 @@ describe('LabPage', () => {
         { provide: PlayApiService, useValue: api },
         { provide: AuthService, useValue: auth },
         { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+        { provide: AnnouncementsService, useValue: announcements },
         { provide: RoomsStore, useValue: { setCurrentRoom: jasmine.createSpy('setCurrentRoom') } },
         { provide: LAB_SPLIT, useValue: signal(false) },
       ],
@@ -302,6 +327,7 @@ describe('LabPage', () => {
           { provide: PlayApiService, useValue: api },
           { provide: AuthService, useValue: auth },
           { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+          { provide: AnnouncementsService, useValue: announcements },
           { provide: RoomsStore, useValue: { setCurrentRoom: jasmine.createSpy('setCurrentRoom') } },
           { provide: LAB_SPLIT, useValue: split },
         ],

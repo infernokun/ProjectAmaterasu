@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { MatDialog } from '@angular/material/dialog';
 import { Router, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -10,6 +10,7 @@ import { RoomsStore } from '../../../core/stores/rooms.store';
 import { SessionStore } from '../../../core/stores/session.store';
 import { ago, clock, signed } from '../../../shared/format';
 import { ToastService } from '../../../shared/services/toast.service';
+import { AnnouncementComposeComponent } from '../../../shared/ui/announcement-compose.component';
 import { DIALOG_DEFAULTS } from '../../../shared/ui/dialog';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
@@ -23,7 +24,7 @@ import { FeedFilter, LiveStore } from './live.store';
 @Component({
   selector: 'app-live-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, ManageControlsComponent],
+  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, ManageControlsComponent, AnnouncementComposeComponent],
   providers: [LiveStore],
   templateUrl: './live.page.html',
   styleUrl: './live.page.scss',
@@ -42,6 +43,7 @@ export class LivePage {
   readonly room = input<string>();
 
   protected readonly fmt = { ago, clock, signed };
+  protected readonly composing = signal(false);
   protected readonly filters: { value: FeedFilter; label: string }[] = [
     { value: 'all', label: 'All' }, { value: 'SOLVE', label: 'Solves' }, { value: 'HINT', label: 'Hints' }, { value: 'AWARD', label: 'Awards' },
   ];

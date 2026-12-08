@@ -2,6 +2,7 @@ import { computed, effect, inject, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from '@ngrx/signals';
 import { filter, firstValueFrom, forkJoin } from 'rxjs';
+import { announcementLink, isAnnouncementMessage } from '../../models/announcement.model';
 import { AppNotification } from '../../models/notification.model';
 import { WebsocketService } from '../../services/websocket.service';
 import { errorMessage } from '../http-error';
@@ -104,6 +105,15 @@ export const NotificationsStore = signalStore(
           patchState(store, { items: before, unread, error: errorMessage(error) ?? 'Notifications could not be marked read.' });
         }
       },
+      /** Drops notifications that point at `link`, such as a deleted announcement's. */
+      withdraw(link: string): void {
+        const gone = store.items().filter(item => item.link === link);
+        if (!gone.length) return;
+        patchState(store, {
+          items: store.items().filter(item => item.link !== link),
+          unread: Math.max(0, store.unread() - gone.filter(item => !item.readAt).length),
+        });
+      },
       reset(): void {
         patchState(store, initial);
       },
@@ -118,6 +128,9 @@ export const NotificationsStore = signalStore(
       socket.getMessage()
         .pipe(filter(isNotificationMessage), takeUntilDestroyed())
         .subscribe(message => store.receive(message.notification));
+      socket.getMessage()
+        .pipe(filter(isAnnouncementMessage), filter(message => message.action === 'removed'), takeUntilDestroyed())
+        .subscribe(message => store.withdraw(announcementLink(message.announcement.id)));
     },
   }),
 );

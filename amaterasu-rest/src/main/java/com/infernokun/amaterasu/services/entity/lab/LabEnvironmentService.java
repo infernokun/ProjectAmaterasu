@@ -90,7 +90,8 @@ public class LabEnvironmentService {
         if (!published) {
             note = environment.getName() + " is still a draft. Its authors publish it before it can start.";
         } else if (!canRun && status == EnvironmentStatus.PAUSED) {
-            note = PAUSED;
+            note = tracker != null && tracker.getAutoPauseReason() != null
+                    ? tracker.getAutoPauseReason() + ". An admin resumes this environment." : PAUSED;
         } else if (!canRun && (status == EnvironmentStatus.NOT_RUNNING || status == EnvironmentStatus.FAILED)) {
             note = NOT_RUNNING;
         }

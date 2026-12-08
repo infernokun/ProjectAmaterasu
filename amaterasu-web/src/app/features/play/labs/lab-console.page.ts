@@ -24,6 +24,7 @@ import { LabChallenge } from '../data/play.models';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabLink, labConsoleLink } from './lab-address';
+import { CopyLifetimeComponent } from './copy-lifetime.component';
 import { LabAccessComponent } from './lab-access.component';
 import { LabActionsService } from './lab-actions.service';
 import { LabFilesComponent } from './lab-files.component';
@@ -44,7 +45,7 @@ type Tab = 'units' | 'terminal' | 'logs' | 'files' | 'activity';
   selector: 'app-lab-console-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, IconComponent, MonoIdComponent, StatusBadgeComponent, EmptyStateComponent, SkeletonComponent,
-    LabLogsComponent, LabFilesComponent, LabAccessComponent, ServiceTerminalComponent],
+    LabLogsComponent, LabFilesComponent, LabAccessComponent, ServiceTerminalComponent, CopyLifetimeComponent],
   templateUrl: './lab-console.page.html',
   styleUrl: './lab-console.page.scss',
   host: { class: 'content' },
@@ -260,6 +261,14 @@ export class LabConsolePage {
   protected showLogs(service: string): void {
     this.logService.set(service);
     this.tab.set('logs');
+  }
+
+  protected applyExtended(updated: LabTracker): void {
+    if (updated.id && this.store.byId().has(updated.id)) {
+      this.store.upsert(updated);
+    } else {
+      this.fetched.set(updated);
+    }
   }
 
   protected async refresh(): Promise<void> {

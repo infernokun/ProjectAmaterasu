@@ -14,8 +14,8 @@ import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { address, serverHealth, serverKindLabel } from '../../admin/servers/server-health';
 import { Server, ServersService } from '../../admin/servers/servers.service';
 import { fitCell } from '../../admin/servers/availability';
-import { BuilderType, LabBuilderStore } from './lab-builder.store';
-import { CatalogLab } from './lab-builder.service';
+import { BuilderType, LabBuilderStore, MAX_EXTENSIONS, MAX_LIMIT_MINUTES, limitValue } from './lab-builder.store';
+import { CatalogLab, CopyLifetimeLimits } from './lab-builder.service';
 
 interface Step {
   label: string;
@@ -173,6 +173,17 @@ export class LabBuilderPage {
         { label: editing ? name || 'Untitled environment' : 'New environment' },
       ]));
     });
+  }
+
+  protected readonly maxMinutes = MAX_LIMIT_MINUTES;
+  protected readonly maxExtensions = MAX_EXTENSIONS;
+
+  /** Empty or 0 turns a limit off. */
+  protected setLimit(key: keyof CopyLifetimeLimits, event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const limit = limitValue(input.value, key === 'maxExtensions' ? MAX_EXTENSIONS : MAX_LIMIT_MINUTES);
+    input.value = limit === null ? '' : String(limit);
+    this.store.setLifetime({ [key]: limit });
   }
 
   protected value(event: Event): string {

@@ -73,7 +73,7 @@ public class ConsoleController extends BaseController {
             return unavailable(HttpStatus.BAD_GATEWAY, e.getMessage());
         }
 
-        String sessionId = consoleSessions.issue(currentUser.id(), server.getId(), vmid, ticket);
+        String sessionId = consoleSessions.issue(currentUser.id(), server.getId(), vmid, ticket, tracker.getId());
         return createSuccessResponse(new ConsoleSession(sessionId, "/socket-handler/console/" + sessionId,
                 ticket.ticket(), vmid, vm.getName()), "Console ready.");
     }

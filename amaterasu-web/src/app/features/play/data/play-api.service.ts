@@ -45,6 +45,11 @@ export class PlayApiService {
       { ...(target ? { target } : {}), ...(fresh ? { fresh } : {}) }));
   }
 
+  /** Pushes a copy's automatic pause back by its environment's extend step; returns the copy as a raw tracker. */
+  extendCopy(trackerId: string): Observable<unknown> {
+    return this.data(this.http.post<ApiResponse<unknown>>(this.url(`/lab-tracker/${trackerId}/extend`), {}));
+  }
+
   /** A lab file's bytes; the API needs the bearer token, so it is fetched rather than linked. */
   downloadFile(roomId: string, fileId: string): Observable<Blob> {
     return this.http.get(this.url(`/room/${roomId}/files/${fileId}`), { responseType: 'blob' });

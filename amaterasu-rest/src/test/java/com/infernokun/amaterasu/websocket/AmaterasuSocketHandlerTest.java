@@ -2,14 +2,18 @@ package com.infernokun.amaterasu.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.infernokun.amaterasu.models.entities.Announcement;
 import com.infernokun.amaterasu.models.entities.Notification;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.User;
+import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.models.enums.AnnouncementSeverity;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.services.announcement.AnnouncementService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -210,5 +214,38 @@ class AmaterasuSocketHandlerTest {
         handler.onLabTrackerChanged(LabTrackerChangedEvent.updated(tracker(red)));
 
         verify(session, never()).sendMessage(any());
+    }
+
+    @Test
+    void sendsAnnouncementsToTheirAudienceOnly() throws Exception {
+        user("member-red", Role.MEMBER, red, false);
+        user("facilitator", Role.FACILITATOR, null, false);
+        user("disabled-red", Role.MEMBER, red, true);
+        WebSocketSession member = connect("member-red");
+        WebSocketSession facilitator = connect("facilitator");
+        WebSocketSession disabled = connect("disabled-red");
+        Room draft = Room.builder().name("Winter Range").published(false)
+                .facilitators(new java.util.ArrayList<>(List.of("facilitator"))).build();
+        draft.setId("room1");
+        Announcement announcement = Announcement.builder().id("a1").roomId("room1").roomName("Winter Range")
+                .message("Break at **noon**").severity(AnnouncementSeverity.IMPORTANT).authorId("facilitator")
+                .authorUsername("facilitator").createdAt(java.time.Instant.parse("2026-12-08T10:00:00Z")).build();
+
+        handler.onAnnouncement(new AnnouncementEvent(announcement, false, AnnouncementService.audienceOf(draft)));
+
+        JsonNode payload = sentTo(facilitator);
+        assertThat(payload.get("type").asText()).isEqualTo("announcement");
+        assertThat(payload.get("action").asText()).isEqualTo("posted");
+        assertThat(payload.get("announcement").get("message").asText()).isEqualTo("Break at **noon**");
+        assertThat(payload.get("announcement").get("severity").asText()).isEqualTo("IMPORTANT");
+        assertThat(payload.get("announcement").get("createdAt").asText()).isEqualTo("2026-12-08T10:00:00Z");
+        assertThat(payload.get("announcement").has("authorId")).isFalse();
+        verify(member, never()).sendMessage(any());
+
+        draft.setPublished(true);
+        handler.onAnnouncement(new AnnouncementEvent(announcement, true, AnnouncementService.audienceOf(draft)));
+
+        assertThat(sentTo(member).get("action").asText()).isEqualTo("removed");
+        verify(disabled, never()).sendMessage(any());
     }
 }

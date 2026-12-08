@@ -110,4 +110,19 @@ class ConsoleRelayHandlerTest {
         assertThat(status.getValue().getCode()).isEqualTo(ConsoleRelayHandler.CLOSE_UPSTREAM);
         assertThat(status.getValue().getReason()).contains("pve-a");
     }
+
+    @Test
+    void keystrokesCountAsActivityInTheConsolesCopy() throws Exception {
+        List<String> touched = new java.util.ArrayList<>();
+        RemoteServerService servers = mock(RemoteServerService.class);
+        when(servers.findServerById("server-1")).thenReturn(server);
+        ConsoleRelayHandler relay = new ConsoleRelayHandler(sessions, servers, connector, touched::add);
+        when(connector.connect(eq(server), eq(101), eq(ticket), any())).thenReturn(new CompletableFuture<>());
+        WebSocketSession alice = browser("alice", sessions.issue("alice", "server-1", 101, ticket, "copy-1"));
+        relay.afterConnectionEstablished(alice);
+
+        relay.handleBinaryMessage(alice, new BinaryMessage(new byte[]{1, 2}));
+
+        assertThat(touched).containsExactly("copy-1");
+    }
 }

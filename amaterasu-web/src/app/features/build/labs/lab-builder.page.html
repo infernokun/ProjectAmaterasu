@@ -90,6 +90,37 @@
         </label>
       </section>
 
+      <section class="card stack" aria-labelledby="life-h">
+        <div>
+          <h2 class="h2" id="life-h">Copy lifetime</h2>
+          <div class="small muted">Optional. A copy that reaches a limit is paused: VMs shut down and containers stop, and its progress is kept until someone resumes it.</div>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span class="label">Pause after (minutes)</span>
+            <input class="input num" type="number" min="1" [max]="maxMinutes" placeholder="No limit" name="lifetimeMinutes"
+                   [value]="store.lifetime().lifetimeMinutes ?? ''" (change)="setLimit('lifetimeMinutes', $event)">
+            <span class="help">Counted from each start or resume</span>
+          </label>
+          <label class="field"><span class="label">Pause when idle for (minutes)</span>
+            <input class="input num" type="number" min="1" [max]="maxMinutes" placeholder="Never" name="idlePauseMinutes"
+                   [value]="store.lifetime().idlePauseMinutes ?? ''" (change)="setLimit('idlePauseMinutes', $event)">
+            <span class="help">No answers and no console or terminal use for this long</span>
+          </label>
+          <label class="field"><span class="label">Extend adds (minutes)</span>
+            <input class="input num" type="number" min="1" [max]="maxMinutes" placeholder="No Extend" name="extendMinutes"
+                   [disabled]="!store.lifetime().lifetimeMinutes"
+                   [value]="store.lifetime().extendMinutes ?? ''" (change)="setLimit('extendMinutes', $event)">
+            <span class="help">Players see Extend when 15 minutes or less are left</span>
+          </label>
+          <label class="field"><span class="label">Extends per run</span>
+            <input class="input num" type="number" min="1" [max]="maxExtensions" placeholder="None" name="maxExtensions"
+                   [disabled]="!store.lifetime().lifetimeMinutes"
+                   [value]="store.lifetime().maxExtensions ?? ''" (change)="setLimit('maxExtensions', $event)">
+            <span class="help">Given back when the copy starts fresh</span>
+          </label>
+        </div>
+      </section>
+
       @if (store.hasCompose()) {
         <section class="card flush" aria-labelledby="src-h">
           <div class="card-head">
