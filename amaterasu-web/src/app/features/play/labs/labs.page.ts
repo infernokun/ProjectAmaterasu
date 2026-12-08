@@ -5,6 +5,7 @@ import { filter, firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
 import { roomActivity } from '../../../core/room-activity';
 import { isLabTrackerMessage } from '../../../core/stores/lab-trackers.store';
+import { PreferencesStore } from '../../../core/theme/preferences.store';
 import { RoomsStore } from '../../../core/stores/rooms.store';
 import { SessionStore } from '../../../core/stores/session.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
@@ -44,8 +45,19 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
     } @else if (error()) {
       <div class="banner bad" role="alert"><app-icon name="alert" /><div class="grow row between"><span>{{ error() }}</span><button type="button" class="btn sm" (click)="load()">Try again</button></div></div>
     } @else {
-      <div class="grid wide">
-        @for (card of visible(); track card.id) {
+      @for (group of groups(); track group.key) {
+      @let folded = preferences.isCollapsed()('labs:' + group.key);
+      <section class="lab-group" [attr.aria-labelledby]="'lg-' + group.key">
+        <button type="button" class="group-toggle" [attr.aria-expanded]="!folded" [attr.aria-controls]="'lg-body-' + group.key"
+                (click)="preferences.toggleCollapsed('labs:' + group.key)">
+          <app-icon name="chevronRight" size="sm" class="chev" [class.open]="!folded" />
+          <h2 class="h2" [id]="'lg-' + group.key">{{ group.label }}</h2>
+          <span class="count">{{ group.cards.length }}</span>
+          <span class="small muted">{{ group.help }}</span>
+        </button>
+        @if (!folded) {
+      <div class="grid wide" [id]="'lg-body-' + group.key">
+        @for (card of group.cards; track card.id) {
           <article class="card stack lab" [attr.aria-label]="card.name">
             <div class="row badges">
               @if (card.view.meta; as meta) {
@@ -94,6 +106,9 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
           </article>
         }
       </div>
+        }
+      </section>
+      }
       @if (!visible().length) {
         <section class="card">
           <app-empty-state icon="flask" [title]="query() ? 'No labs match' : 'No labs yet'"
@@ -111,6 +126,14 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
     .summary { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .badges { gap: 6px; }
     .grow-space { flex: 1 1 auto; }
+    .lab-group { display: flex; flex-direction: column; gap: 12px; }
+    .group-toggle { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; border: 0; background: transparent;
+      color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+    .group-toggle .h2 { margin: 0; }
+    .group-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+    .chev { align-self: center; color: var(--text-3); transition: transform .15s; }
+    .chev.open { transform: rotate(90deg); }
+    .count { font-size: var(--fs-sm); color: var(--text-2); background: var(--surface-2); border-radius: 999px; padding: 1px 8px; }
   `,
   host: { class: 'content' },
 })
@@ -127,6 +150,7 @@ export class LabsPage {
   protected readonly query = signal('');
   protected readonly busy = signal('');
   protected readonly fmt = { points };
+  protected readonly preferences = inject(PreferencesStore);
 
   protected readonly visible = computed(() => {
     const query = this.query().trim().toLowerCase();
@@ -140,6 +164,24 @@ export class LabsPage {
           pct: card.questionCount ? Math.round((card.solved / card.questionCount) * 100) : 0,
         },
       }));
+  });
+
+  /** Running or paused (and labs with nothing to run) first, then not running, then failed; empty groups hide. */
+  protected readonly groups = computed(() => {
+    const of = (card: ReturnType<typeof this.visible>[number]) => {
+      const status = card.view.status;
+      if (status === 'FAILED') return 'failed';
+      if (!status || status === 'RUNNING' || status === 'STARTING' || status === 'PAUSED') return 'active';
+      return 'idle';
+    };
+    const sections = [
+      { key: 'active', label: 'Active', help: 'Running, starting or paused, and labs with nothing to run' },
+      { key: 'idle', label: 'Not running', help: 'An admin starts these' },
+      { key: 'failed', label: 'Failed', help: 'The last action on these failed' },
+    ];
+    return sections
+      .map(section => ({ ...section, cards: this.visible().filter(card => of(card) === section.key) }))
+      .filter(section => section.cards.length > 0);
   });
 
   constructor() {

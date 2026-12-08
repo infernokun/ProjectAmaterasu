@@ -14,15 +14,17 @@ import { ThemePickerComponent } from '../../shared/ui/theme-picker.component';
 import { DensityPickerComponent } from '../../shared/ui/density-picker.component';
 import { AccountSession } from './account.service';
 import { AccountStore } from './account.store';
+import { PreferencesSettingComponent } from './preferences-setting.component';
 import { deviceName } from './user-agent';
 
-type Section = 'profile' | 'password' | 'sessions' | 'appearance';
+type Section = 'profile' | 'password' | 'sessions' | 'appearance' | 'preferences';
 
 const SECTIONS: { key: Section; label: string; icon: IconName }[] = [
   { key: 'profile', label: 'Profile', icon: 'user' },
   { key: 'password', label: 'Password', icon: 'lock' },
   { key: 'sessions', label: 'Sessions', icon: 'monitor' },
   { key: 'appearance', label: 'Appearance', icon: 'moon' },
+  { key: 'preferences', label: 'Preferences', icon: 'flag' },
 ];
 
 interface Capability {
@@ -33,7 +35,7 @@ interface Capability {
 @Component({
   selector: 'app-account',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, SkeletonComponent, ThemePickerComponent, DensityPickerComponent],
+  imports: [IconComponent, SkeletonComponent, ThemePickerComponent, DensityPickerComponent, PreferencesSettingComponent],
   providers: [AccountStore],
   templateUrl: './account.page.html',
   styles: `

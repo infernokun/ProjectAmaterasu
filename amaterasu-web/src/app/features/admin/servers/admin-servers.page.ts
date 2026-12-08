@@ -18,10 +18,13 @@ import { MoveLabData, MoveLabDialogComponent } from './move-lab-dialog';
 import { Deployment, DockerImage, ServerSettings } from './servers.service';
 import { address, agentLine, imageSize, osLine, sentence, serverHealth, serverKindLabel } from './server-health';
 import { ServerCard, ServersStore } from './servers.store';
-import { EnvironmentFitView, ServerAvailability, capacityLine, fitCell, relevant } from './availability';
+import { EnvironmentFitView, ServerAvailability, capacityLine, fitCell } from './availability';
+import { PreferencesStore } from '../../../core/theme/preferences.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { ENVIRONMENT_STATUS_META, environmentStatus } from '../../play/labs/environment-status';
 
+/** Rows per page of a host's images. */
+const IMAGES_PER_PAGE = 15;
 const REFRESH_MS = 60_000;
 
 @Component({
@@ -43,13 +46,17 @@ const REFRESH_MS = 60_000;
     .matrix .off { color: var(--off); }
     .name { font-weight: 500; color: var(--text); text-decoration: none; }
     .name:hover { text-decoration: underline; }
-    .envs { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; padding: 16px 18px; }
-    .env-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-    .env-row { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
-    .env-row .mono { overflow-wrap: anywhere; }
-    .ok-i { color: var(--ok); margin-top: 2px; }
-    .bad-i { color: var(--bad); margin-top: 2px; }
-    .running-h { padding: 8px 18px 0; }
+    .fold { display: flex; align-items: flex-start; gap: 8px; border: 0; background: none; padding: 0; font: inherit;
+      color: var(--text); text-align: left; cursor: pointer; flex: 1; min-width: 0; }
+    .fold > span { display: flex; flex-direction: column; gap: 2px; }
+    .fold .h2 { margin: 0; }
+    .fold:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+    .chev { margin-top: 4px; color: var(--text-3); transition: transform .15s; flex: none; }
+    .chev.open { transform: rotate(90deg); }
+    .detail-tabs { padding: 0 18px; border-bottom: 1px solid var(--border); }
+    .images-bar { gap: 10px; align-items: center; padding: 12px 18px; }
+    .images-bar .search { flex: 1 1 240px; max-width: 340px; margin: 0; }
+    .grow { flex: 1; }
     .nowrap { flex-wrap: nowrap; }
   `,
   host: { class: 'content' },
@@ -109,6 +116,14 @@ export class AdminServersPage {
   readonly serverParam = input<string>(undefined, { alias: 'server' });
 
   constructor() {
+    effect(() => {
+      this.store.selected()?.server?.id;
+      untracked(() => {
+        this.detailTab.set('running');
+        this.imageQuery.set('');
+        this.imageIndex.set(0);
+      });
+    });
     this.store.load();
     this.store.loadAvailability();
     effect(() => {
@@ -136,17 +151,37 @@ export class AdminServersPage {
     return fitCell(fit, server);
   }
 
-  /** The environments of this server's kind that can start here. */
-  protected canRun(server: ServerAvailability): EnvironmentFitView[] {
-    return relevant(server).filter(fit => fit.fit === 'READY');
+  protected readonly preferences = inject(PreferencesStore);
+  /** What the selected server's details show; back to Running here when another server is picked. */
+  protected readonly detailTab = signal<'running' | 'images'>('running');
+  protected readonly imageQuery = signal('');
+  private readonly imageIndex = signal(0);
+
+  /** One page of the selected host's images, filtered by name or by the environments using them. */
+  protected readonly imagePage = computed(() => {
+    const words = this.imageQuery().trim().toLowerCase();
+    const all = (this.store.images() ?? []).filter(image => !words
+      || `${this.imageName(image)} ${this.usedBy(image)}`.toLowerCase().includes(words));
+    const pages = Math.max(1, Math.ceil(all.length / IMAGES_PER_PAGE));
+    const index = Math.min(this.imageIndex(), pages - 1);
+    const items = all.slice(index * IMAGES_PER_PAGE, (index + 1) * IMAGES_PER_PAGE);
+    return { items, index, pages, total: all.length, from: all.length ? index * IMAGES_PER_PAGE + 1 : 0, to: index * IMAGES_PER_PAGE + items.length };
+  });
+
+  /** The folded table in one line: how many environments can start somewhere. */
+  protected readonly matrixSummary = computed(() => {
+    const rows = this.store.matrix();
+    const ready = rows.filter(row => row.cells.some(entry => entry.fit.fit === 'READY')).length;
+    return rows.length ? `${ready} of ${rows.length} environments can start on at least one server` : 'No environments yet';
+  });
+
+  protected setImageQuery(query: string): void {
+    this.imageQuery.set(query);
+    this.imageIndex.set(0);
   }
 
-  protected cannotRun(server: ServerAvailability): EnvironmentFitView[] {
-    return relevant(server).filter(fit => fit.fit !== 'READY');
-  }
-
-  protected templateLine(fit: EnvironmentFitView): string {
-    return fit.templates.length ? fit.templates.map(t => `${t.name} ${t.vmid}`).join(' · ') : (fit.images ?? []).join(' · ');
+  protected pageImages(step: number): void {
+    this.imageIndex.set(Math.max(0, this.imagePage().index + step));
   }
 
   protected agentLine(card: ServerCard): string {

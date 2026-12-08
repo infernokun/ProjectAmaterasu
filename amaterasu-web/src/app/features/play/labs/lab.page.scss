@@ -292,6 +292,12 @@
   align-items: center;
 }
 
+.scenario-pick {
+  align-self: flex-start;
+
+  button { display: inline-flex; align-items: center; gap: 6px; }
+}
+
 .admin-scenario {
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   font-size: 15px;

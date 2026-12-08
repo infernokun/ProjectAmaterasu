@@ -92,6 +92,15 @@ code, kbd, pre, samp {
   }
 }
 
+// Account > Preferences > Reduce motion: no transitions or animations anywhere, spinners included
+html[data-motion='reduce'] *,
+html[data-motion='reduce'] *::before,
+html[data-motion='reduce'] *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}
+
 @media (max-width: 959.98px) {
   .content {
     padding: 20px 16px 40px;

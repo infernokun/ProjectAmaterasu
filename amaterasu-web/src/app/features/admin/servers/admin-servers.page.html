@@ -59,15 +59,20 @@
     }
   </div>
 
+  @let matrixFolded = preferences.isCollapsed()('servers:matrix');
   <section class="card flush" aria-labelledby="where-h">
     <div class="card-head">
-      <div>
-        <h2 class="h2" id="where-h">What runs where</h2>
-        <div class="small muted">Which environments can start on each server. A VM environment needs every one of its templates on the node, a compose environment every one of its images on the host (hosts never pull); new copies start on a server marked Ready.</div>
-      </div>
+      <button type="button" class="fold" [attr.aria-expanded]="!matrixFolded" (click)="preferences.toggleCollapsed('servers:matrix')">
+        <app-icon name="chevronRight" size="sm" class="chev" [class.open]="!matrixFolded" />
+        <span>
+          <h2 class="h2" id="where-h">What runs where</h2>
+          <span class="small muted">{{ matrixFolded ? matrixSummary() : 'Which environments can start on each server: every template on the node, or every image on the host (hosts never pull). New copies start on a server marked Ready.' }}</span>
+        </span>
+      </button>
       <button type="button" class="btn sm" (click)="store.loadAvailability()"><app-icon name="refresh" size="sm" />Recheck</button>
     </div>
-    @if (store.availabilityError(); as error) {
+    @if (matrixFolded) {
+    } @else if (store.availabilityError(); as error) {
       <div class="detail-banner"><div class="banner bad" role="alert"><app-icon name="alert" /><div class="grow">{{ error }}</div></div></div>
     } @else if (store.availability() === null) {
       <div class="card-body"><app-skeleton variant="rows" [count]="3" label="Checking what each server can run" /></div>
@@ -177,46 +182,16 @@
           </div>
         </div>
       }
-      @if (card.availability; as fits) {
-        @if (canRun(fits); as ready) {
-          @if (cannotRun(fits); as notReady) {
-            <div class="envs" aria-label="Environments on this server">
-              <div class="env-col">
-                <div class="nav-label">Can run here ({{ ready.length }})</div>
-                @for (fit of ready; track fit.labId) {
-                  <div class="env-row">
-                    <app-icon name="check" size="sm" class="ok-i" />
-                    <div class="stack tight grow">
-                      <a class="name" [routerLink]="['/build/environments', fit.labId]">{{ fit.labName }}</a>
-                      @if (fit.templates.length) {
-                        <span class="small muted mono">{{ templateLine(fit) }}</span>
-                      }
-                    </div>
-                  </div>
-                } @empty {
-                  <div class="small muted">{{ fits.online ? 'Nothing yet.' : 'Offline, so nothing can be checked.' }}</div>
-                }
-              </div>
-              <div class="env-col">
-                <div class="nav-label">Can't run here ({{ notReady.length }})</div>
-                @for (fit of notReady; track fit.labId) {
-                  <div class="env-row">
-                    <app-icon name="close" size="sm" class="bad-i" />
-                    <div class="stack tight grow">
-                      <a class="name" [routerLink]="['/build/environments', fit.labId]">{{ fit.labName }}</a>
-                      <span class="small muted">{{ cell(fit, fits).detail }}</span>
-                    </div>
-                  </div>
-                } @empty {
-                  <div class="small muted">Everything of this kind can start here.</div>
-                }
-              </div>
-            </div>
-          }
+      <nav class="tabs detail-tabs" aria-label="Server details">
+        <button type="button" class="tab" [class.on]="detailTab() === 'running'" [attr.aria-pressed]="detailTab() === 'running'"
+                (click)="detailTab.set('running')">Running here<span class="nav-count">{{ card.labs.length }}</span></button>
+        @if (card.server.serverType === 'DOCKER_HOST') {
+          <button type="button" class="tab" [class.on]="detailTab() === 'images'" [attr.aria-pressed]="detailTab() === 'images'"
+                  (click)="detailTab.set('images')">Images
+            @if (store.imagesFor() === card.server.id && store.images()) {<span class="nav-count">{{ store.images()!.length }}</span>}</button>
         }
-      }
-      @if (card.server.serverType === 'DOCKER_HOST') {
-        <div class="nav-label running-h">Images on this host{{ store.imagesFor() === card.server.id && store.images() ? ' (' + store.images()!.length + ')' : '' }}</div>
+      </nav>
+      @if (card.server.serverType === 'DOCKER_HOST' && detailTab() === 'images') {
         @if (!card.health.online) {
           <div class="empty">{{ card.server.name }} is offline, so its images can't be listed.</div>
         } @else if (store.imagesFor() === card.server.id && store.imagesError(); as error) {
@@ -227,11 +202,19 @@
         } @else if (!store.images()!.length) {
           <div class="empty">No images loaded. Hosts never pull: load each lab's images with docker load.</div>
         } @else {
+          <div class="row images-bar">
+            <label class="search"><app-icon name="search" size="sm" />
+              <input type="search" placeholder="Find an image or environment" aria-label="Find an image" [value]="imageQuery()" (input)="setImageQuery($any($event.target).value)"></label>
+            <span class="small muted">{{ imagePage().from }}–{{ imagePage().to }} of {{ imagePage().total }}</span>
+            <span class="grow"></span>
+            <button type="button" class="btn sm" [disabled]="imagePage().index === 0" (click)="pageImages(-1)" aria-label="Previous images"><app-icon name="chevronLeft" size="sm" /></button>
+            <button type="button" class="btn sm" [disabled]="imagePage().index >= imagePage().pages - 1" (click)="pageImages(1)" aria-label="Next images"><app-icon name="chevronRight" size="sm" /></button>
+          </div>
           <div class="table-wrap">
             <table class="t">
               <thead><tr><th>Image</th><th class="r">Size</th><th>Used by</th></tr></thead>
               <tbody>
-                @for (image of store.images()!; track image.id) {
+                @for (image of imagePage().items; track image.id) {
                   <tr>
                     <td class="mono small" [title]="image.id">{{ imageName(image) }}</td>
                     <td class="r num dim">{{ imageSize(image.size) }}</td>
@@ -243,7 +226,7 @@
           </div>
         }
       }
-      <div class="nav-label running-h">Running here now</div>
+      @if (detailTab() === 'running') {
       @if (card.labs.length) {
         <div class="table-wrap">
           <table class="t">
@@ -269,6 +252,7 @@
         </div>
       } @else {
         <div class="empty">No team labs are deployed on {{ card.server.name }}.</div>
+      }
       }
     </section>
   }

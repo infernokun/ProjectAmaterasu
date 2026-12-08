@@ -56,8 +56,14 @@
 
         @switch (shown()) {
           @case ('scenario') {
-            <app-scenario-card [scenario]="o.room.scenario" [environment]="o.environment" [canSeeLogin]="true" />
+            <!-- Staff switch between what players read and their own notes, in the same space -->
             @if (o.room.adminScenario) {
+              <div class="seg scenario-pick" role="group" aria-label="Which scenario">
+                <button type="button" [class.on]="!adminView()" [attr.aria-pressed]="!adminView()" (click)="adminView.set(false)">Player scenario</button>
+                <button type="button" [class.on]="adminView()" [attr.aria-pressed]="adminView()" (click)="adminView.set(true)"><app-icon name="lock" size="sm" />Admin scenario</button>
+              </div>
+            }
+            @if (o.room.adminScenario && adminView()) {
               <section class="card stack tight admin-scenario" aria-labelledby="admin-scenario-h">
                 <div class="row between">
                   <h2 class="h2 row" id="admin-scenario-h"><app-icon name="lock" size="sm" />Admin scenario</h2>
@@ -65,6 +71,8 @@
                 </div>
                 <app-lab-markdown [source]="o.room.adminScenario" [environment]="o.environment" [canSeeLogin]="true" />
               </section>
+            } @else {
+              <app-scenario-card [scenario]="o.room.scenario" [environment]="o.environment" [canSeeLogin]="true" />
             }
           }
           @case ('files') {

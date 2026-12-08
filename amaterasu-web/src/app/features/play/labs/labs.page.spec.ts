@@ -48,6 +48,32 @@ describe('LabsPage', () => {
   const el = () => fixture.nativeElement as HTMLElement;
   const labelsIn = (name: string) => [...el().querySelectorAll(`article[aria-label="${name}"] .btn`)].map(b => b.textContent!.trim());
 
+  it('groups labs into Active, Not running and Failed, and remembers a folded group', async () => {
+    localStorage.removeItem('amaterasu.preferences');
+    localStorage.removeItem('amaterasu.preferences.u1');
+    const running = card('r', 'SHARED', false);
+    running.environment = { ...running.environment!, status: 'RUNNING', trackerId: 't1', tracker: { id: 't1', labStatus: 'ACTIVE' } };
+    const failed = card('f', 'SHARED', false);
+    failed.environment = { ...failed.environment!, status: 'FAILED', trackerId: 't2', tracker: { id: 't2', labStatus: 'FAILED' } };
+    await render([card('n', 'SHARED', false), running, failed, card('c', 'NONE', false)]);
+    const groups = () => [...el().querySelectorAll('.lab-group')].map(g => ({
+      name: g.querySelector('h2')!.textContent!.trim(), labs: [...g.querySelectorAll('article')].map(a => a.getAttribute('aria-label')),
+    }));
+    expect(groups()).toEqual([
+      { name: 'Active', labs: ['Lab r', 'Lab c'] },
+      { name: 'Not running', labs: ['Lab n'] },
+      { name: 'Failed', labs: ['Lab f'] },
+    ]);
+    const failedToggle = [...el().querySelectorAll<HTMLButtonElement>('.group-toggle')].find(b => b.textContent!.includes('Failed'))!;
+    failedToggle.click();
+    fixture.detectChanges();
+    expect(failedToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(groups()[2].labs).toEqual([]);
+    expect(JSON.parse(localStorage.getItem('amaterasu.preferences.u1')!).collapsed).toEqual({ 'labs:failed': true });
+    localStorage.removeItem('amaterasu.preferences');
+    localStorage.removeItem('amaterasu.preferences.u1');
+  });
+
   it('gives members Open lab and Scoreboard only: no Join and no lifecycle controls', async () => {
     await render([card('a', 'SHARED', false), card('b', 'PER_TEAM', false), card('c', 'NONE', false)]);
     for (const name of ['Lab a', 'Lab b', 'Lab c']) {
