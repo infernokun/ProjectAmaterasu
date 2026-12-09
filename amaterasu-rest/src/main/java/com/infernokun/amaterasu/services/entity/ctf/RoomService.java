@@ -65,6 +65,7 @@ public class RoomService {
     public Room saveRoom(Room room) { return roomRepository.save(room); }
 
     public List<Room> saveRooms(List<Room> rooms) {
+        rooms.forEach(room -> room.setCategories(RoomCategories.normalize(room.getCategories())));
         return roomRepository.saveAll(rooms);
     }
 

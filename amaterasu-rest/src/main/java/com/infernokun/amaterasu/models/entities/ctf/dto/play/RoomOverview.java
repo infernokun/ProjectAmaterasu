@@ -31,6 +31,7 @@ public record RoomOverview(
      * correct for the viewer's clock.
      */
     public record RoomInfo(String id, String name, String surroundTag, String creator, List<String> facilitators,
+                           List<String> categories,
                            String scenario, EnvironmentMode environmentMode, boolean canRun, TeamCredit teamCredit,
                            TeamMode teamMode, @JsonInclude(JsonInclude.Include.NON_NULL) String adminScenario,
                            LabPhase phase,

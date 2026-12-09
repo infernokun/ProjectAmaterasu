@@ -23,6 +23,7 @@ import { DIFFICULTIES, wrapperParts } from './difficulties';
 import { ChallengeFormComponent } from './challenge-form.component';
 import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from './scenario-field.component';
 import { LabRulesFieldsComponent } from './lab-rules-fields.component';
+import { CategoriesFieldComponent } from './categories-field.component';
 import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem } from './lab-rules';
 
 export { DIFFICULTIES, wrapperParts } from './difficulties';
@@ -32,7 +33,7 @@ export { DIFFICULTIES, wrapperParts } from './difficulties';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, CdkDropList, CdkDrag, CdkDragHandle, CdkDragPlaceholder, MatMenuModule, IconComponent,
     EmptyStateComponent, SkeletonComponent, MarkdownComponent, LabBuilderPage, ScenarioCardComponent, ChallengeFormComponent,
-    ScenarioFieldComponent, LabRulesFieldsComponent],
+    ScenarioFieldComponent, LabRulesFieldsComponent, CategoriesFieldComponent],
   providers: [RoomEditorStore],
   templateUrl: './room-editor.page.html',
   styleUrl: './room-editor.page.scss',
@@ -79,6 +80,7 @@ export class RoomEditorPage {
   protected readonly scenario = linkedSignal(() => this.store.room()?.scenario ?? '');
   protected readonly adminScenario = linkedSignal(() => this.store.room()?.adminScenario ?? '');
   protected readonly adminScenarioHelp = ADMIN_SCENARIO_HELP;
+  protected readonly categories = linkedSignal<string[]>(() => this.store.room()?.categories ?? []);
   protected readonly envMode = linkedSignal<EnvironmentMode>(() => this.store.room()?.environmentMode ?? 'NONE');
   protected readonly envId = linkedSignal(() => this.store.room()?.environmentId ?? '');
   protected readonly teamCredit = linkedSignal<TeamCredit>(() => this.store.room()?.teamCredit ?? 'SEE_TEAMMATES');
@@ -90,7 +92,8 @@ export class RoomEditorPage {
       || this.scenario().trim() !== room.scenario.trim() || this.adminScenario().trim() !== room.adminScenario.trim()
       || this.envMode() !== room.environmentMode
       || (this.envMode() !== 'NONE' && this.envId() !== (room.environmentId ?? ''))
-      || this.teamCredit() !== room.teamCredit);
+      || this.teamCredit() !== room.teamCredit
+      || this.categories().join('\n') !== (room.categories ?? []).join('\n'));
   });
   protected readonly credits: { value: TeamCredit; label: string; help: string }[] = [
     { value: 'SEE_TEAMMATES', label: 'See teammates', help: "Teammates see each other's solves; everyone answers for themselves." },
@@ -338,6 +341,7 @@ export class RoomEditorPage {
       ...(adminScenario !== (this.store.room()?.adminScenario ?? '').trim() ? { adminScenario } : {}),
       environmentMode: mode, ...(mode === 'NONE' ? {} : { environmentId: this.envId() }),
       teamCredit: this.teamCredit(),
+      categories: this.categories(),
       ...(this.rulesDirty() ? { rules: rulesFrom(this.rules()) } : {}),
     };
   }

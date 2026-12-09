@@ -25,6 +25,8 @@ interface RoomEditorState extends RequestState {
   facilitators: Person[];
   candidates: Person[];
   labs: LabOption[];
+  /** Categories other labs use, offered while editing this one's. */
+  categorySuggestions: string[];
   /** Files players download from the lab. */
   files: LabFileView[];
   savingOrder: boolean;
@@ -89,7 +91,7 @@ export function draftProblem(draft: Draft): string | null {
 /** One room's settings and challenges, with the challenge being edited. */
 export const RoomEditorStore = signalStore(
   withState<RoomEditorState>({
-    room: null, challenges: [], facilitators: [], candidates: [], labs: [], files: [], savingOrder: false,
+    room: null, challenges: [], facilitators: [], candidates: [], labs: [], categorySuggestions: [], files: [], savingOrder: false,
     players: 0, selectedId: null, draft: null, dirty: false, saving: false, ...initialRequestState,
   }),
   withComputed(({ challenges, draft, facilitators, candidates, labs }) => ({
@@ -129,10 +131,11 @@ export const RoomEditorStore = signalStore(
             status: 'loaded', files: [], facilitators: [], players: 0,
             room: {
               id: '', name: '', surroundTag: 'CTF{x}', updatedAt: null, scenario: SCENARIO_TEMPLATE, adminScenario: '', environmentMode: 'NONE',
-              environmentId: null, teamCredit: 'SEE_TEAMMATES', published: false,
+              environmentId: null, teamCredit: 'SEE_TEAMMATES', published: false, categories: [],
             },
           });
           firstValueFrom(api.labs()).then(labs => patchState(store, { labs }), () => undefined);
+          firstValueFrom(api.categories()).then(categorySuggestions => patchState(store, { categorySuggestions }), () => undefined);
           return;
         }
         try {
@@ -145,6 +148,7 @@ export const RoomEditorStore = signalStore(
           firstValueFrom(api.facilitatorCandidates()).then(candidates => patchState(store, { candidates }), () => undefined);
           firstValueFrom(api.labs()).then(labs => patchState(store, { labs }), () => undefined);
           firstValueFrom(api.files(roomId)).then(files => patchState(store, { files }), () => undefined);
+          firstValueFrom(api.categories()).then(categorySuggestions => patchState(store, { categorySuggestions }), () => undefined);
         } catch (error) {
           patchState(store, { status: 'error', error: errorMessage(error) ?? 'The lab could not be loaded.' });
         }
