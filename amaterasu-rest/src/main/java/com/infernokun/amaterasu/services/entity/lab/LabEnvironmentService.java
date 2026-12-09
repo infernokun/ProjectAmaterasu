@@ -19,6 +19,7 @@ import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabPhase;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Credit;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Placement;
 import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Ticket;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.EnvironmentView.WaitingPlayer;
@@ -269,7 +270,7 @@ public class LabEnvironmentService {
             requireCanAct(room, copy, true);
             return startPlayerCopy(room, copy, remoteServerId, fresh);
         }
-        return run(room, environment, copy, copy.tracker().orElse(null), remoteServerId, fresh, currentUser.id(), true);
+        return run(room, environment, copy, copy.tracker().orElse(null), remoteServerId, fresh, currentUser.id(), true, null);
     }
 
     /**
@@ -318,7 +319,7 @@ public class LabEnvironmentService {
                                            String actorId, boolean checked) {
         LabActionResult result = null;
         try {
-            result = run(room, room.getEnvironment(), copy, tracker, remoteServerId, fresh, actorId, checked);
+            result = run(room, room.getEnvironment(), copy, tracker, remoteServerId, fresh, actorId, checked, null);
             return result;
         } finally {
             line.release(tracker.getId());
@@ -358,14 +359,14 @@ public class LabEnvironmentService {
     }
 
     private LabActionResult run(Room room, Lab environment, Copy copy, LabTracker tracker, String remoteServerId,
-                                boolean fresh, String actorId, boolean checked) {
+                                boolean fresh, String actorId, boolean checked, Credit credit) {
         RemoteServer stranded = deployedOn(tracker);
         if (stranded != null && !EnvironmentAvailabilityService.online(stranded)) {
             return startElsewhere(environment, copy, tracker, stranded, remoteServerId, fresh);
         }
         // A deployed copy resumes where it is; a new one gets a server with room, held until the start is done
         RemoteServer deployed = deployedOn(tracker);
-        Placement placement = deployed != null ? null : availability.reserve(environment, requested(remoteServerId));
+        Placement placement = deployed != null ? null : availability.reserve(environment, requested(remoteServerId), credit);
         RemoteServer server = deployed != null ? deployed : placement.server();
         if (server == null) {
             String why = placement.problem();
@@ -463,18 +464,21 @@ public class LabEnvironmentService {
 
     private LabActionResult rebuildOn(Room room, Lab environment, Copy copy, LabTracker tracker, RemoteServer server,
                                       String label) {
+        // The server's numbers still count this copy until they are read again; its restart gets that back
+        Credit credit = availability.credit(environment, server, tracker);
+        String noRoom = availability.whyNoRoom(environment, server, credit);
+        if (noRoom != null) {
+            return new LabActionResult(false, tracker, label + " was left as it was: " + noRoom);
+        }
         LabActionResult stopped = labService.stopLab(environment.getId(), currentUser.id(), tracker.getId(), null);
         if (!stopped.isSuccessful()) {
             return new LabActionResult(false, stopped.getLabTracker() != null ? stopped.getLabTracker() : tracker,
                     "Could not take " + label + " down: " + outputOf(stopped));
         }
-        LabActionResult started;
-        if (copy.player() != null) {
-            Copy again = resolve(room, copy.target());
-            started = run(room, environment, again, again.tracker().orElse(null), server.getId(), false, currentUser.id(), true);
-        } else {
-            started = start(room, copy.target(), server.getId(), false);
-        }
+        availability.tornDown(credit);
+        Copy again = resolve(room, copy.target());
+        LabActionResult started = run(room, environment, again, again.tracker().orElse(null), server.getId(), false,
+                currentUser.id(), true, credit);
         if (started.isSuccessful()) {
             auditService.record("LAB_REBUILT", "LAB_TRACKER", tracker.getId(), environment.getName(),
                     copy.team() != null ? copy.team().getId() : null, label + " on " + server.getName());

@@ -276,6 +276,145 @@ class EnvironmentAvailabilityServiceTest {
         assertThat(availability.whyNoServer(hunt)).isNull();
     }
 
+    /**
+     * A Linux Box Hunt copy on proxmox-mock, its VMs using 2.25 of their 3 GB, and stats that count it: 0.75 GB of
+     * them is unclaimed and comes off the stats' free memory too.
+     */
+    private LabTracker runningCopy(float statsFreeGb) {
+        proxmox2.setNoNewLabs(true);
+        sizedTemplates(running(200, 1, 0.75), running(201, 2, 1.5));
+        free(mock, statsFreeGb);
+        mock.getRemoteServerStats().setUpdatedAt(local(now.get().minusSeconds(30)));
+        LabTracker copy = LabTracker.builder().remoteServer(mock).labStatus(LabStatus.ACTIVE)
+                .vms(List.of(running(200, 1, 0.75), running(201, 2, 1.5))).build();
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(copy));
+        return copy;
+    }
+
+    /** The node read again after the teardown: the copy's VMs are gone. */
+    private void vmListReadAgain() {
+        availability.forget("s1");
+        sizedTemplates();
+    }
+
+    private static final String NO_ROOM = "proxmox-mock does not have room for Linux Box Hunt: it needs 3 GB and proxmox-mock has ";
+
+    @Test
+    void aRebuiltCopyStartsAgainWhereTheStatsStillCountItself() {
+        LabTracker copy = runningCopy(2);
+        // 2 - 0.75 unclaimed - 1 kept
+        assertThat(availability.reserve(hunt, mock).problem()).startsWith(NO_ROOM + "0.3 GB free");
+
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        assertThat(availability.whyNoRoom(hunt, mock, credit)).isNull();
+        availability.tornDown(credit);
+        copy.setLabStatus(LabStatus.STOPPED);
+        now.set(now.get().plusSeconds(5));
+
+        assertThat(availability.reserve(hunt, mock, credit).server()).isEqualTo(mock);
+    }
+
+    @Test
+    void theCreditIsForThatRestartAlone() {
+        LabTracker copy = runningCopy(2);
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        availability.tornDown(credit);
+
+        assertThat(availability.reserve(hunt, mock).server()).isNull();
+        assertThat(availability.reserve(hunt, null).server()).isNull();
+        assertThat(availability.reserve(hunt, mock, credit).server()).isEqualTo(mock);
+    }
+
+    @Test
+    void aNodeThatTrulyLacksRoomIsStillRefused() {
+        LabTracker copy = runningCopy(0.5f);
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        // 0.5 - 0.75 + 2.25 used + 0.75 unclaimed - 1 kept
+        assertThat(availability.whyNoRoom(hunt, mock, credit)).isEqualTo(NO_ROOM + "1.8 GB free (keeping 1 GB free).");
+        availability.tornDown(credit);
+        assertThat(availability.reserve(hunt, mock, credit).server()).isNull();
+    }
+
+    @Test
+    void theUnclaimedMemoryIsGivenBackOnceWhetherOrNotTheNodeStillListsTheVms() {
+        // 1.6 - 0.75 + 2.25 + 0.75 - 1 = 2.85: short of 3. Crediting the whole 3 GB need on a fresh VM list would fit
+        LabTracker copy = runningCopy(1.6f);
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        availability.tornDown(credit);
+        assertThat(availability.reserve(hunt, mock, credit).problem()).startsWith(NO_ROOM + "2.9 GB free");
+
+        vmListReadAgain();
+        assertThat(availability.reserve(hunt, mock, credit).problem()).startsWith(NO_ROOM + "2.9 GB free");
+    }
+
+    @Test
+    void theCreditEndsWhenTheStatsAreReadAfterTheTeardown() {
+        LabTracker copy = runningCopy(2);
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        availability.tornDown(credit);
+        vmListReadAgain();
+        now.set(now.get().plusSeconds(10));
+        // 2 + 2.25 still counted by the stats - 1
+        assertThat(availability.whyNoRoom(hunt, mock, credit)).isNull();
+
+        // Read again: whatever they show now is the truth
+        mock.getRemoteServerStats().setUpdatedAt(local(now.get()));
+        assertThat(availability.whyNoRoom(hunt, mock, credit)).isEqualTo(NO_ROOM + "1 GB free (keeping 1 GB free).");
+        free(mock, 4.25f);
+        assertThat(availability.whyNoRoom(hunt, mock, credit)).isNull();
+    }
+
+    @Test
+    void theCreditEndsAfterTheRefreshTimeoutWithoutARead() {
+        LabTracker copy = runningCopy(2);
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        availability.tornDown(credit);
+        vmListReadAgain();
+        now.set(now.get().plus(EnvironmentAvailabilityService.REFRESH_TIMEOUT).plusSeconds(1));
+        assertThat(availability.whyNoRoom(hunt, mock, credit)).isEqualTo(NO_ROOM + "1 GB free (keeping 1 GB free).");
+    }
+
+    @Test
+    void aCopyRebuiltRightAfterItStartedGivesBackItsOwnStartHold() {
+        proxmox2.setNoNewLabs(true);
+        sizedTemplates();
+        // Stats read before the copy started: they do not count it
+        free(mock, 4.5f);
+        mock.getRemoteServerStats().setUpdatedAt(local(now.get().minusSeconds(30)));
+        availability.release(availability.reserve(hunt, mock), true, List.of(200, 201));
+        now.set(now.get().plusSeconds(10));
+        LabTracker copy = runningCopy(4.5f);
+        availability.forget("s1");
+
+        EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+        availability.tornDown(credit);
+        // Its hold would count the full 3 GB once the VMs are gone from the list; the stats never counted it
+        vmListReadAgain();
+        assertThat(availability.reserve(hunt, mock).problem()).startsWith(NO_ROOM + "0.5 GB free");
+        assertThat(availability.reserve(hunt, mock, credit).server()).isEqualTo(mock);
+    }
+
+    @Test
+    void aRebuiltComposeCopyGetsBackItsNeedUnlessItWasPaused() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 2);
+        when(servers.findAllServers()).thenReturn(List.of(docker2));
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\n    mem_limit: 2g\n"
+                + "  bastion:\n    image: amaterasu-labs/bastion:1.0\n");
+        hostHas(docker2, "nginx:1.27", "amaterasu-labs/bastion:1.0");
+        LabTracker copy = LabTracker.builder().remoteServer(docker2).labStatus(LabStatus.ACTIVE).build();
+        assertThat(availability.reserve(compose, docker2).problem())
+                .startsWith("docker-02 does not have room for Web shop: it needs 2.3 GB and docker-02 has 1 GB free");
+
+        EnvironmentAvailabilityService.Credit credit = availability.credit(compose, docker2, copy);
+        availability.tornDown(credit);
+        assertThat(availability.reserve(compose, docker2, credit).server()).isEqualTo(docker2);
+
+        // A paused copy's containers are stopped: the stats already show their memory free
+        copy.setLabStatus(LabStatus.PAUSED);
+        EnvironmentAvailabilityService.Credit paused = availability.credit(compose, docker2, copy);
+        assertThat(availability.whyNoRoom(compose, docker2, paused)).startsWith("docker-02 does not have room");
+    }
+
     @Test
     void aStartThatNeverReportsBackLetsGoAfterItsTimeout() {
         sizedTemplates();
