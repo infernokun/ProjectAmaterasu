@@ -39,6 +39,10 @@ public class ProxmoxVM {
     private String ciuser;
     /** The template enables the guest agent, so readiness is tracked. */
     private boolean guestAgent;
+    /** Players get their own login on this VM, made through its guest agent (template tag "accounts"). */
+    private boolean accounts;
+    /** A Windows guest: its account script is PowerShell. */
+    private boolean windows;
     /** Whether the guest agent answers; null when it is not tracked. */
     private Boolean ready;
     /** A bastion's IPv4 on its uplink, from the guest agent. */
@@ -75,6 +79,8 @@ public class ProxmoxVM {
             role = tracked.role;
             ciuser = tracked.ciuser;
             guestAgent = tracked.guestAgent;
+            accounts = tracked.accounts;
+            windows = tracked.windows;
             ready = tracked.ready;
             accessAddress = tracked.accessAddress;
             accessPort = tracked.accessPort;

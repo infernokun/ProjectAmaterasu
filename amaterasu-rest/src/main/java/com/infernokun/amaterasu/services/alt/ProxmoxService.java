@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.services.alt;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.LabActionResult;
@@ -66,6 +67,7 @@ public class ProxmoxService extends BaseService {
     private final AESUtil aesUtil;
     private Duration guestTimeout = GUEST_TIMEOUT;
     private long guestPollMillis = 3000;
+    private long execPollMillis = 1000;
     private static final ObjectMapper objectMapper = new ObjectMapper();
 
     @Autowired
@@ -82,6 +84,7 @@ public class ProxmoxService extends BaseService {
     void guestWait(Duration timeout, long pollMillis) {
         this.guestTimeout = timeout;
         this.guestPollMillis = pollMillis;
+        this.execPollMillis = Math.min(execPollMillis, pollMillis);
     }
 
     private String api(RemoteServer remoteServer, String path) {
@@ -591,6 +594,8 @@ public class ProxmoxService extends BaseService {
 
             List<ProxmoxVM> clones = new ArrayList<>();
             labTracker.setVms(clones);
+            // New VMs: player logins made in earlier ones are gone
+            labTracker.newDeployment();
 
             // One password per copy, for every clone whose template has a cloud-init user
             String password = null;
@@ -1132,6 +1137,8 @@ public class ProxmoxService extends BaseService {
             copy.setGuestAgent(true);
             copy.setReady(false);
         }
+        copy.setAccounts(source.isAccounts());
+        copy.setWindows(source.isWindows());
         if (source.isBastion()) {
             copy.setRole(ProxmoxVM.BASTION);
             String uplink = source.getNetworks().get(ProxmoxVMConfig.UPLINK_NIC);
@@ -1343,6 +1350,97 @@ public class ProxmoxService extends BaseService {
                     .findFirst()
                     .ifPresent(vm::setLabSubnet);
         }
+    }
+
+    /** What a command run through a guest agent did. */
+    public record GuestRun(int exitCode, String out, String err) {
+    }
+
+    /** A guest-agent call that failed; {@code retryable} while the agent may just not be up yet. */
+    public static class GuestAgentException extends RuntimeException {
+        private final boolean retryable;
+
+        public GuestAgentException(String message, boolean retryable) {
+            super(message);
+            this.retryable = retryable;
+        }
+
+        public boolean retryable() {
+            return retryable;
+        }
+    }
+
+    /**
+     * Runs a command in a VM through its guest agent (POST …/agent/exec, then …/agent/exec-status) and waits up to
+     * {@code timeout} for it to finish. {@code stdin} goes as input-data, never in the command; neither the request
+     * body nor stdin is logged.
+     */
+    @SuppressWarnings("unchecked")
+    public GuestRun guestExec(RemoteServer remoteServer, int vmid, List<String> command, String stdin, Duration timeout) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("command", command);
+        if (stdin != null) {
+            body.put("input-data", stdin);
+        }
+        Object pid;
+        try {
+            HttpHeaders headers = createHeaders(remoteServer);
+            ResponseEntity<Map<String, Object>> started = restTemplate.exchange(
+                    nodeApi(remoteServer, "/qemu/" + vmid + "/agent/exec"), HttpMethod.POST,
+                    new HttpEntity<>(objectMapper.writeValueAsString(body), headers), new ParameterizedTypeReference<>() { });
+            Object data = started.getBody() != null ? started.getBody().get("data") : null;
+            pid = data instanceof Map<?, ?> map ? map.get("pid") : null;
+        } catch (RestClientResponseException e) {
+            throw guestFailure(vmid, e);
+        } catch (RestClientException e) {
+            throw new GuestAgentException("No answer from " + address(remoteServer) + " for VM " + vmid, true);
+        } catch (JsonProcessingException e) {
+            throw new GuestAgentException("Could not write the command for VM " + vmid, false);
+        }
+        if (pid == null) {
+            throw new GuestAgentException("VM " + vmid + "'s guest agent started no process", true);
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (true) {
+            try {
+                Map<String, Object> status = getData(remoteServer,
+                        nodeApi(remoteServer, "/qemu/" + vmid + "/agent/exec-status?pid=" + pid));
+                if (truthy(status.get("exited"))) {
+                    int code = status.get("exitcode") instanceof Number n ? n.intValue()
+                            : status.get("signal") != null ? 128 : -1;
+                    return new GuestRun(code, text(status.get("out-data")), text(status.get("err-data")));
+                }
+            } catch (RestClientResponseException e) {
+                throw guestFailure(vmid, e);
+            } catch (RestClientException e) {
+                LOGGER.debug("exec-status of VM {} on {}: {}", vmid, remoteServer.getName(), e.getMessage());
+            }
+            if (System.nanoTime() >= deadline || !sleep(execPollMillis)) {
+                throw new GuestAgentException("The command in VM " + vmid + " did not finish within "
+                        + timeout.toSeconds() + " s", false);
+            }
+        }
+    }
+
+    /** PVE's "QEMU guest agent is not running" and qmp timeouts mean the guest is still booting. */
+    static GuestAgentException guestFailure(int vmid, RestClientResponseException e) {
+        String message = proxmoxMessage(e);
+        String lower = message.toLowerCase(Locale.ROOT);
+        boolean retryable = lower.contains("guest agent is not running") || lower.contains("timeout")
+                || lower.contains("qmp") || e.getStatusCode().value() == 595;
+        if (e.getStatusCode().value() == 403) {
+            message += " (the token needs VM.Monitor on Proxmox 8, or VM.GuestAgent.Unrestricted on Proxmox 9)";
+        }
+        return new GuestAgentException("VM " + vmid + ": " + message, retryable);
+    }
+
+    private static boolean truthy(Object value) {
+        return value instanceof Boolean b ? b : value instanceof Number n ? n.intValue() != 0
+                : value != null && ("1".equals(value.toString()) || "true".equalsIgnoreCase(value.toString()));
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : value.toString();
     }
 
     /** GET …/agent/network-get-interfaces; null while the agent does not answer. */

@@ -1,4 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentView } from '../data/play.models';
@@ -62,4 +63,26 @@ describe('LabMarkdownComponent', () => {
     expect(el().querySelector('code .ph-tag')!.getAttribute('title')).toBe('available once the environment is running');
     expect(el().querySelector('[data-testid="password"]')).toBeNull();
   });
+
+  it('shows a player their own login name on a copy with player logins', () => {
+    const api = jasmine.createSpyObj('PlayApiService', ['access']);
+    api.access.and.returnValue(of({ username: 'p-ana', password: 'secret', personal: true }));
+    TestBed.configureTestingModule({ imports: [LabMarkdownComponent], providers: [{ provide: PlayApiService, useValue: api }] });
+    fixture = TestBed.createComponent(LabMarkdownComponent);
+    fixture.componentRef.setInput('source', scenario);
+    const view = env(LabStatus.ACTIVE);
+    fixture.componentRef.setInput('environment', { ...view, tracker: { ...(view.tracker as object), playerLogins: true } });
+    fixture.componentRef.setInput('canSeeLogin', true);
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(api.access).toHaveBeenCalledOnceWith('t1');
+    expect(el().querySelector('code')!.textContent).toBe('ssh p-ana@10.0.0.77');
+    expect(el().textContent).not.toContain('secret');
+  });
+
+  it('asks for no login where the copy has a shared one or the text has no user name', () => {
+    render(env(LabStatus.ACTIVE), true);
+    expect(TestBed.inject(PlayApiService).access).not.toHaveBeenCalled();
+  });
 });
+

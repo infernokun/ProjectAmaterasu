@@ -87,8 +87,8 @@ public class LabTracker extends StoredObject {
     /** Why the copy was paused automatically, such as "Paused after 1 h"; cleared on the next start. */
     private String autoPauseReason;
     /**
-     * Counts fresh deployments of the copy's containers: it goes up when they are created anew (first start, a
-     * start after a stop, a rebuild, a move), not when a paused copy resumes. Player logins made on an older
+     * Counts fresh deployments of the copy's containers and VMs: it goes up when they are created anew (first start,
+     * a start after a stop, a rebuild, a move), not when a paused copy resumes. Player logins made on an older
      * generation are gone and are made again.
      */
     @JsonIgnore
@@ -111,6 +111,11 @@ public class LabTracker extends StoredObject {
             containersMark = mark;
             generation = currentGeneration() + 1;
         }
+    }
+
+    /** The copy's VMs were cloned anew (Proxmox reuses VMIDs, so they are no mark). */
+    public void newDeployment() {
+        generation = currentGeneration() + 1;
     }
 
     /** Minutes idle before the copy pauses itself: its lab's, the per-player default, or null for never. */

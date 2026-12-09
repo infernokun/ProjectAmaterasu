@@ -189,10 +189,12 @@ class ProxmoxServiceBastionTest {
         ok(NODE + "/qemu/105/agent/network-get-interfaces", HttpMethod.GET, bastionInterfaces());
         ok(NODE + "/qemu/106/agent/network-get-interfaces", HttpMethod.GET, targetInterfaces());
 
+        int generation = tracker.currentGeneration();
         LabActionResult result = proxmox.deployProxmoxLab(tracker, server);
 
         node.verify();
         assertThat(result.isSuccessful()).as(result.getOutput()).isTrue();
+        assertThat(tracker.currentGeneration()).as("new VMs: player logins are made again").isEqualTo(generation + 1);
         Map<String, Object> bastion = put(0);
         assertThat(bastion).containsEntry("net0", "virtio,bridge=vmbr0").containsEntry("net1", "virtio,bridge=abr0");
         assertThat(put(2)).containsEntry("net0", "virtio,bridge=abr0");
