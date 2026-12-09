@@ -51,9 +51,9 @@ export class LabMarkdownComponent {
   private readonly api = inject(PlayApiService);
   private readonly version = inject(ACCESS_VERSION, { optional: true });
   private readonly tracker = computed(() => trackerOf(this.environment()));
-  /** The viewer's own login name, on a copy with player logins; null until the API has it. */
+  /** The viewer's login name, on a copy with player or team logins; null until the API has it. */
   private readonly ownUser = signal<string | null>(null);
-  private readonly wantsOwnUser = computed(() => this.live() && !!this.tracker()?.playerLogins
+  private readonly wantsOwnUser = computed(() => this.live() && (!!this.tracker()?.playerLogins || !!this.tracker()?.teamLogin)
     && placeholdersIn(this.source()).includes('username'));
   protected readonly trackerId = computed(() => this.tracker()?.id ?? null);
   protected readonly live = computed(() => !!this.trackerId() && this.canSeeLogin()

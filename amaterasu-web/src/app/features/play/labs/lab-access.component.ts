@@ -96,8 +96,8 @@ export class LabAccessComponent {
 
   private readonly trackerId = computed(() => this.tracker().id);
   protected readonly bastion = computed(() => bastionOf(this.tracker()));
-  /** Players get their own login on this copy (staff keep the shared one). */
-  private readonly playerLogins = computed(() => !!this.tracker().playerLogins);
+  /** Players get a managed login on this copy, their own or their team's (staff keep the shared one). */
+  private readonly playerLogins = computed(() => !!this.tracker().playerLogins || !!this.tracker().teamLogin);
   /** The caller's own login name, once the API has made it. */
   private readonly ownUser = signal<string | null>(null);
   protected readonly personal = computed(() => this.ownUser() !== null);

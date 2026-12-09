@@ -42,6 +42,8 @@ export class LabTracker extends StoredObject {
   autoPauseReason?: string | null;
   /** Players log in with their own account on this copy; staff keep the shared one. */
   playerLogins?: boolean;
+  /** A team's members share one managed login on this copy; staff keep the shared one. */
+  teamLogin?: boolean;
 
   constructor(serverResult?: any) {
     if (serverResult) {
@@ -67,6 +69,7 @@ export class LabTracker extends StoredObject {
       this.extensionsUsed = serverResult.extensionsUsed ?? 0;
       this.autoPauseReason = serverResult.autoPauseReason ?? null;
       this.playerLogins = !!serverResult.playerLogins;
+      this.teamLogin = !!serverResult.teamLogin;
     }
   }
 }
