@@ -29,6 +29,9 @@ amaterasu:
   # Test contexts share one database; their minute jobs raced the tests. Call a job's method instead
   scheduling:
     enabled: false
+  # Player login jobs run on the calling thread, so tests see their effect at once
+  accounts:
+    async: false
   sshPort: 22
   chatSocket: ""
 

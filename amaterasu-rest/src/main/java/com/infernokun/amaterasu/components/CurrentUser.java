@@ -122,6 +122,20 @@ public class CurrentUser {
         return teamResolver.worksIn(user, labTracker, room -> !isOut(user, room));
     }
 
+    /**
+     * Whether any user, not only the caller, plays in a copy now: their team's or the solo copy, or a shared copy of
+     * a lab they are not out of. Staff roles do not count. For jobs that run without a request.
+     */
+    public boolean playsIn(User user, LabTracker labTracker) {
+        if (user == null || labTracker == null || Boolean.TRUE.equals(user.getDisabled())) {
+            return false;
+        }
+        if (labTracker.isShared()) {
+            return roomRepository.findById(labTracker.getRoomId()).map(room -> !isOut(user, room)).orElse(false);
+        }
+        return teamResolver.worksIn(user, labTracker, room -> !isOut(user, room));
+    }
+
     /** Removed or banned from the lab by its staff. */
     public boolean isOut(User user, Room room) {
         return roomUserRepository.findByUserAndRoom(user, room)

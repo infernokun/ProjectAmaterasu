@@ -1,10 +1,11 @@
 import { Clipboard } from '@angular/cdk/clipboard';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { PlayApiService } from '../data/play-api.service';
+import { LabAccess } from '../data/play.models';
 import { LabAccessComponent } from './lab-access.component';
 
 describe('LabAccessComponent', () => {
@@ -141,6 +142,62 @@ describe('LabAccessComponent', () => {
     it('shows nothing while the agent publishes no bastion', () => {
       render(docker(null));
       expect(el().textContent?.trim()).toBe('');
+    });
+
+    describe('with player logins', () => {
+      const own = () => new LabTracker({
+        id: 'lt3', labStatus: LabStatus.ACTIVE, labStarted: { name: 'Log Detective', labType: LabType.DOCKER_COMPOSE },
+        services: [{ name: 'lt3-bastion-1', service: 'bastion', state: 'running' }], playerLogins: true,
+        dockerBastion: { name: 'bastion', accessAddress: '192.168.20.11', accessPort: 22004, username: 'player' },
+      });
+
+      it('prepares the player\'s own login at once and shows their username, not the shared one', async () => {
+        const reply = new Subject<LabAccess>();
+        api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['access']);
+        api.access.and.returnValue(reply);
+        TestBed.configureTestingModule({
+          imports: [LabAccessComponent],
+          providers: [{ provide: PlayApiService, useValue: api }, { provide: Clipboard, useValue: jasmine.createSpyObj('Clipboard', ['copy']) }],
+        });
+        fixture = TestBed.createComponent(LabAccessComponent);
+        fixture.componentRef.setInput('tracker', own());
+        fixture.detectChanges();
+
+        expect(api.access).toHaveBeenCalledOnceWith('lt3');
+        expect(el().querySelector('[data-testid="preparing"]')!.textContent).toContain('Preparing your login');
+        expect(el().querySelector('[data-testid="user"]')).toBeNull();
+
+        reply.next({ username: 'p-ana', password: 'w2ce-8kfa-q4nr-z7dx', address: '192.168.20.11', port: 22004,
+          labSubnet: null, bastion: 'bastion', personal: true });
+        reply.complete();
+        await settle();
+        expect(el().querySelector('[data-testid="preparing"]')).toBeNull();
+        expect(el().querySelector('[data-testid="user"]')!.textContent).toBe('p-ana');
+        expect(el().textContent).toContain('ssh -p 22004 p-ana@192.168.20.11');
+        expect(el().textContent).toContain('yours alone');
+        // Fetched already: showing it makes no second call
+        button('Show')!.click();
+        await settle();
+        expect(api.access).toHaveBeenCalledTimes(1);
+        expect(el().querySelector('[data-testid="password"]')!.textContent).toContain('w2ce-8kfa-q4nr-z7dx');
+      });
+
+      it('keeps the shared login for staff', async () => {
+        render(own());
+        await settle();
+        expect(api.access).toHaveBeenCalledOnceWith('lt3');
+        expect(el().querySelector('[data-testid="user"]')!.textContent).toBe('player');
+        expect(el().textContent).not.toContain('yours alone');
+      });
+
+      it('says why when the login could not be prepared', async () => {
+        render(own());
+        api.access.and.returnValue(throwError(() => new Error('down')));
+        fixture.componentRef.setInput('tracker', new LabTracker({ ...own(), id: 'lt4' }));
+        fixture.detectChanges();
+        await settle();
+        expect(el().querySelector('[role="alert"]')!.textContent).toContain('Your login could not be prepared');
+      });
     });
   });
 

@@ -10,6 +10,8 @@ import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -23,12 +25,14 @@ public class TeamService extends BaseService {
     private final TeamRepository teamRepository;
     private final UserRepository userRepository;
     private final LabTrackerRepository labTrackerRepository;
+    private final ApplicationEventPublisher events;
 
     public TeamService(TeamRepository teamRepository, UserRepository userRepository,
-                       LabTrackerRepository labTrackerRepository) {
+                       LabTrackerRepository labTrackerRepository, ApplicationEventPublisher events) {
         this.teamRepository = teamRepository;
         this.userRepository = userRepository;
         this.labTrackerRepository = labTrackerRepository;
+        this.events = events;
     }
 
     /** Site-wide teams, by name. */
@@ -77,6 +81,7 @@ public class TeamService extends BaseService {
         userRepository.saveAll(members);
         labTrackerRepository.deleteAll(trackers);
         teamRepository.delete(team);
+        events.publishEvent(PlayerAccessChangedEvent.of(members.stream().map(User::getId).toList()));
         return team;
     }
 

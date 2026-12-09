@@ -2,6 +2,7 @@ package com.infernokun.amaterasu.models.entities.lab;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
 import com.infernokun.amaterasu.models.LabSegment;
@@ -14,6 +15,7 @@ import com.infernokun.amaterasu.models.helper.DockerServiceInfoConverter;
 import com.infernokun.amaterasu.models.helper.LabSegmentListConverter;
 import com.infernokun.amaterasu.models.helper.ProxmoxVMListConverter;
 import com.infernokun.amaterasu.models.helper.StringListConverter;
+import com.infernokun.amaterasu.utils.PlayerLogins;
 import jakarta.persistence.*;
 import lombok.*;
 import java.time.Instant;
@@ -82,9 +84,38 @@ public class LabTracker extends StoredObject {
     private Integer extensionsUsed;
     /** Why the copy was paused automatically, such as "Paused after 1 h"; cleared on the next start. */
     private String autoPauseReason;
+    /**
+     * Counts fresh deployments of the copy's containers: it goes up when they are created anew (first start, a
+     * start after a stop, a rebuild, a move), not when a paused copy resumes. Player logins made on an older
+     * generation are gone and are made again.
+     */
+    @JsonIgnore
+    private Integer generation;
+    /** The account services' container ids when last seen, which tells a fresh deployment from a resume. */
+    @JsonIgnore
+    private String containersMark;
     /** A start, pause or stop in progress, from LabActionGuard. Never stored. */
     @Transient
     private String pendingAction;
+
+    @JsonIgnore
+    public int currentGeneration() {
+        return generation != null ? generation : 0;
+    }
+
+    /** Records the account services' containers; new ones start a new generation. */
+    public void noteContainers(String mark) {
+        if (mark != null && !mark.equals(containersMark)) {
+            containersMark = mark;
+            generation = currentGeneration() + 1;
+        }
+    }
+
+    /** Whether players log in with their own account on this copy (staff keep the shared login). */
+    @JsonProperty(value = "playerLogins", access = JsonProperty.Access.READ_ONLY)
+    public boolean playerLogins() {
+        return PlayerLogins.on(this);
+    }
 
     @JsonIgnore
     public boolean isShared() {

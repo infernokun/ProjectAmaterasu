@@ -16,6 +16,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.accounts.LabAccountService;
 import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
@@ -38,6 +39,7 @@ public class LabTrackerController extends BaseController {
     private final LabService labService;
     private final CurrentUser currentUser;
     private final AESUtil aesUtil;
+    private final LabAccountService labAccountService;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<LabTracker>>> getAllLabTrackers(@RequestParam(required = false) HashMap<String, String> params) {
@@ -116,23 +118,36 @@ public class LabTrackerController extends BaseController {
                 : createNotFoundResponse(LabTracker.class, labTrackerId);
     }
 
-    /** How to log in to a copy: the bastion's SSH address and port, and the copy's password. */
+    /**
+     * How to log in to a copy: the bastion's SSH address and port, and a username and password. {@code personal} is
+     * true when they are the caller's own login on the copy rather than its shared one.
+     */
     public record LabAccess(String username, String password, String address, Integer port, String labSubnet,
-                            String bastion) {
+                            String bastion, boolean personal) {
+        LabAccess(String username, String password, String address, Integer port, String labSubnet, String bastion) {
+            this(username, password, address, port, labSubnet, bastion, false);
+        }
     }
 
     /**
      * Only those who work in the copy (its team, or everyone in a shared copy's lab), facilitators and admins
      * may read the password; it is decrypted here and never logged. VM copies log in to their bastion VM,
-     * Docker copies to the service the agent published.
+     * Docker copies to the service the agent published. On a copy with player logins, players get their own,
+     * made on first access (which can take a few seconds); facilitators and admins keep the shared one.
      */
     @GetMapping("{labTrackerId}/access")
     public ResponseEntity<ApiResponse<LabAccess>> getLabAccess(@PathVariable String labTrackerId) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
         currentUser.requireTrackerAccess(labTracker);
-        String password = labTracker.getAccessPassword() != null ? aesUtil.decrypt(labTracker.getAccessPassword()) : null;
         DockerBastion docker = labTracker.getDockerBastion();
+        if (!currentUser.canControl(labTracker) && labAccountService.appliesTo(labTracker)) {
+            LabAccountService.Login login = labAccountService.ensure(labTracker, currentUser.user());
+            return createSuccessResponse(new LabAccess(login.username(), login.password(),
+                    docker != null ? docker.accessAddress() : null, docker != null ? docker.accessPort() : null,
+                    docker != null ? docker.labSubnet() : null, docker != null ? docker.name() : null, true), "Your lab login");
+        }
+        String password = labTracker.getAccessPassword() != null ? aesUtil.decrypt(labTracker.getAccessPassword()) : null;
         if (docker != null) {
             return createSuccessResponse(new LabAccess(docker.username(), password, docker.accessAddress(),
                     docker.accessPort(), docker.labSubnet(), docker.name()), "Lab access");
@@ -184,10 +199,14 @@ public class LabTrackerController extends BaseController {
 
     @PutMapping("/{id}")
     public ResponseEntity<ApiResponse<LabTracker>> updateLabTracker(@RequestBody LabTracker labTracker) {
-        // The password never reaches the client, so an edit keeps the stored one
+        // The password and generation never reach the client, so an edit keeps the stored ones
         if (labTracker.getId() != null) {
             labTrackerService.findLabTrackerById(labTracker.getId())
-                    .ifPresent(existing -> labTracker.setAccessPassword(existing.getAccessPassword()));
+                    .ifPresent(existing -> {
+                        labTracker.setAccessPassword(existing.getAccessPassword());
+                        labTracker.setGeneration(existing.getGeneration());
+                        labTracker.setContainersMark(existing.getContainersMark());
+                    });
         }
         LabTracker updatedLabTracker = labTrackerService.updateLabTracker(labTracker);
 

@@ -11,7 +11,8 @@ import { bastionOf, loginUser } from './lab-view';
 
 /**
  * How to get into a lab copy: SSH to its bastion when it has one, and the copy's VM password.
- * The password is fetched only when someone asks to see or copy it.
+ * The password is fetched only when someone asks to see or copy it, except on a copy with player logins, where
+ * each player's own login is fetched (and made, the first time, which takes a few seconds) as soon as it shows.
  */
 @Component({
   selector: 'app-lab-access',
@@ -50,7 +51,12 @@ import { bastionOf, loginUser } from './lab-view';
 
     <ng-template #secret>
       <div class="row secret">
-        <span class="small muted">User</span><span class="mono">{{ user() ?? '-' }}</span>
+        <span class="small muted">User</span>
+        @if (preparing()) {
+          <span class="small muted row tight-row" role="status" data-testid="preparing"><app-icon name="spinner" size="sm" [spin]="true" />Preparing your login…</span>
+        } @else {
+          <span class="mono" data-testid="user">{{ user() ?? '-' }}</span>
+        }
         <span class="small muted">Password</span>
         <span class="mono pw" [class.masked]="!shown()" data-testid="password">{{ shown() && password() ? password() : '••••••••••••' }}</span>
         <button type="button" class="btn sm ghost" (click)="toggle()" [disabled]="loading()" [attr.aria-pressed]="shown()">
@@ -58,6 +64,9 @@ import { bastionOf, loginUser } from './lab-view';
         <button type="button" class="btn sm ghost" (click)="copyPassword()" [disabled]="loading()">
           <app-icon [name]="copied() ? 'check' : 'copy'" size="sm" />{{ copied() ? 'Copied' : 'Copy' }}</button>
       </div>
+      @if (personal() && !compact()) {
+        <div class="small dim">This login is yours alone; others on this copy have their own.</div>
+      }
       @if (error()) {
         <div class="small s-bad" role="alert">{{ error() }}</div>
       }
@@ -85,7 +94,12 @@ export class LabAccessComponent {
 
   private readonly trackerId = computed(() => this.tracker().id);
   protected readonly bastion = computed(() => bastionOf(this.tracker()));
-  protected readonly user = computed(() => loginUser(this.tracker()));
+  /** Players get their own login on this copy (staff keep the shared one). */
+  private readonly playerLogins = computed(() => !!this.tracker().playerLogins);
+  /** The caller's own login name, once the API has made it. */
+  private readonly ownUser = signal<string | null>(null);
+  protected readonly personal = computed(() => this.ownUser() !== null);
+  protected readonly user = computed(() => this.ownUser() ?? loginUser(this.tracker()));
   protected readonly labName = computed(() => this.tracker().labStarted?.name ?? 'this lab');
   /** The bastion's SSH port, when it isn't the default 22. */
   private readonly port = computed(() => {
@@ -113,33 +127,58 @@ export class LabAccessComponent {
   protected readonly loading = signal(false);
   protected readonly copied = signal(false);
   protected readonly error = signal('');
+  protected readonly preparing = computed(() => this.playerLogins() && this.loading() && !this.ownUser());
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor() {
     // A fresh copy has a new password
     effect(() => {
       this.trackerId();
+      const own = this.playerLogins();
       untracked(() => {
         this.password.set(null);
+        this.ownUser.set(null);
         this.shown.set(false);
+        this.error.set('');
+        if (own) void this.load();
       });
     });
   }
 
   private async load(): Promise<string | null> {
     if (this.password()) return this.password();
+    const trackerId = this.tracker().id;
+    // One request per copy at a time: the first one for a player's own login makes it
+    if (this.pending?.trackerId !== trackerId) {
+      const request = { trackerId, reply: this.fetch() };
+      this.pending = request;
+      void request.reply.finally(() => {
+        if (this.pending === request) this.pending = undefined;
+      });
+    }
+    return this.pending!.reply;
+  }
+
+  private pending?: { trackerId: string | undefined; reply: Promise<string | null> };
+
+  private async fetch(): Promise<string | null> {
+    const trackerId = this.tracker().id;
     this.loading.set(true);
     this.error.set('');
     try {
-      const access = await firstValueFrom(this.api.access(this.tracker().id!));
+      const access = await firstValueFrom(this.api.access(trackerId!));
+      // Another copy is showing by now
+      if (this.tracker().id !== trackerId) return null;
+      this.ownUser.set(access.personal ? access.username : null);
       this.password.set(access.password);
       if (!access.password) this.error.set('This copy has no password.');
       return access.password;
     } catch (error) {
-      this.error.set(errorMessage(error) ?? 'The password could not be loaded.');
+      if (this.tracker().id !== trackerId) return null;
+      this.error.set(errorMessage(error) ?? (this.playerLogins() ? 'Your login could not be prepared.' : 'The password could not be loaded.'));
       return null;
     } finally {
-      this.loading.set(false);
+      if (this.tracker().id === trackerId) this.loading.set(false);
     }
   }
 

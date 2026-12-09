@@ -2,7 +2,8 @@
 
 The agent runs on each Docker lab host and is the only thing the Amaterasu API talks to on it. It
 runs Compose projects for lab copies, reports the host's stats and images, opens a terminal into a
-lab container, and runs a lab's checker for code questions inside the player's copy. It never pulls or builds images: everything a lab uses must already be loaded (`docker
+lab container, runs a lab's checker for code questions inside the player's copy, and makes per-player
+logins in a copy. It never pulls or builds images: everything a lab uses must already be loaded (`docker
 load`, or `POST /v1/images/load`).
 
 - Base URL: `https://<management address>:8443` (`AGENT_LISTEN`, `AGENT_PORT`).
@@ -31,14 +32,14 @@ Every error has the same body:
 | 413 | `too_large` | A JSON body over `AGENT_MAX_JSON_MB` (default 64) |
 | 422 | `policy_violation` | The compose file breaks the [policy](#compose-policy); `details` lists each problem |
 | 422 | `invalid_compose` | Not YAML, or `docker compose config` rejects it; `details` has its output |
-| 429 | `busy` | A copy's [check](#post-v1labsprojectcheck) slots and queue are full |
+| 429 | `busy` | A copy's [check](#post-v1labsprojectcheck) or [accounts](#post-v1labsprojectaccounts) slots and queue are full |
 | 502 | `checker_error` | A lab's checker failed instead of giving a verdict |
 | 502 | `docker_error` | A docker command failed; `details` has the last lines of its output |
 | 503 | `docker_unavailable` | The docker CLI could not be started (not installed, or not executable) |
 | 504 | `timeout` | A docker command ran past its timeout and was killed. Safe to retry |
 
-Calls on one project are serialized: a second call waits for the first rather than failing. Checks are
-the exception: they run alongside other calls, a few at a time per copy. Every lab
+Calls on one project are serialized: a second call waits for the first rather than failing. Checks and
+account calls are the exception: they run alongside other calls, a few at a time per copy. Every lab
 call is safe to repeat: `up` on a running copy changes nothing, `down` on a copy that is gone answers
 `200` with `"removed": false`.
 
@@ -217,7 +218,7 @@ Status. `404` when the agent knows nothing of the project.
   "dir": "/var/lib/amaterasu-agent/labs/3f6c…",
   "filesDir": "/var/lib/amaterasu-agent/labs/3f6c…/files",
   "services": [
-    {"name": "3f6c…-web-1", "state": "running", "service": "web", "image": "nginx:1.27-alpine",
+    {"name": "3f6c…-web-1", "id": "9d2e…", "state": "running", "service": "web", "image": "nginx:1.27-alpine",
      "ports": ["80/tcp"], "volumes": [{"hostVolume": "/var/lib/amaterasu-agent/labs/3f6c…/files/site", "containerVolume": "/usr/share/nginx/html"}],
      "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"], "health": null}
   ],
@@ -231,7 +232,8 @@ Status. `404` when the agent knows nothing of the project.
 
 - `services` has the shape of the Amaterasu API's `DockerServiceInfo` (`name`, `state`, `service`,
   `image`, `ports`, `volumes`, `ipAddresses`, `networks`), plus `health` (`healthy`, `unhealthy`,
-  `starting` or `null`).
+  `starting` or `null`) and `id`, the full container id; a new id means the container was recreated
+  (accounts made in it are gone).
 - `state`: `created` (files only, never started), `running` (all running), `partial` (some running),
   `stopped` (containers exist, none running), `missing` (files but no containers after a start).
 
@@ -320,6 +322,46 @@ Concurrency: up to 4 checks run at once in one copy and up to 8 more wait for a 
 timeout); checks do not take the copy's lock, so they never wait behind a start or stop. A check that runs while
 its copy is being stopped fails with `502` or `404`.
 
+### `POST /v1/labs/{project}/accounts`
+
+Makes, locks, unlocks or removes one player's login in every running service of the copy labelled
+`amaterasu.accounts: "true"` (see [accounts contract](#accounts-contract)), so players sharing a copy each get
+their own account.
+
+```json
+{"action": "add", "username": "p-ana", "password": "…", "group": "team"}
+```
+
+- `action` (required): `add`, `lock`, `unlock`, `remove` or `kill`.
+- `username` (required): `^[a-z_][a-z0-9_-]{0,31}$`, not `root`.
+- `password`: required for `add` (1-256 characters, no control characters) and refused for the other
+  actions. It reaches the script on stdin only: never in arguments, the environment, logs or the response.
+- `group` (optional, `add` only, same pattern as `username`, not `root`): a group the account also joins,
+  such as a team's shared folder group. Refused for the other actions.
+
+In each labelled container, in parallel, the agent runs `docker exec -i -u 0 <container>
+/usr/local/bin/amaterasu-account <action> <username> [--group <group>]`, with `<password>\n` on stdin for
+`add` and empty stdin otherwise, for at most 30 s.
+
+`200`, also when the script failed in some service:
+
+```json
+{"action": "add", "username": "p-ana", "ok": true,
+ "services": [{"service": "bastion", "ok": true, "exitCode": 0, "output": "added p-ana"}]}
+```
+
+- `ok` is true when every service's script exited 0.
+- `output` is the last 20 lines (at most 4 KiB) of the script's stdout and stderr. A script that ran past
+  30 s is killed: `"ok": false, "exitCode": null, "output": "timed out"`.
+
+| Status | Code | When |
+| ------ | ---- | ---- |
+| `400` | `bad_request` | Bad `action`, `username`, `group` or `password`, or a `password`/`group` with an action that takes none |
+| `404` | `not_found` | No such copy, or no running `amaterasu.accounts` container in it |
+| `429` | `busy` | 4 account calls are running in the copy and 16 more are waiting, or no slot freed up within 60 s |
+
+Like checks, account calls do not take the copy's lock.
+
 ## What the agent changes
 
 `run.yaml` is the submitted file with these changes, applied before the policy check:
@@ -330,7 +372,8 @@ its copy is being stopped fails with `502` or `404`.
   `~/x` to `files/_home/x`; `..` segments are dropped. A missing source is created as an empty file when
   its last segment has an extension, else as a directory (as the SSH path does today).
 - Every service gets `pull_policy: never` and the labels `amaterasu.managed=true` and
-  `amaterasu.tracker=<project>`; so do networks and volumes.
+  `amaterasu.tracker=<project>`; so do networks and volumes. `amaterasu.runner` and `amaterasu.accounts`
+  are normalised to `"true"` when set to any spelling of true.
 - Every network is made `internal: true` (no route out of the host), including `default` when a service
   uses it (unless `AGENT_ISOLATE_NETWORKS=false`).
 - Every network's host bridge is named `amlab` and ten hex digits of a hash of project and network
@@ -380,6 +423,23 @@ fixed subnet cannot run on one host).
 - The last line of stdout is `{"pass": true|false, "message": "…", "output": "…"}` with exit code 0 for both
   verdicts; an unknown check id is `{"pass": false, "message": "Unknown check"}`. A non-zero exit or no JSON is
   an error, not a verdict.
+
+## Accounts contract
+
+- Every service a player logs in to (the bastion, and any inner host they SSH to) is labelled
+  `amaterasu.accounts: "true"`. Any number of services may carry it.
+- Its image has an executable `/usr/local/bin/amaterasu-account`, run as root with one of:
+  - `add <user> [--group <group>]`, the password on the first line of stdin: creates the user with a
+    private home, or on an existing user resets the password and unlocks it; joins `<group>` when given.
+  - `lock <user>`: the user can no longer log in, and their sessions end.
+  - `unlock <user>`: undoes `lock`.
+  - `remove <user>`: ends their sessions and deletes the user and their home.
+  - `kill <user>`: ends their sessions and processes.
+- Every subcommand is safe to repeat: `remove`, `lock` and `kill` of a user that does not exist succeed;
+  `unlock` of one fails (`add` makes it). Exit code 0 is success; anything else is a failure reported in
+  `output`.
+- The Amaterasu API sends `add` (also to unlock, since it resets the same password), `lock` and `remove`.
+- The script never prints the password.
 
 ## Bastion contract
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import textwrap
 import unittest
 import uuid
 
+import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
 from agent.config import Config
@@ -216,6 +218,43 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
                                 capture_output=True, text=True).stdout.split()[0]
         left = subprocess.run(["docker", "exec", runner, "ps"], capture_output=True, text=True).stdout
         self.assertNotIn("sleep 30", left)
+
+    async def test_accounts_run_in_labelled_services(self):
+        base = f"/v1/labs/{self.project}"
+        script = textwrap.dedent("""\
+            #!/bin/sh
+            echo "$(id -u) $* stdin=$(sha256sum | cut -c1-16)" >> /tmp/accounts.log
+            echo "$1 $2 ok"
+            """)
+        mount = ["./accounts/amaterasu-account:/usr/local/bin/amaterasu-account:ro"]
+        compose = yaml.safe_dump({"services": {
+            "box": {"image": IMAGE, "init": True, "labels": {"amaterasu.accounts": "True"},
+                    "command": ["sleep", "3600"], "volumes": mount},
+            "other": {"image": IMAGE, "init": True, "command": ["sleep", "3600"], "volumes": mount}}})
+        await self.call("PUT", base, json={"compose": compose, "files": [
+            {"path": "accounts/amaterasu-account", "content": b64(script), "mode": "0755"}]})
+        await self.call("POST", base + "/accounts", expect=404, json={"action": "lock", "username": "p-ana"})
+        running = await self.call("POST", base + "/up")
+        self.assertTrue(all(len(s["id"]) == 64 for s in running["services"]), running["services"])
+
+        password = "pw-not-real:with space"
+        result = await self.call("POST", base + "/accounts",
+                                 json={"action": "add", "username": "p-ana", "password": password, "group": "team"})
+        self.assertEqual({"action": "add", "username": "p-ana", "ok": True,
+                          "services": [{"service": "box", "ok": True, "exitCode": 0, "output": "add p-ana ok"}]}, result)
+        await self.call("POST", base + "/accounts", json={"action": "lock", "username": "p-ana"})
+
+        def log(service):
+            container = subprocess.run(["docker", "ps", "-q", "--filter", f"label=amaterasu.tracker={self.project}",
+                                        "--filter", f"label=com.docker.compose.service={service}"],
+                                       capture_output=True, text=True).stdout.split()[0]
+            return subprocess.run(["docker", "exec", container, "cat", "/tmp/accounts.log"],
+                                  capture_output=True, text=True).stdout
+
+        digest = hashlib.sha256((password + "\n").encode()).hexdigest()[:16]
+        empty = hashlib.sha256(b"").hexdigest()[:16]
+        self.assertEqual(f"0 add p-ana --group team stdin={digest}\n0 lock p-ana stdin={empty}\n", log("box"))
+        self.assertEqual("", log("other"))
 
     async def test_missing_images_and_foreign_projects(self):
         base = f"/v1/labs/{self.project}"

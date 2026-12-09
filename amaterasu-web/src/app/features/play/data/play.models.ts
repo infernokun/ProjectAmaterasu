@@ -322,4 +322,6 @@ export interface LabAccess {
   port?: number | null;
   labSubnet: string | null;
   bastion: string | null;
+  /** The caller's own login on the copy rather than its shared one. */
+  personal?: boolean;
 }

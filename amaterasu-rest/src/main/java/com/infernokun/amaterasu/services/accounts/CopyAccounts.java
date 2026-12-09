@@ -1,0 +1,30 @@
+package com.infernokun.amaterasu.services.accounts;
+
+import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+
+/**
+ * Where players' own logins are made in a copy. The Docker agent runs amaterasu-account in the copy's labelled
+ * containers; a Proxmox guest-agent implementation can slot in for VM labs.
+ */
+public interface CopyAccounts {
+    enum Action { ADD, LOCK, UNLOCK, REMOVE, KILL }
+
+    /** Whether this copy gives players their own logins through this implementation. */
+    boolean supports(LabTracker tracker);
+
+    /** Whether the copy's hosts are up, so an action can run now. */
+    boolean running(LabTracker tracker);
+
+    /**
+     * Runs one action for one login on every host of the copy that takes accounts. {@code password} is only for
+     * ADD and {@code group} is the shared team group or null. Throws {@link Failed} when any host did not do it.
+     */
+    void apply(LabTracker tracker, Action action, String username, String password, String group);
+
+    /** Why an account action did not happen, in words for players and staff; never holds the password. */
+    class Failed extends RuntimeException {
+        public Failed(String message) {
+            super(message);
+        }
+    }
+}

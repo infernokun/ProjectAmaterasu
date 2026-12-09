@@ -29,6 +29,7 @@ import com.infernokun.amaterasu.services.alt.LabComposeService;
 import com.infernokun.amaterasu.services.alt.LabFileUploadService;
 import com.infernokun.amaterasu.services.alt.LabActionService;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.CopyStartedEvent;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.TeamService;
 import com.infernokun.amaterasu.services.entity.UserService;
@@ -464,6 +465,10 @@ public class LabService extends BaseService {
             return labActionResult;
         }
 
+        if (labActionResult.isSuccessful()) {
+            events.publishEvent(new CopyStartedEvent(resultTracker.getId()));
+        }
+
         if (userTeam != null && !userTeam.getTeamActiveLabs().contains(resultTracker.getId())) {
             userTeam.getTeamActiveLabs().add(resultTracker.getId());
             try {
@@ -790,6 +795,7 @@ public class LabService extends BaseService {
             }
             started.setLabTracker(labTrackerService.updateLabTracker(result));
             if (started.isSuccessful()) {
+                events.publishEvent(new CopyStartedEvent(result.getId()));
                 auditService.record("LAB_MOVED", "LAB_TRACKER", result.getId(), name, teamId,
                         "From " + from + " to " + target.getName() + "; " + (leftBehind ? "the old copy was left on " + from
                                 : "the old copy was destroyed") + " and a fresh one started");
