@@ -19,6 +19,7 @@ import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.UserService;
 import com.infernokun.amaterasu.utils.AmaterasuConstants;
 import com.infernokun.amaterasu.services.entity.ctf.CTFAnswerService;
+import com.infernokun.amaterasu.services.entity.ctf.RoomCategories;
 import com.infernokun.amaterasu.services.entity.ctf.RoomPointsService;
 import com.infernokun.amaterasu.services.entity.ctf.RoomService;
 import com.infernokun.amaterasu.models.enums.TeamMode;
@@ -66,6 +67,13 @@ public class RoomController {
                         .data(rooms)
                         .build()
         );
+    }
+
+    /** Every category in use across the labs the caller can see, for suggestions. */
+    @GetMapping("/categories")
+    public ResponseEntity<ApiResponse<List<String>>> getCategories() {
+        List<String> categories = RoomCategories.distinct(roomService.findAllRooms().stream().filter(currentUser::canSee).toList());
+        return buildSuccessResponse("Categories retrieved", categories, HttpStatus.OK);
     }
 
     @GetMapping("/by")
@@ -210,6 +218,7 @@ public class RoomController {
         roomService.applyRules(room, request.rules());
         room.setTeamMode(request.teamMode() == null ? TeamMode.SITE : request.teamMode());
         room.setPublished(!Boolean.FALSE.equals(request.published()));
+        room.setCategories(RoomCategories.normalize(request.categories()));
         room.setCreator(currentUser.user());
         Room savedRoom = this.roomService.saveRoom(room);
         auditService.record("ROOM_CREATED", "ROOM", savedRoom.getId(), savedRoom.getName(), null, null);
@@ -283,6 +292,9 @@ public class RoomController {
         }
         if (request.published() != null) {
             roomService.changePublished(existingRoom, request.published());
+        }
+        if (request.categories() != null) {
+            existingRoom.setCategories(RoomCategories.normalize(request.categories()));
         }
         existingRoom.setUpdatedAt(LocalDateTime.now());
         Room updatedRoom = this.roomService.saveRoom(existingRoom);

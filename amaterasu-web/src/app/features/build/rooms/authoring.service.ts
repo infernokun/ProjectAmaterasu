@@ -39,6 +39,8 @@ export interface AuthorRoom {
   freezeAt?: string | null;
   answersPerMinute?: number | null;
   submissionsPaused?: boolean;
+  /** Labels players filter the Labs list by, in this order. */
+  categories?: string[];
 }
 
 /** Fields a lab edit can send; left out ones stay as they are. */
@@ -54,6 +56,8 @@ export interface RoomChanges {
   published?: boolean;
   /** Replaces the clock, freeze and answer rate. */
   rules?: RoomRules;
+  /** Replaces the categories; empty clears them. */
+  categories?: string[];
 }
 
 export interface AuthorFlag {
@@ -157,6 +161,11 @@ export class AuthoringService {
   adminScenario(roomId: string): Observable<string> {
     return this.http.get<ApiResponse<{ adminScenario: string | null }>>(this.url(`/room/${roomId}/admin-scenario`))
       .pipe(map(r => r.data?.adminScenario ?? ''));
+  }
+
+  /** Every category in use across the labs the caller sees, for suggestions. */
+  categories(): Observable<string[]> {
+    return this.http.get<ApiResponse<string[]>>(this.url('/room/categories')).pipe(map(r => r.data ?? []));
   }
 
   createRoom(changes: RoomChanges): Observable<AuthorRoom> {
@@ -293,6 +302,7 @@ export function toRoom(raw: any): AuthorRoom {
     freezeAt: raw.freezeAt ?? null,
     answersPerMinute: raw.answersPerMinute ?? null,
     submissionsPaused: raw.submissionsPaused === true,
+    categories: Array.isArray(raw.categories) ? raw.categories : [],
   };
 }
 

@@ -40,6 +40,17 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
     <label class="search"><app-icon name="search" size="sm" />
       <input type="search" placeholder="Find a lab" aria-label="Find a lab" [value]="query()" (input)="query.set($any($event.target).value)"></label>
 
+    @if (categories().length) {
+      <div class="row cat-filter" role="group" aria-label="Filter by category">
+        <button type="button" class="pick" [class.on]="!selected().length" [attr.aria-pressed]="!selected().length"
+                (click)="clearCategories()">All <span class="pick-count num">{{ cards().length }}</span><span class="visually-hidden"> labs</span></button>
+        @for (category of categories(); track category.key) {
+          <button type="button" class="pick" [class.on]="selected().includes(category.key)" [attr.aria-pressed]="selected().includes(category.key)"
+                  (click)="toggleCategory(category.key)">{{ category.label }} <span class="pick-count num">{{ category.count }}</span><span class="visually-hidden"> {{ category.count === 1 ? 'lab' : 'labs' }}</span></button>
+        }
+      </div>
+    }
+
     @if (loading() && !cards().length) {
       <app-skeleton variant="card" [count]="3" label="Loading labs" />
     } @else if (error()) {
@@ -71,6 +82,11 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
               }
             </div>
             <h3 class="h3"><a class="name" [routerLink]="['/labs', card.id]">{{ card.name }}</a></h3>
+            @if (card.categories?.length) {
+              <ul class="cats" role="list" aria-label="Categories">
+                @for (category of card.categories; track category) { <li class="tag cat">{{ category }}</li> }
+              </ul>
+            }
             @if (card.summary) {
               <p class="small dim summary">{{ card.summary }}</p>
             }
@@ -111,14 +127,27 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
       }
       @if (!visible().length) {
         <section class="card">
-          <app-empty-state icon="flask" [title]="query() ? 'No labs match' : 'No labs yet'"
-            [message]="query() ? 'Try another name.' : 'Labs show here once someone creates one.'" />
+          @if (selected().length) {
+            <app-empty-state icon="flask" title="No labs in these categories"
+              [message]="query() ? 'None of the labs in these categories match that name.' : 'Pick other categories, or show every lab.'">
+              <button type="button" class="btn sm" (click)="clearFilters()">Clear filters</button>
+            </app-empty-state>
+          } @else {
+            <app-empty-state icon="flask" [title]="query() ? 'No labs match' : 'No labs yet'"
+              [message]="query() ? 'Try another name.' : 'Labs show here once someone creates one.'" />
+          }
         </section>
       }
     }
   `,
   styles: `
     .search { margin-left: 0; flex: none; width: 100%; max-width: 420px; }
+    .cat-filter { gap: 6px; margin-top: calc(var(--gap-section) * -0.5); }
+    .cat-filter .pick { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+    .pick-count { font-size: 11.5px; opacity: .7; }
+    .cats { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+    .cat { height: 20px; border-radius: 999px; padding: 0 8px; font-size: 11.5px; background: transparent;
+      border: 1px solid var(--border-2); white-space: normal; overflow-wrap: anywhere; }
     .lab { height: 100%; }
     .lab h3 { font-size: 15.5px; margin: 0; }
     .name { color: var(--text); text-decoration: none; }
@@ -152,10 +181,32 @@ export class LabsPage {
   protected readonly fmt = { points };
   protected readonly preferences = inject(PreferencesStore);
 
+  /** Every category the labs use, once each ignoring case, with how many labs have it. */
+  protected readonly categories = computed(() => {
+    const byKey = new Map<string, { key: string; label: string; count: number }>();
+    for (const card of this.cards()) {
+      for (const key of new Set((card.categories ?? []).map(c => c.trim().toLowerCase()).filter(Boolean))) {
+        const label = card.categories!.find(c => c.trim().toLowerCase() === key)!.trim();
+        const entry = byKey.get(key) ?? { key, label, count: 0 };
+        entry.count++;
+        byKey.set(key, entry);
+      }
+    }
+    return [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }));
+  });
+
+  /** The remembered categories that labs still use. */
+  protected readonly selected = computed(() => {
+    const known = new Set(this.categories().map(category => category.key));
+    return this.preferences.labCategories().filter(key => known.has(key));
+  });
+
   protected readonly visible = computed(() => {
     const query = this.query().trim().toLowerCase();
+    const selected = new Set(this.selected());
     return this.cards()
       .filter(card => !query || `${card.name} ${card.summary}`.toLowerCase().includes(query))
+      .filter(card => !selected.size || (card.categories ?? []).some(c => selected.has(c.trim().toLowerCase())))
       .map(card => ({
         ...card,
         view: {
@@ -201,6 +252,21 @@ export class LabsPage {
           return environment === card.environment ? card : { ...card, environment };
         }));
       });
+  }
+
+  /** Labs in any of the picked categories show. */
+  protected toggleCategory(key: string): void {
+    const current = this.selected();
+    this.preferences.setLabCategories(current.includes(key) ? current.filter(other => other !== key) : [...current, key]);
+  }
+
+  protected clearCategories(): void {
+    this.preferences.setLabCategories([]);
+  }
+
+  protected clearFilters(): void {
+    this.clearCategories();
+    this.query.set('');
   }
 
   protected async load(): Promise<void> {

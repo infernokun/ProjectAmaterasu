@@ -24,7 +24,7 @@ describe('RoomEditorPage', () => {
     auth = new FakeAuthService();
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'categories', 'update', 'files',
       'updateRoom', 'testAnswer',
     ]);
     api.files.and.returnValue(of([]));
@@ -37,6 +37,7 @@ describe('RoomEditorPage', () => {
     api.facilitatorCandidates.and.returnValue(of([{ id: 'u1', username: 'dkim' }, { id: 'u2', username: 'rhale' }]));
     api.labs.and.returnValue(of([{ id: 'lab1', name: 'Web Exploitation 101', published: true }, { id: 'lab2', name: 'AD Forest', published: false }]));
     api.reorder.and.returnValue(of({}));
+    api.categories.and.returnValue(of(['Blue team', 'Web']));
     TestBed.configureTestingModule({
       imports: [RoomEditorPage],
       providers: [
@@ -122,6 +123,24 @@ describe('RoomEditorPage', () => {
     [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!.click();
     await fixture.whenStable();
   };
+
+  it('adds categories on the scenario step, suggesting those other labs use, and saves them with the lab', async () => {
+    const field = el().querySelector('app-categories-field')!;
+    expect(field.querySelector('label')!.textContent!.trim()).toBe('Categories');
+    const box = field.querySelector<HTMLInputElement>('input')!;
+    box.dispatchEvent(new Event('focus'));
+    fixture.detectChanges();
+    expect([...field.querySelectorAll('[role="option"]')].map(o => o.textContent!.trim())).toEqual(['Blue team', 'Web']);
+    (field.querySelector('[role="option"]') as HTMLElement).click();
+    box.value = 'Red team';
+    box.dispatchEvent(new Event('input'));
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    fixture.detectChanges();
+    expect([...field.querySelectorAll('.chips li')].map(li => li.textContent!.trim())).toEqual(['Blue team', 'Red team']);
+
+    await saveLab();
+    expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({ categories: ['Blue team', 'Red team'] }));
+  });
 
   it('edits the staff-only admin scenario under the scenario', async () => {
     const fields = el().querySelectorAll('app-scenario-field');
@@ -254,7 +273,7 @@ describe('RoomEditorPage steps', () => {
     const auth = new FakeAuthService();
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'files', 'createRoom', 'updateRoom',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'categories', 'files', 'createRoom', 'updateRoom',
     ]);
     api.labs.and.returnValue(of([{ id: 'lab1', name: 'Hunt', published: true }]));
     api.createRoom.and.returnValue(of({ id: 'r9', name: 'Night Shift', surroundTag: 'CTF{x}', updatedAt: null, scenario: 'x', adminScenario: '',

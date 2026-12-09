@@ -93,4 +93,100 @@ describe('LabsPage', () => {
     await fixture.whenStable();
     expect(api.environmentAction).toHaveBeenCalledWith('a', 'start', 'shared');
   });
+
+  describe('categories', () => {
+    const clear = () => {
+      localStorage.removeItem('amaterasu.preferences');
+      localStorage.removeItem('amaterasu.preferences.u1');
+    };
+    beforeEach(clear);
+    afterEach(clear);
+
+    const tagged = (id: string, ...categories: string[]) => ({ ...card(id, 'NONE', false), categories });
+    const labs = () => [...el().querySelectorAll('article')].map(a => a.getAttribute('aria-label'));
+    const chip = (label: string) => [...el().querySelectorAll<HTMLButtonElement>('.cat-filter .pick')]
+      .find(b => b.textContent!.trim().startsWith(label + ' '))!;
+    const click = (label: string) => {
+      chip(label).click();
+      fixture.detectChanges();
+    };
+    const all = [tagged('a', 'Web', 'Crypto'), tagged('b', 'crypto'), tagged('c', 'Forensics'), tagged('d')];
+
+    it('offers All and each category the labs use once, with counts, and shows them on the cards', async () => {
+      await render(all);
+      const chips = [...el().querySelectorAll<HTMLButtonElement>('.cat-filter .pick')];
+      expect(chips.map(b => b.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['All 4 labs', 'Crypto 2 labs', 'Forensics 1 lab', 'Web 1 lab']);
+      expect(chips.map(b => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false']);
+      expect(el().querySelector('.cat-filter')!.getAttribute('role')).toBe('group');
+      expect([...el().querySelectorAll('article[aria-label="Lab a"] .cats li')].map(li => li.textContent!.trim())).toEqual(['Web', 'Crypto']);
+      expect(el().querySelector('article[aria-label="Lab d"] .cats')).toBeNull();
+    });
+
+    it('hides the filter when no lab has a category', async () => {
+      await render([card('a', 'NONE', false)]);
+      expect(el().querySelector('.cat-filter')).toBeNull();
+    });
+
+    it('shows labs in any picked category, with the name search, and All clears the pick', async () => {
+      await render(all);
+      click('Crypto');
+      expect(labs()).toEqual(['Lab a', 'Lab b']);
+      expect(chip('Crypto').getAttribute('aria-pressed')).toBe('true');
+      expect(chip('All').getAttribute('aria-pressed')).toBe('false');
+
+      click('Forensics');
+      expect(labs()).toEqual(['Lab a', 'Lab b', 'Lab c']);
+
+      const search = el().querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = 'Lab b';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(labs()).toEqual(['Lab b']);
+      search.value = '';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+
+      click('Crypto');
+      expect(labs()).toEqual(['Lab c']);
+      click('All');
+      expect(labs()).toEqual(['Lab a', 'Lab b', 'Lab c', 'Lab d']);
+      expect(chip('All').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('remembers the pick for the user and ignores categories no lab uses any more', async () => {
+      await render(all);
+      click('Web');
+      click('Forensics');
+      expect(JSON.parse(localStorage.getItem('amaterasu.preferences.u1')!).labCategories).toEqual(['web', 'forensics']);
+
+      TestBed.resetTestingModule();
+      localStorage.setItem('amaterasu.preferences.u1', JSON.stringify({ labCategories: ['forensics', 'retired'] }));
+      await render(all);
+      expect(labs()).toEqual(['Lab c']);
+      expect(chip('Forensics').getAttribute('aria-pressed')).toBe('true');
+
+      TestBed.resetTestingModule();
+      localStorage.setItem('amaterasu.preferences.u1', JSON.stringify({ labCategories: ['retired'] }));
+      await render(all);
+      expect(labs()).toEqual(['Lab a', 'Lab b', 'Lab c', 'Lab d']);
+      expect(chip('All').getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('says when no lab is in the picked categories and clears the filters from there', async () => {
+      await render(all);
+      click('Forensics');
+      const search = el().querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = 'Lab a';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(labs()).toEqual([]);
+      expect(el().querySelector('app-empty-state')!.textContent).toContain('No labs in these categories');
+
+      [...el().querySelectorAll<HTMLButtonElement>('app-empty-state button')].find(b => b.textContent!.trim() === 'Clear filters')!.click();
+      fixture.detectChanges();
+      expect(labs()).toEqual(['Lab a', 'Lab b', 'Lab c', 'Lab d']);
+      expect(search.value).toBe('');
+      expect(JSON.parse(localStorage.getItem('amaterasu.preferences.u1')!).labCategories).toEqual([]);
+    });
+  });
 });

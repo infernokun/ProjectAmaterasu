@@ -18,7 +18,7 @@ describe('RoomEditorStore', () => {
   beforeEach(() => {
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
       'room', 'adminScenario', 'challenges', 'players', 'create', 'update', 'delete', 'updateRoom', 'deleteRoom', 'importChallenges',
-      'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'files',
+      'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'categories', 'files',
     ]);
     api.files.and.returnValue(of([]));
     api.facilitators.and.returnValue(of([{ id: 'u1', username: 'dkim' }]));
@@ -32,6 +32,7 @@ describe('RoomEditorStore', () => {
       challenge('SQLi Login Bypass', { points: 200 }),
     ]));
     api.players.and.returnValue(of(38));
+    api.categories.and.returnValue(of(['Crypto', 'Web']));
     TestBed.configureTestingModule({
       providers: [RoomEditorStore, { provide: AuthoringService, useValue: api }, { provide: RoomsStore, useValue: { load: jasmine.createSpy('load') } }],
     });
@@ -51,6 +52,8 @@ describe('RoomEditorStore', () => {
     expect(store.categories()).toEqual(['Active Directory', 'Web']);
     await Promise.resolve();
     expect(store.players()).toBe(38);
+    expect(api.categories).toHaveBeenCalled();
+    expect(store.categorySuggestions()).toEqual(['Crypto', 'Web']);
   });
 
   it('loads the admin scenario from its own endpoint and keeps it when a save response leaves it out', async () => {
@@ -130,7 +133,7 @@ describe('RoomEditorStore order, facilitators and labs', () => {
 
   beforeEach(() => {
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'update', 'files',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'categories', 'update', 'files',
     ]);
     api.files.and.returnValue(of([]));
     api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
