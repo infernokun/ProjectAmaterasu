@@ -356,6 +356,13 @@ public class LabService extends BaseService {
 
     @Transactional(dontRollbackOn = ResourceNotFoundException.class)
     public LabActionResult startLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
+        return startLab(labId, userId, labTrackerId, remoteServer, true);
+    }
+
+    /** {@code checked} false: a start without a caller, such as a player's copy admitted from the waiting line. */
+    @Transactional(dontRollbackOn = ResourceNotFoundException.class)
+    public LabActionResult startLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
+                                    boolean checked) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
         boolean paused = trackerKey != null && labTrackerService.findLabTrackerById(trackerKey)
                 .map(tracker -> tracker.getLabStatus() == LabStatus.PAUSED).orElse(false);
@@ -364,7 +371,7 @@ public class LabService extends BaseService {
         }
         announceBusy(trackerKey);
         try {
-            return audited("LAB_STARTED", "Start", doStartLab(labId, userId, labTrackerId, remoteServer), labTrackerId);
+            return audited("LAB_STARTED", "Start", doStartLab(labId, userId, labTrackerId, remoteServer, checked), labTrackerId);
         } finally {
             labActionGuard.release(trackerKey);
             announceBusy(trackerKey);
@@ -379,7 +386,8 @@ public class LabService extends BaseService {
         }
     }
 
-    private LabActionResult doStartLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
+    private LabActionResult doStartLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
+                                       boolean checked) {
         LOGGER.info("lab id {} user id {}, lab tracker id {}", labId, userId, labTrackerId);
 
         Lab lab = findLabById(labId);
@@ -392,13 +400,15 @@ public class LabService extends BaseService {
         Optional<LabTracker> existing = (labTrackerId == null || labTrackerId.isBlank()
                 ? Optional.<LabTracker>empty() : labTrackerService.findLabTrackerById(labTrackerId))
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED);
-        existing.ifPresent(currentUser::requireTrackerControl);
+        if (checked) {
+            existing.ifPresent(currentUser::requireTrackerOperate);
+        }
         // Only admins start a new copy straight from the catalog
-        if (existing.isEmpty() && !currentUser.isAdmin()) {
+        if (existing.isEmpty() && (!checked || !currentUser.isAdmin())) {
             throw new AccessDeniedException("Only admins start a new copy of " + lab.getName());
         }
-        // A shared copy belongs to its lab and the solo copy to players without a team, not a team
-        boolean ownerless = existing.map(tracker -> tracker.isShared() || tracker.isSolo()).orElse(false);
+        // A shared copy belongs to its lab, the solo copy to players without a team and a player's copy to them
+        boolean ownerless = existing.map(tracker -> tracker.isShared() || tracker.isSolo() || tracker.isPlayerCopy()).orElse(false);
         Team userTeam = ownerless ? null : existing.map(LabTracker::getLabOwner).orElse(user.getTeam());
         if (!ownerless && userTeam == null) {
             return new LabActionResult(false, null, "Pick a team to start this copy for");
@@ -425,8 +435,10 @@ public class LabService extends BaseService {
             return new LabActionResult(false, labTracker, server.getName() + " is not ACTIVE!");
         }
 
-        if (!usesCapacity(labTracker) && lab.getCapacity() != null && lab.getCapacity() > 0) {
-            long inUse = labTrackerService.findByLabStarted(lab).stream().filter(LabService::usesCapacity).count();
+        // Player copies are limited by their lab's maxPlayerCopies instead, where paused ones do not count
+        if (!labTracker.isPlayerCopy() && !usesCapacity(labTracker) && lab.getCapacity() != null && lab.getCapacity() > 0) {
+            long inUse = labTrackerService.findByLabStarted(lab).stream()
+                    .filter(tracker -> !tracker.isPlayerCopy() && usesCapacity(tracker)).count();
             if (inUse >= lab.getCapacity()) {
                 return new LabActionResult(false, labTracker,
                         lab.getName() + " is at capacity (" + lab.getCapacity() + " running)");
@@ -873,7 +885,7 @@ public class LabService extends BaseService {
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
                 .orElse(null);
         if (labTracker != null) {
-            currentUser.requireTrackerControl(labTracker);
+            currentUser.requireTrackerOperate(labTracker);
         }
         return labTracker;
     }

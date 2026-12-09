@@ -23,6 +23,11 @@ describe('copy lifetime', () => {
     expect(canExtend(life)).toBeTrue();
   });
 
+  it("uses the API's idle pause, which covers a player's own copy without one of its own", () => {
+    const life = copyLifetime(copy({ expiresAt: null, ownerUserId: 'u1', idlePauseMinutes: 30 }, { copyLifetimeMinutes: null }))!;
+    expect(lifetimeLabel(life, NOW)).toBe('Pauses after 30 m idle');
+  });
+
   it('says how long idle copies last when only that limit is set', () => {
     const life = copyLifetime(copy({ expiresAt: null }, { copyLifetimeMinutes: null, idlePauseMinutes: 30 }))!;
     expect(lifetimeLabel(life, NOW)).toBe('Pauses after 30 m idle');

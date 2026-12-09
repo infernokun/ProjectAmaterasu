@@ -13,6 +13,7 @@ import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes;
 import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes.AutoPause;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
+import com.infernokun.amaterasu.services.sessions.CopySessions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +42,7 @@ class CopyLifetimeJanitorTest {
     private LabService labService;
     private LabActionGuard guard;
     private CopyActivityService activity;
+    private CopySessions sessions;
     private CopyLifetimeJanitor janitor;
 
     @BeforeEach
@@ -50,7 +53,8 @@ class CopyLifetimeJanitorTest {
         activity = mock(CopyActivityService.class);
         when(activity.lastActivity(any())).thenAnswer(call -> ((LabTracker) call.getArgument(0)).getLastActivityAt());
         when(labService.autoPause(any(), any())).thenReturn(new LabActionResult(true, null, "paused"));
-        janitor = new CopyLifetimeJanitor(trackers, labService, guard, activity, Clock.fixed(NOW, ZoneOffset.UTC));
+        sessions = mock(CopySessions.class);
+        janitor = new CopyLifetimeJanitor(trackers, labService, guard, activity, List.of(sessions), Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static RemoteServer server(LabStatus status) {
@@ -174,5 +178,52 @@ class CopyLifetimeJanitorTest {
         janitor.pauseDueCopies();
 
         verify(labService).autoPause(eq("b"), any());
+    }
+
+    @Test
+    void anOpenSshSessionCountsAsActivityForAnIdlePause() {
+        LabTracker idle = copy("ssh", lab(null, 30, null, null), LabStatus.ACTIVE, null, NOW.minus(Duration.ofHours(1)));
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(idle));
+        when(sessions.supports(idle)).thenReturn(true);
+        when(sessions.open(idle)).thenReturn(OptionalInt.of(1));
+
+        janitor.pauseDueCopies();
+
+        verify(activity).touch("ssh");
+        verify(labService, never()).autoPause(any(), any());
+
+        // Nobody logged in, or sessions that cannot be read: it pauses as before
+        when(sessions.open(idle)).thenReturn(OptionalInt.of(0), OptionalInt.empty());
+        janitor.pauseDueCopies();
+        janitor.pauseDueCopies();
+        verify(labService, org.mockito.Mockito.times(2)).autoPause(eq("ssh"), any());
+    }
+
+    @Test
+    void aLifetimePauseDoesNotAskForSessions() {
+        LabTracker expired = copy("old", lab(60, 30, null, null), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW.minus(Duration.ofHours(1)));
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(expired));
+        when(sessions.supports(expired)).thenReturn(true);
+        when(sessions.open(expired)).thenReturn(OptionalInt.of(2));
+
+        janitor.pauseDueCopies();
+
+        verify(labService).autoPause(eq("old"), any());
+        verify(sessions, never()).open(any());
+    }
+
+    @Test
+    void aPlayerCopyPausesAfterThirtyIdleMinutesWhenItsLabSetsNone() {
+        Lab lab = lab(null, null, null, null);
+        LabTracker team = copy("team", lab, LabStatus.ACTIVE, null, NOW.minus(Duration.ofMinutes(31)));
+        LabTracker player = copy("player", lab, LabStatus.ACTIVE, null, NOW.minus(Duration.ofMinutes(31)));
+        player.setOwnerUserId("u1");
+        assertThat(CopyLifetimeJanitor.decide(team, team.getLastActivityAt(), NOW, false)).isEmpty();
+        assertThat(CopyLifetimeJanitor.decide(player, player.getLastActivityAt(), NOW, false))
+                .contains(new AutoPause(CopyLifetimes.IDLE, "Paused after 30 m idle"));
+        assertThat(player.idlePauseMinutes()).isEqualTo(CopyLifetimes.PLAYER_COPY_IDLE_MINUTES);
+        // The lab's own setting wins
+        lab.setIdlePauseMinutes(90);
+        assertThat(CopyLifetimeJanitor.decide(player, player.getLastActivityAt(), NOW, false)).isEmpty();
     }
 }

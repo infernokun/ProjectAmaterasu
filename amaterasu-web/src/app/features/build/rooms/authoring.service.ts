@@ -5,7 +5,7 @@ import { DifficultyLevel } from '../../../enums/difficulty-level.enum';
 import { ApiResponse } from '../../../models/api-response.model';
 import { EnvironmentService } from '../../../services/environment.service';
 
-export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM';
+export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM' | 'PER_PLAYER';
 export type TeamCredit = 'SEE_TEAMMATES' | 'SHARED_SOLVES';
 /** STATIC matches the text; REGEX matches the whole answer against a pattern. */
 export type FlagType = 'STATIC' | 'REGEX';
@@ -41,6 +41,8 @@ export interface AuthorRoom {
   submissionsPaused?: boolean;
   /** Labels players filter the Labs list by, in this order. */
   categories?: string[];
+  /** PER_PLAYER: how many player copies run at once; null for no lab limit. */
+  maxPlayerCopies?: number | null;
 }
 
 /** Fields a lab edit can send; left out ones stay as they are. */
@@ -58,6 +60,8 @@ export interface RoomChanges {
   rules?: RoomRules;
   /** Replaces the categories; empty clears them. */
   categories?: string[];
+  /** PER_PLAYER: the running copy limit; 0 clears it. */
+  maxPlayerCopies?: number;
 }
 
 export interface AuthorFlag {
@@ -303,6 +307,7 @@ export function toRoom(raw: any): AuthorRoom {
     answersPerMinute: raw.answersPerMinute ?? null,
     submissionsPaused: raw.submissionsPaused === true,
     categories: Array.isArray(raw.categories) ? raw.categories : [],
+    maxPlayerCopies: raw.maxPlayerCopies ?? null,
   };
 }
 

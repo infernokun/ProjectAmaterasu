@@ -47,6 +47,12 @@ export class PlayApiService {
       { ...(target ? { target } : {}), ...(fresh ? { fresh } : {}) }));
   }
 
+  /** Leaves a per-player lab's waiting line; staff may name someone else's copy. */
+  leaveLine(roomId: string, target?: string): Observable<EnvironmentActionResult> {
+    return this.data(this.http.post<ApiResponse<EnvironmentActionResult>>(this.url(`/room/${roomId}/environment/leave-line`),
+      target ? { target } : {}));
+  }
+
   /** Pushes a copy's automatic pause back by its environment's extend step; returns the copy as a raw tracker. */
   extendCopy(trackerId: string): Observable<unknown> {
     return this.data(this.http.post<ApiResponse<unknown>>(this.url(`/lab-tracker/${trackerId}/extend`), {}));

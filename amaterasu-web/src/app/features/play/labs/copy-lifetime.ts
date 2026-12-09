@@ -35,7 +35,8 @@ export function copyLifetime(tracker: LabTracker | null | undefined): CopyLifeti
   if (!tracker || environmentStatus(tracker) !== 'RUNNING') return null;
   const lab = tracker.labStarted;
   const lifetime = positive(lab?.copyLifetimeMinutes);
-  const idleMinutes = positive(lab?.idlePauseMinutes);
+  // The API's figure also covers the default for a player's own copy
+  const idleMinutes = positive(tracker.idlePauseMinutes ?? lab?.idlePauseMinutes);
   const expiresAt = lifetime ? time(tracker.expiresAt) : null;
   const lastActivity = time(tracker.lastActivityAt);
   const idleAt = idleMinutes && lastActivity !== null ? lastActivity + idleMinutes * MINUTE : null;

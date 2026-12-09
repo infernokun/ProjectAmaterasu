@@ -20,6 +20,7 @@ import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomUserRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
+import com.infernokun.amaterasu.repositories.lab.PlayerCopyWaitRepository;
 import com.infernokun.amaterasu.utils.ScenarioText;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
@@ -43,6 +44,7 @@ public class RoomService {
     private final TeamRepository teamRepository;
     private final LabTeamMemberRepository labTeamMemberRepository;
     private final TeamPointsAwardRepository teamPointsAwardRepository;
+    private final PlayerCopyWaitRepository playerCopyWaits;
 
     public List<Room> findAllRooms() {
         return roomRepository.findAll();
@@ -95,6 +97,7 @@ public class RoomService {
         labFileService.deleteAll(id);
         ctfEntityService.deleteByRoomId(id);
         roomUserRepository.deleteAll(roomUserRepository.findByRoomId(id));
+        playerCopyWaits.clear(id);
         roomRepository.delete(room);
         return room;
     }
@@ -161,6 +164,22 @@ public class RoomService {
             throw new ResourceInUseException(room.getName() + "'s shared environment is deployed. Stop it before changing the environment.");
         }
         applyEnvironment(room, mode, environmentId);
+        if (mode != EnvironmentMode.PER_PLAYER) {
+            playerCopyWaits.clear(room.getId());
+        }
+    }
+
+    static final int MAX_PLAYER_COPIES = 500;
+
+    /** Sets how many player copies may run at once; 0 or less clears the limit. Null leaves it as it is. */
+    public void applyPlayerCopyLimit(Room room, Integer maxPlayerCopies) {
+        if (maxPlayerCopies == null) {
+            return;
+        }
+        if (maxPlayerCopies > MAX_PLAYER_COPIES) {
+            throw new IllegalArgumentException("A lab runs at most " + MAX_PLAYER_COPIES + " player copies at once");
+        }
+        room.setMaxPlayerCopies(maxPlayerCopies < 1 ? null : maxPlayerCopies);
     }
 
     /**

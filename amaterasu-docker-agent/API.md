@@ -362,6 +362,32 @@ In each labelled container, in parallel, the agent runs `docker exec -i -u 0 <co
 
 Like checks, account calls do not take the copy's lock.
 
+### `GET /v1/labs/{project}/sessions`
+
+Counts open SSH sessions in the copy's login containers: the running services labelled
+`amaterasu.bastion: "true"` or `amaterasu.accounts: "true"`. Amaterasu asks before it pauses an idle copy, so
+a player working over their own SSH client is not paused mid-work.
+
+In each such container, in parallel, the agent runs `docker exec -u 0 <container> cat /proc/net/tcp
+/proc/net/tcp6` for at most 10 s and counts connections to local port 22 in state `ESTABLISHED`. No extra
+tools or capabilities are needed in the image beyond `cat`.
+
+`200`:
+
+```json
+{"sessions": 1, "services": [{"service": "bastion", "ok": true, "sessions": 1}]}
+```
+
+- A container whose read failed or timed out has `"ok": false, "sessions": 0`.
+- A copy without login containers gives `{"sessions": 0, "services": []}`.
+
+| Status | Code | When |
+| ------ | ---- | ---- |
+| `400` | `bad_request` | Bad project id |
+| `404` | `not_found` | No such copy |
+
+Like checks, it does not take the copy's lock.
+
 ## What the agent changes
 
 `run.yaml` is the submitted file with these changes, applied before the policy check:

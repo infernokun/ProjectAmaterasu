@@ -146,6 +146,19 @@ class AgentDockerClientTest {
     }
 
     @Test
+    void countsOpenSshSessionsAndRefusesAnAnswerWithoutACount() {
+        agent.expect(requestTo(BASE + "/v1/labs/t1/sessions")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"sessions\": 2, \"services\": [{\"service\": \"bastion\", \"ok\": true, \"sessions\": 2}]}",
+                        MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/sessions"))
+                .andRespond(withSuccess("{\"services\": []}", MediaType.APPLICATION_JSON));
+
+        assertThat(client.sessions(tracker, server)).isEqualTo(2);
+        assertThatThrownBy(() -> client.sessions(tracker, server)).isInstanceOf(AgentDockerClient.AgentException.class);
+        agent.verify();
+    }
+
+    @Test
     void lockSendsNoPasswordOrGroup() {
         agent.expect(requestTo(BASE + "/v1/labs/t1/accounts")).andExpect(jsonPath("$.action").value("lock"))
                 .andExpect(jsonPath("$.password").doesNotExist()).andExpect(jsonPath("$.group").doesNotExist())

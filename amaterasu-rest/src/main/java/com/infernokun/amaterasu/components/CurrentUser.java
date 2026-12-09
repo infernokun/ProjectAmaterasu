@@ -149,6 +149,28 @@ public class CurrentUser {
         }
     }
 
+    /** Who may start, pause, resume, stop or rebuild a copy: those who control it, and a player their own copy. */
+    public void requireTrackerOperate(LabTracker labTracker) {
+        if (!canOperate(labTracker)) {
+            throw new AccessDeniedException("Only admins, the lab's facilitators and the copy's player start and stop it");
+        }
+    }
+
+    /**
+     * {@link #canControl}, or the player who owns a per-player copy while a lab running it is visible to them and
+     * they are not removed from it. Logs, compose files and other services stay with those who control the copy.
+     */
+    public boolean canOperate(LabTracker labTracker) {
+        if (canControl(labTracker)) {
+            return true;
+        }
+        if (!labTracker.isPlayerCopy() || !labTracker.getOwnerUserId().equals(id())) {
+            return false;
+        }
+        User user = user();
+        return roomsRunning(labTracker).stream().anyMatch(room -> canSee(room) && !isOut(user, room));
+    }
+
     public boolean canControl(LabTracker labTracker) {
         if (isAdmin()) {
             return true;
@@ -159,14 +181,15 @@ public class CurrentUser {
         return roomsRunning(labTracker).stream().anyMatch(this::canRun);
     }
 
-    /** The lab a shared copy belongs to, or every per-team lab using the copy's environment. */
+    /** The lab a shared copy belongs to, or every per-team (per-player) lab using the copy's environment. */
     private List<Room> roomsRunning(LabTracker labTracker) {
         if (labTracker.isShared()) {
             return roomRepository.findById(labTracker.getRoomId()).map(List::of).orElse(List.of());
         }
         String environmentId = labTracker.getLabStarted() != null ? labTracker.getLabStarted().getId() : null;
+        EnvironmentMode mode = labTracker.isPlayerCopy() ? EnvironmentMode.PER_PLAYER : EnvironmentMode.PER_TEAM;
         return roomRepository.findAll().stream()
-                .filter(room -> room.effectiveMode() == EnvironmentMode.PER_TEAM && environmentId != null
+                .filter(room -> room.effectiveMode() == mode && environmentId != null
                         && environmentId.equals(room.getEnvironmentId()))
                 .toList();
     }
