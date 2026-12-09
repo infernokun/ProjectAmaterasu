@@ -17,9 +17,11 @@ import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Placement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.util.List;
 import java.util.Optional;
@@ -28,16 +30,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Where each copy is, and starting one whose server is offline. */
+/** Where each copy is, starting one whose server is offline, and rebuilding one. */
 class LabEnvironmentServiceTest {
     private final LabTrackerService trackers = mock(LabTrackerService.class);
     private final LabService labs = mock(LabService.class);
     private final EnvironmentAvailabilityService availability = mock(EnvironmentAvailabilityService.class);
+    private final LabActionGuard guard = mock(LabActionGuard.class);
+    private final RemoteServerService servers = mock(RemoteServerService.class);
+    private final AuditService audit = mock(AuditService.class);
     private LabEnvironmentService service;
 
     private RemoteServer mockNode;
@@ -47,9 +53,9 @@ class LabEnvironmentServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new LabEnvironmentService(trackers, labs, mock(RemoteServerService.class), mock(CurrentUser.class),
-                mock(LabActionGuard.class), mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                availability);
+        service = new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
+                guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
+                availability, audit, mock(ApplicationEventPublisher.class));
         mockNode = server("s1", "proxmox-mock", LabStatus.ACTIVE);
         proxmox2 = server("s2", "proxmox2", LabStatus.OFFLINE);
         Lab hunt = Lab.builder().name("Linux Box Hunt").labType(LabType.VIRTUAL_MACHINE).vmIds(List.of(9003, 9004))
@@ -151,6 +157,53 @@ class LabEnvironmentServiceTest {
         LabActionResult result = service.start(room, "shared", null, false);
         assertThat(result.isSuccessful()).isFalse();
         assertThat(result.getOutput()).isEqualTo(why);
+        verify(labs, never()).startLab(any(), any(), any(), any());
+    }
+
+    @Test
+    void aRebuildStopsThenStartsTheCopyOnTheSameServer() {
+        shared.setRemoteServer(mockNode);
+        shared.setLabStatus(LabStatus.ACTIVE);
+        when(servers.findServerById("s1")).thenReturn(mockNode);
+        when(labs.stopLab(any(), any(), eq("t1"), any())).thenAnswer(call -> {
+            shared.setLabStatus(LabStatus.STOPPED);
+            return new LabActionResult(true, shared, "torn down");
+        });
+        Placement placement = new Placement(mockNode, null, null);
+        when(availability.reserve(room.getEnvironment(), mockNode)).thenReturn(placement);
+        when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
+
+        assertThat(service.rebuild(room, "shared").isSuccessful()).isTrue();
+        verify(labs).stopLab("l1", null, "t1", null);
+        verify(labs).startLab("l1", null, "t1", mockNode);
+        verify(audit).record(eq("LAB_REBUILT"), eq("LAB_TRACKER"), eq("t1"), any(), any(), any());
+    }
+
+    @Test
+    void aRebuildWaitsForAnotherActionAndNeverTearsDownACopyItCannotBringBack() {
+        shared.setRemoteServer(mockNode);
+        shared.setLabStatus(LabStatus.ACTIVE);
+        when(guard.isBusy("t1")).thenReturn(true);
+        assertThat(service.rebuild(room, "shared").getOutput()).isEqualTo("Another action is already running for this lab");
+
+        when(guard.isBusy("t1")).thenReturn(false);
+        mockNode.setNoNewLabs(true);
+        assertThat(service.rebuild(room, "shared").getOutput()).contains("takes no new labs");
+
+        mockNode.setNoNewLabs(false);
+        shared.setRemoteServer(proxmox2);
+        assertThat(service.rebuild(room, "shared").getOutput()).contains("offline");
+        verify(labs, never()).stopLab(any(), any(), any(), any());
+    }
+
+    @Test
+    void aFailedTeardownStartsNothing() {
+        shared.setRemoteServer(mockNode);
+        shared.setLabStatus(LabStatus.ACTIVE);
+        when(labs.stopLab(any(), any(), any(), any())).thenReturn(new LabActionResult(false, shared, "node said no"));
+        LabActionResult result = service.rebuild(room, "shared");
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains("node said no");
         verify(labs, never()).startLab(any(), any(), any(), any());
     }
 }

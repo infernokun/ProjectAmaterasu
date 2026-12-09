@@ -248,4 +248,26 @@ class CodeQuestionIntegrationTest extends IntegrationSupport {
         body.put("language", "ruby");
         send(post("/api/ctf-entity"), body, admin).andExpect(status().isBadRequest());
     }
+
+    @Test
+    void anotherTryLetsARunAgainAndRemovedPlayersCannotRunOrReachTheCopy() throws Exception {
+        String member = token(player);
+        String staff = token(facilitator);
+        verdict(false, "Not yet", "");
+        run(code, "print('hi')", member);
+        run(code, "print('hi')", member);
+        assertThat(run(code, "print('hi')", member).getResponse().getStatus()).isEqualTo(400);
+
+        send(post("/api/room/" + room.getId() + "/manage/attempts"), Map.of("userId", player.getId(), "questionId", code.getId(),
+                "reason", "The checker was down"), staff).andExpect(status().isOk());
+        assertThat(run(code, "print('hi')", member).getResponse().getStatus()).isEqualTo(200);
+
+        send(put("/api/room/" + room.getId() + "/manage/players/" + player.getId() + "/status"),
+                Map.of("status", "KICKED", "reason", "Left the event"), staff).andExpect(status().isOk());
+        MvcResult refused = run(check, null, member);
+        assertThat(refused.getResponse().getStatus()).isEqualTo(400);
+        assertThat(message(refused)).contains("no longer answer");
+        verify(agent, org.mockito.Mockito.times(3)).runCheck(any(), any(), anyString(), any(), anyString(), anyString(), anyInt());
+        call(get("/api/lab-tracker/" + copy.getId() + "/access"), member).andExpect(status().isForbidden());
+    }
 }

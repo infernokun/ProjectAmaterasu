@@ -62,7 +62,9 @@ public class LabManageService {
     static final int WRONG_ANSWERS = 10;
     private static final int[] BUCKET_MINUTES = {5, 15, 30, 60, 180, 360, 720, 1440, 10080};
     private static final int MAX_BUCKETS = 48;
-    private static final List<String> ENVIRONMENT_ACTIONS = List.of("LAB_STARTED", "LAB_PAUSED", "LAB_STOPPED", "LAB_ACTION_FAILED");
+    private static final List<String> ENVIRONMENT_ACTIONS = List.of("LAB_STARTED", "LAB_PAUSED", "LAB_STOPPED", "LAB_REBUILT",
+            "LAB_ACTION_FAILED");
+    private static final int COPY_NAMES = 8;
     private static final List<String> TEAM_ACTIONS = List.of("LAB_TEAM_MODE_CHANGED", "LAB_TEAM_CREATED", "LAB_TEAM_UPDATED",
             "LAB_TEAM_DELETED", "LAB_TEAM_MEMBERS_CHANGED", "LAB_TEAMS_COPIED");
 
@@ -87,6 +89,9 @@ public class LabManageService {
         final Room room;
         final List<CTFEntity> questions;
         final Map<String, CTFEntity> questionsById;
+        /** Everyone with a seat, removed and banned players too. */
+        final List<RoomUser> seats;
+        /** Those still in the lab: what the counts and the boards use. */
         final List<RoomUser> players;
         final List<CTFEntityAnswer> answers;
         final Map<String, Team> teams;
@@ -96,10 +101,8 @@ public class LabManageService {
             this.room = room;
             this.questions = ctfEntityRepository.findByRoomId(room.getId()).stream().sorted(CTFEntityService.ROOM_ORDER).toList();
             this.questionsById = questions.stream().collect(Collectors.toMap(CTFEntity::getId, Function.identity()));
-            this.players = roomUserService.findByRoomIdOrderByPointsDesc(room.getId()).stream()
-                    .filter(player -> player.getRoomUserStatus() != RoomUserStatus.KICKED
-                            && player.getRoomUserStatus() != RoomUserStatus.BANNED)
-                    .toList();
+            this.seats = roomUserService.findByRoomIdOrderByPointsDesc(room.getId());
+            this.players = seats.stream().filter(player -> !isOut(player)).toList();
             this.answers = answerRepository.findByRoomUserRoomId(room.getId()).stream()
                     .filter(answer -> answer.getCtfEntity() != null && answer.getRoomUser() != null && answer.getRoomUser().getUser() != null)
                     .toList();
@@ -157,7 +160,8 @@ public class LabManageService {
 
         Map<String, LocalDateTime> lastActivity = lastActivity(lab);
         LocalDateTime activeSince = now.minus(ACTIVE);
-        int active = (int) lastActivity.values().stream().filter(at -> at != null && at.isAfter(activeSince)).count();
+        int active = (int) lab.players.stream().map(player -> lastActivity.get(player.getId()))
+                .filter(at -> at != null && at.isAfter(activeSince)).count();
 
         LocalDateTime first = lab.players.stream().map(RoomUser::getCreatedAt).filter(Objects::nonNull)
                 .min(Comparator.naturalOrder()).orElse(null);
@@ -249,15 +253,16 @@ public class LabManageService {
         Map<String, LocalDateTime> lastActivity = lastActivity(lab);
         Map<String, List<CTFEntityAnswer>> byPlayer = lab.answers.stream()
                 .collect(Collectors.groupingBy(answer -> answer.getRoomUser().getId()));
-        List<LabManage.PlayerRow> rows = lab.players.stream()
+        List<LabManage.PlayerRow> rows = lab.seats.stream()
                 .map(player -> playerRow(lab, player, byPlayer.getOrDefault(player.getId(), List.of()), lastActivity))
                 .toList();
+        List<LabManage.PlayerRow> playing = rows.stream().filter(row -> row.status() == null || !row.status().isOut()).toList();
 
         Map<String, List<TeamPointsAward>> awards = teamAwards.findByRoomIdOrderByAwardedAtAsc(room.getId()).stream()
                 .collect(Collectors.groupingBy(TeamPointsAward::getTeamId));
         List<LabManage.TeamRow> teams = new ArrayList<>();
         for (Team team : teamResolver.teamsIn(room)) {
-            List<LabManage.PlayerRow> members = rows.stream().filter(row -> team.getId().equals(row.teamId())).toList();
+            List<LabManage.PlayerRow> members = playing.stream().filter(row -> team.getId().equals(row.teamId())).toList();
             int awardPoints = awards.getOrDefault(team.getId(), List.of()).stream().mapToInt(award -> value(award.getPoints())).sum();
             Set<String> memberIds = members.stream().map(LabManage.PlayerRow::userId).collect(Collectors.toSet());
             int solved = (int) lab.answers.stream()
@@ -280,7 +285,7 @@ public class LabManageService {
     /** One player's progress on every question, their attempts and their points history. */
     public LabManage.PlayerDetail player(Room room, String userId) {
         Snapshot lab = new Snapshot(room);
-        RoomUser player = lab.players.stream().filter(seat -> seat.getUser().getId().equals(userId)).findFirst()
+        RoomUser player = lab.seats.stream().filter(seat -> seat.getUser().getId().equals(userId)).findFirst()
                 .orElseThrow(() -> new ResourceNotFoundException("That player has no progress in " + room.getName()));
         List<CTFEntityAnswer> mine = lab.answers.stream().filter(answer -> answer.getRoomUser().getId().equals(player.getId())).toList();
         Map<String, CTFEntityAnswer> byQuestion = mine.stream()
@@ -299,16 +304,53 @@ public class LabManageService {
                         .map(User::getUsername).findFirst().orElse(null);
             }
             List<CTFEntityHintUsage> hints = answer == null ? List.of() : orEmpty(answer.getHintUsages());
+            boolean solved = answer != null && Boolean.TRUE.equals(answer.getCorrect());
+            int extra = answer != null ? value(answer.getExtraAttempts()) : 0;
+            Integer limit = CTFEntityAnswer.attemptLimit(question.getMaxAttempts(), extra);
+            int attempts = answer != null ? value(answer.getAttempts()) : 0;
             return new LabManage.QuestionProgress(question.getId(), question.getQuestion(), value(question.getPoints()),
-                    answer != null && Boolean.TRUE.equals(answer.getCorrect()),
-                    answer != null ? toInstant(answer.getSolvedAt()) : null, answer != null ? value(answer.getScore()) : 0,
-                    answer != null ? value(answer.getAttempts()) : 0, hints.size(),
-                    hints.stream().mapToInt(usage -> value(usage.getPointsDeducted())).sum(),
-                    answer != null ? answer.getCreditedBy() : null, teammate);
+                    solved, answer != null ? toInstant(answer.getSolvedAt()) : null, answer != null ? value(answer.getScore()) : 0,
+                    attempts, hints.size(), hints.stream().mapToInt(usage -> value(usage.getPointsDeducted())).sum(),
+                    answer != null ? answer.getCreditedBy() : null, teammate, limit, extra,
+                    !solved && limit != null && attempts >= limit);
         }).toList();
         Map<String, List<CTFEntityAnswer>> byPlayer = Map.of(player.getId(), mine);
         LabManage.PlayerRow row = playerRow(lab, player, byPlayer.get(player.getId()), lastActivity(lab));
-        return new LabManage.PlayerDetail(row, questions, submissions(lab, mine), orEmpty(player.getPointsHistory()));
+        return new LabManage.PlayerDetail(row, questions, submissions(lab, mine), orEmpty(player.getPointsHistory()),
+                copyOf(lab, player.getUser()));
+    }
+
+    /** The copy the player works in, and who else does. */
+    private LabManage.PlayerCopy copyOf(Snapshot lab, User user) {
+        String target = labEnvironmentService.copyTargetFor(lab.room, user).orElse(null);
+        if (target == null) {
+            return null;
+        }
+        EnvironmentCopy copy;
+        try {
+            copy = labEnvironmentService.copy(lab.room, target).orElse(null);
+        } catch (IllegalArgumentException | ResourceNotFoundException notPlaying) {
+            // A team that no longer plays here: the detail still opens, without a copy
+            return null;
+        }
+        if (copy == null) {
+            return null;
+        }
+        Team team = lab.teamOf(user);
+        List<String> others;
+        if (team != null && target.startsWith(LabEnvironmentService.TEAM)) {
+            others = teamResolver.members(lab.room, team).stream().filter(member -> !member.getId().equals(user.getId()))
+                    .map(User::getUsername).filter(Objects::nonNull).sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        } else {
+            boolean solo = LabEnvironmentService.SOLO.equals(target);
+            others = lab.seats.stream().map(RoomUser::getUser)
+                    .filter(other -> !other.getId().equals(user.getId()) && (!solo || lab.teamOf(other) == null))
+                    .map(User::getUsername).filter(Objects::nonNull).sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        }
+        int count = Math.max(others.size(), copy.members() - 1);
+        String label = copy.teamId() != null ? copy.label() + "'s copy" : copy.label();
+        return new LabManage.PlayerCopy(copy.target(), label, copy.status(), copy.server() != null, copy.server(),
+                count, others.size() > COPY_NAMES ? others.subList(0, COPY_NAMES) : others);
     }
 
     public List<LabManage.QuestionStats> questions(Room room) {
@@ -356,7 +398,7 @@ public class LabManageService {
     public List<ActivityItem> activity(Room room, int limit) {
         Snapshot lab = new Snapshot(room);
         List<ActivityItem> items = new ArrayList<>();
-        for (RoomUser player : lab.players) {
+        for (RoomUser player : lab.seats) {
             Team team = lab.teamOf(player.getUser());
             String teamName = team != null ? team.getName() : null;
             if (player.getCreatedAt() != null) {
@@ -405,6 +447,11 @@ public class LabManageService {
         }
         auditEventRepository.findTop500ByTargetTypeAndTargetIdInAndActionInOrderByAtDesc("ROOM", List.of(room.getId()), TEAM_ACTIONS)
                 .forEach(event -> items.add(audited(ActivityKind.TEAMS, event, teamText(event.getAction()))));
+        if (!lab.seats.isEmpty()) {
+            auditEventRepository.findTop500ByTargetTypeAndTargetIdInAndActionInOrderByAtDesc(PlayerActionsService.SEAT,
+                            lab.seats.stream().map(RoomUser::getId).toList(), PlayerActionsService.ACTIONS)
+                    .forEach(event -> items.add(audited(ActivityKind.PLAYER, event, playerText(event))));
+        }
         Set<String> trackers = trackerIds(room);
         if (!trackers.isEmpty()) {
             auditEventRepository.findTop500ByTargetTypeAndTargetIdInAndActionInOrderByAtDesc("LAB_TRACKER", trackers, ENVIRONMENT_ACTIONS)
@@ -438,12 +485,23 @@ public class LabManageService {
         };
     }
 
+    private static String playerText(AuditEvent event) {
+        String who = event.getTargetLabel() != null ? event.getTargetLabel() : "a player";
+        return switch (event.getAction()) {
+            case PlayerActionsService.ATTEMPTS_GIVEN -> "gave " + who + " more attempts";
+            case PlayerActionsService.PLAYER_REMOVED -> "removed " + who + " from the lab";
+            case PlayerActionsService.PLAYER_BANNED -> "banned " + who + " from the lab";
+            default -> "let " + who + " back in";
+        };
+    }
+
     private static String environmentText(AuditEvent event) {
         String copy = event.getTargetLabel() != null ? event.getTargetLabel() : "the environment";
         return switch (event.getAction()) {
             case "LAB_STARTED" -> "started " + copy;
             case "LAB_PAUSED" -> "paused " + copy;
             case "LAB_STOPPED" -> "stopped " + copy;
+            case "LAB_REBUILT" -> "rebuilt " + copy;
             default -> "could not change " + copy;
         };
     }
@@ -459,13 +517,15 @@ public class LabManageService {
                 (int) answers.stream().filter(answer -> Boolean.TRUE.equals(answer.getCorrect())).count(),
                 attempts.size(), (int) attempts.stream().filter(attempt -> !attempt.correct()).count(), hints.size(),
                 hints.stream().mapToInt(usage -> value(usage.getPointsDeducted())).sum(),
-                toInstant(player.getCreatedAt()), toInstant(lastActivity.get(player.getId())));
+                toInstant(player.getCreatedAt()), toInstant(lastActivity.get(player.getId())),
+                player.getRoomUserStatus() == null || player.getRoomUserStatus() == RoomUserStatus.NONE
+                        || player.getRoomUserStatus() == RoomUserStatus.LEFT ? RoomUserStatus.JOINED : player.getRoomUserStatus());
     }
 
     /** The last thing each player did, by their progress record's id. */
     private static Map<String, LocalDateTime> lastActivity(Snapshot lab) {
         Map<String, LocalDateTime> last = new HashMap<>();
-        for (RoomUser player : lab.players) {
+        for (RoomUser player : lab.seats) {
             latest(last, player.getId(), player.getCreatedAt());
         }
         for (CTFEntityAnswer answer : lab.answers) {
@@ -531,6 +591,10 @@ public class LabManageService {
             return -1;
         }
         return (int) Math.min(count - 1, Duration.between(start, at).toMinutes() / minutes);
+    }
+
+    private static boolean isOut(RoomUser seat) {
+        return seat.getRoomUserStatus() != null && seat.getRoomUserStatus().isOut();
     }
 
     private static int percent(int part, int whole) {

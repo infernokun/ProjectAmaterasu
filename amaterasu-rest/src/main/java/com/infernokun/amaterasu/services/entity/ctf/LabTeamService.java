@@ -11,6 +11,7 @@ import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabTeamsView;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
+import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
@@ -137,6 +138,13 @@ public class LabTeamService {
         for (String userId : new LinkedHashSet<>(userIds)) {
             users.add(userRepository.findById(userId)
                     .orElseThrow(() -> new IllegalArgumentException("One of the picked accounts no longer exists")));
+        }
+        // Banned players stay out until staff lift the ban
+        for (User user : users) {
+            if (roomUserRepository.findByUserAndRoom(user, room).map(seat -> seat.getRoomUserStatus() == RoomUserStatus.BANNED)
+                    .orElse(false)) {
+                throw new IllegalStateException(user.getUsername() + " is banned from " + room.getName() + ". Lift the ban first.");
+            }
         }
         List<User> added = new ArrayList<>();
         for (User user : users) {

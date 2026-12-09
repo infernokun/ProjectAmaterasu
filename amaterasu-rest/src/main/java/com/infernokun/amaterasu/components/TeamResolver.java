@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Which team a user plays on in a lab. Everything team-related in a lab goes through
@@ -107,6 +108,11 @@ public class TeamResolver {
      * resolves them to it. A copy no lab runs falls back to the site team that owns it.
      */
     public boolean worksIn(User user, LabTracker tracker) {
+        return worksIn(user, tracker, room -> true);
+    }
+
+    /** As above, counting only the labs {@code counts} accepts; a copy no lab runs still falls back to its owner. */
+    public boolean worksIn(User user, LabTracker tracker, Predicate<Room> counts) {
         if (user == null || tracker == null || tracker.isShared()) {
             return false;
         }
@@ -127,7 +133,7 @@ public class TeamResolver {
                     ? memberRepository.findByTeamId(owner.getId()).stream().anyMatch(member -> member.getUser().getId().equals(user.getId()))
                     : user.getTeam() != null && owner.getId().equals(user.getTeam().getId());
         }
-        return rooms.stream().anyMatch(room -> owns(tracker, teamOf(room, user)));
+        return rooms.stream().filter(counts).anyMatch(room -> owns(tracker, teamOf(room, user)));
     }
 
     /** Whether the copy is the one a player on this team (or none) uses. */

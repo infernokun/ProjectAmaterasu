@@ -15,6 +15,11 @@ public enum RoomUserStatus {
 
     private final String value;
 
+    /** Removed or banned: out of the lab until staff let them back in. */
+    public boolean isOut() {
+        return this == KICKED || this == BANNED;
+    }
+
     @JsonValue
     final String value() {
         return this.value;

@@ -6,8 +6,15 @@ import { EmptyStateComponent } from '../../../../shared/ui/empty-state.component
 import { IconComponent } from '../../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { LabManageApi } from './lab-manage-api.service';
-import { ManagePlayers, PlayerDetail, PlayerRow, QuestionProgress, Submission } from './lab-manage.models';
+import { ENVIRONMENT_STATUS_META } from '../environment-status';
+import { ManagePlayers, PlayerDetail, PlayerRow, PlayerStatus, QuestionProgress, Submission } from './lab-manage.models';
 import { ManageActions } from './manage-actions.service';
+import { othersText } from './manage-dialogs';
+
+const OUT: Partial<Record<PlayerStatus, { label: string; tone: string; note: string }>> = {
+  KICKED: { label: 'Removed', tone: 's-warn', note: 'Removed from this lab' },
+  BANNED: { label: 'Banned', tone: 's-bad', note: 'Banned from this lab' },
+};
 
 /** Players and teams with their solves, attempts, hints and points; a player opens to every question and their history. */
 @Component({
@@ -21,16 +28,34 @@ import { ManageActions } from './manage-actions.service';
           <button type="button" class="btn sm ghost" (click)="close()"><app-icon name="close" size="sm" />All players</button>
           <div class="row">
             <button type="button" class="btn sm" (click)="award(d.player)"><app-icon name="award" size="sm" />Award points</button>
-            <button type="button" class="btn sm danger" (click)="resetAll(d.player)">Reset lab</button>
+            @if (d.copy?.deployed) {
+              <button type="button" class="btn sm" (click)="rebuild(d)"><app-icon name="refresh" size="sm" />Rebuild copy</button>
+            }
+            <button type="button" class="btn sm danger" (click)="startOver(d)">Start over</button>
+            @if (out(d.player); as o) {
+              <button type="button" class="btn sm primary" (click)="letBackIn(d.player)">{{ d.player.status === 'BANNED' ? 'Lift ban' : 'Let back in' }}</button>
+            } @else {
+              <button type="button" class="btn sm danger" (click)="remove(d.player)">Remove or ban</button>
+            }
           </div>
         </div>
+        @if (out(d.player); as o) {
+          <div class="banner warn" role="status"><app-icon name="lock" /><div>
+            <strong>{{ o.note }}.</strong> {{ d.player.username }} cannot answer, unlock hints, run checks or reach the lab's copies, and is
+            off the public scoreboard.@if (d.player.status === 'BANNED') { They cannot be put on one of this lab's teams.}</div></div>
+        }
         <section class="card stack tight">
           <div class="row"><h3 class="h3 grow">{{ d.player.displayName || d.player.username }}
-            @if (d.player.displayName) {<span class="small muted"> {{ d.player.username }}</span>}</h3>
+            @if (d.player.displayName) {<span class="small muted"> {{ d.player.username }}</span>}
+            @if (out(d.player); as o) {<span class="chip" [class]="'chip ' + o.tone">{{ o.label }}</span>}</h3>
             <span class="num strong">{{ fmt.points(d.player.points) }} pts</span></div>
           <div class="small dim">{{ d.player.teamName ? 'On ' + d.player.teamName : 'No team in this lab' }} · {{ d.player.solves }} solved ·
             {{ d.player.attempts }} attempts ({{ d.player.wrongAttempts }} wrong) · {{ d.player.hintsUsed }} hints
             @if (d.player.lastActivityAt) {· last active {{ fmt.ago(d.player.lastActivityAt) }}}</div>
+          @if (d.copy; as copy) {
+            <div class="small dim">Works in {{ copy.label }} <span class="chip" [class]="'chip s-' + statusMeta[copy.status].tone">{{ statusMeta[copy.status].label }}</span>
+              @if (copy.others) { · shared with {{ others(copy) }}}</div>
+          }
         </section>
 
         <section class="card flush" aria-label="Questions">
@@ -47,17 +72,24 @@ import { ManageActions } from './manage-actions.service';
                         <span class="small muted"> {{ fmt.dateTime(question.solvedAt) }}</span>
                       } @else if (question.solvedByTeammate) {
                         <span class="chip s-active">Solved by {{ question.solvedByTeammate }}</span>
+                      } @else if (question.lockedOut) {
+                        <span class="chip s-warn">Out of attempts</span>
                       } @else if (question.attempts) {
                         <span class="chip s-off">Not solved</span>
                       } @else {
                         <span class="small muted">Not tried</span>
                       }
                     </span></td>
-                    <td data-label="Attempts" class="r num">{{ question.attempts }}</td>
+                    <td data-label="Attempts" class="r num">{{ question.attempts }}@if (question.attemptLimit) {<span class="small muted"> / {{ question.attemptLimit }}</span>}</td>
                     <td data-label="Hints" class="r num">{{ question.hintsUsed }}{{ question.hintPoints ? ' (' + fmt.signed(-question.hintPoints) + ')' : '' }}</td>
                     <td data-label="Score" class="r num">{{ question.score }}</td>
                     <td class="acts r"><div class="row">
                       @if (!question.solved && !question.solvedByTeammate) {
+                        @if (question.lockedOut) {
+                          <button type="button" class="btn sm primary" (click)="giveAttempts(d.player, question)">Give another try</button>
+                        } @else if (question.attemptLimit) {
+                          <button type="button" class="btn sm ghost" (click)="giveAttempts(d.player, question)">More attempts</button>
+                        }
                         <button type="button" class="btn sm" (click)="credit(d.player, question)">Give credit</button>
                       }
                       @if (question.attempts || question.solved || question.hintsUsed) {
@@ -120,17 +152,26 @@ import { ManageActions } from './manage-actions.service';
           @if (l.players.length) {
             <div class="table-wrap">
               <table class="t resp">
-                <thead><tr><th>Player</th><th>Team</th><th class="r">Points</th><th class="r">Solved</th><th class="r">Attempts</th><th class="r">Hints</th><th>Last active</th></tr></thead>
+                <thead><tr><th>Player</th><th>Team</th><th class="r">Points</th><th class="r">Solved</th><th class="r">Attempts</th><th class="r">Hints</th><th>Last active</th><th class="r"><span class="visually-hidden">Actions</span></th></tr></thead>
                 <tbody>
                   @for (player of l.players; track player.userId) {
-                    <tr class="click" tabindex="0" (click)="open(player)" (keydown.enter)="open(player)">
-                      <td class="lead"><span class="link">{{ player.displayName || player.username }}</span></td>
+                    <tr class="click" [class.out]="!!out(player)" tabindex="0" (click)="open(player)" (keydown.enter)="open(player)">
+                      <td class="lead"><span class="link">{{ player.displayName || player.username }}</span>
+                        @if (out(player); as o) { <span class="chip" [class]="'chip ' + o.tone">{{ o.label }}</span>}</td>
                       <td data-label="Team">{{ player.teamName ?? '—' }}</td>
                       <td data-label="Points" class="r num">{{ fmt.points(player.points) }}</td>
                       <td data-label="Solved" class="r num">{{ player.solves }}</td>
                       <td data-label="Attempts" class="r num"><span>{{ player.attempts }} <span class="small muted">({{ player.wrongAttempts }} wrong)</span></span></td>
                       <td data-label="Hints" class="r num">{{ player.hintsUsed }}</td>
                       <td data-label="Last active" class="small dim">{{ fmt.ago(player.lastActivityAt) }}</td>
+                      <td class="acts r">
+                        @if (out(player)) {
+                          <button type="button" class="btn sm ghost" (click)="$event.stopPropagation(); letBackIn(player)"
+                                  (keydown.enter)="$event.stopPropagation()"
+                                  [attr.aria-label]="(player.status === 'BANNED' ? 'Lift the ban on ' : 'Let back in ') + player.username">
+                            {{ player.status === 'BANNED' ? 'Lift ban' : 'Let back in' }}</button>
+                        }
+                      </td>
                     </tr>
                   }
                 </tbody>
@@ -177,6 +218,7 @@ import { ManageActions } from './manage-actions.service';
     tr.click { cursor: pointer; }
     tr.click:hover td { background: var(--surface-2); }
     tr.click:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+    tr.out .link { color: var(--text-2); }
     .link { color: var(--text); font-weight: 500; }
     .strong { font-weight: 600; }
   `,
@@ -186,6 +228,8 @@ export class ManagePlayersComponent {
   protected readonly actions = inject(ManageActions);
 
   protected readonly fmt = { ago, dateTime, points, signed };
+  protected readonly statusMeta = ENVIRONMENT_STATUS_META;
+  protected readonly others = othersText;
   protected readonly list = signal<ManagePlayers | null>(null);
   protected readonly detail = signal<PlayerDetail | null>(null);
   protected readonly openId = signal<string | null>(null);
@@ -240,8 +284,36 @@ export class ManagePlayersComponent {
     });
   }
 
-  protected resetAll(player: PlayerRow): void {
-    this.actions.reset({ userId: player.userId, username: player.username, pointsChange: -player.points });
+  /** Removed or banned: how to show it; null while they are in the lab. */
+  protected out(player: PlayerRow) {
+    return (player.status && OUT[player.status]) ?? null;
+  }
+
+  protected giveAttempts(player: PlayerRow, question: QuestionProgress): void {
+    this.actions.giveAttempts({
+      userId: player.userId, username: player.username, questionId: question.questionId, questionTitle: question.title,
+      attempts: question.attempts, attemptLimit: question.attemptLimit ?? question.attempts, lockedOut: !!question.lockedOut,
+    });
+  }
+
+  protected startOver(detail: PlayerDetail): void {
+    this.actions.startOver({ userId: detail.player.userId, username: detail.player.username, points: detail.player.points,
+      copy: detail.copy ?? null });
+  }
+
+  protected rebuild(detail: PlayerDetail): void {
+    const copy = detail.copy;
+    if (!copy) return;
+    this.actions.rebuild({ target: copy.target, label: copy.label, server: copy.server,
+      usedBy: copy.others ? `${detail.player.username} and ${othersText(copy)}` : detail.player.username });
+  }
+
+  protected remove(player: PlayerRow): void {
+    this.actions.setStatus({ userId: player.userId, username: player.username, current: player.status ?? 'JOINED', to: 'out' });
+  }
+
+  protected letBackIn(player: PlayerRow): void {
+    this.actions.setStatus({ userId: player.userId, username: player.username, current: player.status ?? 'JOINED', to: 'in' });
   }
 
   private async load(id: string, open: string | null): Promise<void> {

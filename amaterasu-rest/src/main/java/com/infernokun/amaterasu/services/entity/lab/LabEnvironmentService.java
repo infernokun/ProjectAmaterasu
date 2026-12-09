@@ -21,7 +21,10 @@ import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Placement;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.services.entity.AuditService;
+import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -54,6 +57,8 @@ public class LabEnvironmentService {
     private final UserRepository userRepository;
     private final TeamResolver teamResolver;
     private final EnvironmentAvailabilityService availability;
+    private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
     /** One copy of a lab's environment: the shared one, a team's, or the solo copy. */
     record Copy(String target, Team team, boolean solo, Optional<LabTracker> tracker) {
@@ -68,6 +73,18 @@ public class LabEnvironmentService {
             case PER_TEAM -> {
                 Team team = teamResolver.teamOf(room, viewer);
                 yield team != null ? labTrackerService.findTeamCopy(environment, team) : labTrackerService.findSoloCopy(environment);
+            }
+        };
+    }
+
+    /** The target of the copy the user works in ("shared", "solo" or "team:" and an id); empty without an environment. */
+    public Optional<String> copyTargetFor(Room room, User user) {
+        return switch (room.effectiveMode()) {
+            case NONE -> Optional.empty();
+            case SHARED -> Optional.of(SHARED);
+            case PER_TEAM -> {
+                Team team = teamResolver.teamOf(room, user);
+                yield Optional.of(team != null ? TEAM + team.getId() : SOLO);
             }
         };
     }
@@ -145,6 +162,22 @@ public class LabEnvironmentService {
         return views;
     }
 
+    /**
+     * One copy as its row shows it, labelled "Shared copy", "Solo copy" or the team's name. Placement is not
+     * asked for, so no server is called.
+     */
+    public Optional<EnvironmentCopy> copy(Room room, String target) {
+        if (room.effectiveMode() == EnvironmentMode.NONE) {
+            return Optional.empty();
+        }
+        Copy copy = resolve(room, target);
+        if (room.effectiveMode() == EnvironmentMode.SHARED) {
+            return Optional.of(view(copy, "Shared copy", userRepository.count(), null));
+        }
+        long members = teamResolver.memberCounts(room).getOrDefault(copy.team() != null ? copy.team().getId() : TeamResolver.SOLO, 0L);
+        return Optional.of(view(copy, copy.team() != null ? copy.team().getName() : "Solo copy", members, null));
+    }
+
     private EnvironmentCopy view(Copy copy, String label, long members, String placement) {
         LabTracker tracker = copy.tracker().map(this::withPending).orElse(null);
         RemoteServer on = deployedOn(tracker);
@@ -214,6 +247,57 @@ public class LabEnvironmentService {
         return labService.stopLab(tracker.getLabStarted().getId(), currentUser.id(), tracker.getId(), null);
     }
 
+    /**
+     * Destroys a copy and starts it again from its image or templates on the same server, as one action.
+     * Scores and answers are untouched; whatever was changed inside the copy is lost.
+     */
+    public LabActionResult rebuild(Room room, String target) {
+        Lab environment = requireEnvironment(room);
+        currentUser.requireCanRun(room);
+        Copy copy = resolve(room, target);
+        String label = label(copy);
+        LabTracker tracker = copy.tracker().orElse(null);
+        RemoteServer server = deployedOn(tracker);
+        if (server == null) {
+            return new LabActionResult(false, tracker, label + " is not deployed, so there is nothing to rebuild. Start it instead.");
+        }
+        if (labActionGuard.isBusy(tracker.getId())) {
+            return new LabActionResult(false, tracker, "Another action is already running for this lab");
+        }
+        // Checked before anything is torn down, so a copy is never left destroyed
+        if (!EnvironmentAvailabilityService.online(server)) {
+            return new LabActionResult(false, tracker, label + " is on " + server.getName()
+                    + ", which is offline, so it cannot be rebuilt there. Bring it back, or start a fresh copy elsewhere.");
+        }
+        if (RemoteServerService.takesNoNewLabs(server)) {
+            return new LabActionResult(false, tracker, server.getName() + " takes no new labs, so " + label
+                    + " could not start again there. Allow new labs on it first.");
+        }
+        LabActionResult stopped = labService.stopLab(environment.getId(), currentUser.id(), tracker.getId(), null);
+        if (!stopped.isSuccessful()) {
+            return new LabActionResult(false, stopped.getLabTracker() != null ? stopped.getLabTracker() : tracker,
+                    "Could not take " + label + " down: " + outputOf(stopped));
+        }
+        LabActionResult started = start(room, copy.target(), server.getId(), false);
+        if (started.isSuccessful()) {
+            auditService.record("LAB_REBUILT", "LAB_TRACKER", tracker.getId(), environment.getName(),
+                    copy.team() != null ? copy.team().getId() : null, label + " on " + server.getName());
+        } else {
+            started.setOutput(label + " was taken down but did not start again on " + server.getName() + ": "
+                    + outputOf(started) + ". Start it again from its row.");
+        }
+        events.publishEvent(new RoomActivityEvent(room.getId()));
+        return started;
+    }
+
+    private static String label(Copy copy) {
+        return copy.team() != null ? copy.team().getName() + "'s copy" : copy.solo() ? "The solo copy" : "The shared copy";
+    }
+
+    private static String outputOf(LabActionResult result) {
+        return result.getOutput() == null || result.getOutput().isBlank() ? "no reason given" : result.getOutput().trim();
+    }
+
     private LabTracker requireCopy(Room room, String target) {
         requireEnvironment(room);
         currentUser.requireCanRun(room);
@@ -268,8 +352,7 @@ public class LabEnvironmentService {
 
     private LabActionResult startElsewhere(Lab environment, Copy copy, LabTracker tracker, RemoteServer offline,
                                            String remoteServerId, boolean fresh) {
-        String label = copy.team() != null ? copy.team().getName() + "'s copy"
-                : copy.solo() ? "The solo copy" : "The shared copy";
+        String label = label(copy);
         RemoteServer requested = requested(remoteServerId);
         if (!fresh) {
             RemoteServer elsewhere = requested != null ? requested : availability.placement(environment).orElse(null);

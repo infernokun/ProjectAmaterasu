@@ -9,7 +9,8 @@ import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
-import { PlayApiService } from '../data/play-api.service';
+import { EnvironmentAction, PlayApiService } from '../data/play-api.service';
+import { rebuildConfirm } from './copy-rebuild';
 import { EnvironmentActionResult, EnvironmentCopy, EnvironmentStatus, EnvironmentView } from '../data/play.models';
 import { CopyLifetimeComponent } from './copy-lifetime.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
@@ -18,13 +19,16 @@ import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-addres
 import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
 import { fitCell } from '../../admin/servers/availability';
 
-type Action = 'start' | 'pause' | 'stop';
+type Action = EnvironmentAction;
+
+/** A start, or the start half of a rebuild. */
+const starting = (action: Action | undefined) => action === 'start' || action === 'rebuild';
 
 export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environment.';
 
 /**
  * A lab's environment. Players see their copy's status and, while it runs, how to get in. Admins and
- * the lab's facilitators also get every copy with its own Start, Pause and Stop.
+ * the lab's facilitators also get every copy with its own Start, Pause, Stop and Rebuild.
  */
 @Component({
   selector: 'app-environment-bar',
@@ -143,6 +147,10 @@ export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environme
                   @if (copyStatus(copy) === 'RUNNING' || copyStatus(copy) === 'PAUSED') {
                     <button type="button" class="btn sm danger" (click)="stop(copy)"><app-icon name="stop" size="sm" />Stop</button>
                   }
+                  @if (copy.server && copyStatus(copy) !== 'NOT_RUNNING') {
+                    <button type="button" class="btn sm" (click)="rebuild(copy)" [attr.aria-label]="'Rebuild ' + copy.label">
+                      <app-icon name="refresh" size="sm" />Rebuild</button>
+                  }
                   @if (copy.trackerId && copyStatus(copy) !== 'NOT_RUNNING') {
                     <a class="btn sm ghost" [routerLink]="['/labs', labId(), 'details']" [queryParams]="{ copy: copy.trackerId }"
                        [attr.aria-label]="'Details of ' + copy.label">Details</a>
@@ -182,7 +190,7 @@ export class EnvironmentBarComponent {
   readonly changed = output<EnvironmentView>();
 
   protected readonly notRunning = NOT_RUNNING_NOTE;
-  protected readonly busyLabels: Record<Action, string> = { start: 'Starting', pause: 'Pausing', stop: 'Stopping' };
+  protected readonly busyLabels: Record<Action, string> = { start: 'Starting', pause: 'Pausing', stop: 'Stopping', rebuild: 'Rebuilding' };
   /** Requests in flight, by copy target. */
   protected readonly busy = signal<Record<string, Action>>({});
   protected readonly startingAll = signal(false);
@@ -201,7 +209,7 @@ export class EnvironmentBarComponent {
   });
   protected readonly status = computed(() => {
     const own = this.ownTarget();
-    return environmentStatus(this.tracker(), own && this.busy()[own] === 'start' ? 'STARTING' : null);
+    return environmentStatus(this.tracker(), own && starting(this.busy()[own]) ? 'STARTING' : null);
   });
   protected readonly meta = computed(() => ENVIRONMENT_STATUS_META[this.status()]);
   protected readonly vm = computed(() => this.environment().labType === 'VIRTUAL_MACHINE');
@@ -248,7 +256,7 @@ export class EnvironmentBarComponent {
 
   protected copyStatus(copy: EnvironmentCopy): EnvironmentStatus {
     const tracker = this.copyTrackers().get(copy.target) ?? null;
-    return environmentStatus(tracker, this.busy()[copy.target] === 'start' ? 'STARTING' : null);
+    return environmentStatus(tracker, starting(this.busy()[copy.target]) ? 'STARTING' : null);
   }
 
   /** Deployed on a server that is offline: Start or Resume cannot reach it. */
@@ -286,6 +294,13 @@ export class EnvironmentBarComponent {
     }));
     if (choice === 'confirm') await this.act(copy, 'stop');
     if (choice === 'alternative') await this.act(copy, 'pause');
+  }
+
+  /** Destroys the copy and starts it fresh on the same server; scores stay. */
+  protected async rebuild(copy: EnvironmentCopy): Promise<void> {
+    const choice = await firstValueFrom(this.confirm.open(rebuildConfirm({ target: copy.target, label: copy.label, server: copy.server,
+      members: copy.members })));
+    if (choice === 'confirm') await this.act(copy, 'rebuild');
   }
 
   /** Starts the team copies that are not running, one after another. */

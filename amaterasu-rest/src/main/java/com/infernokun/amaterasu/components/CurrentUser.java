@@ -7,6 +7,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
+import com.infernokun.amaterasu.repositories.ctf.RoomUserRepository;
 import com.infernokun.amaterasu.services.entity.UserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
@@ -25,6 +26,7 @@ public class CurrentUser {
     private final UserService userService;
     private final RoomRepository roomRepository;
     private final TeamResolver teamResolver;
+    private final RoomUserRepository roomUserRepository;
 
     public String id() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
@@ -112,10 +114,18 @@ public class CurrentUser {
         if (canControl(labTracker)) {
             return true;
         }
+        User user = user();
         if (labTracker.isShared()) {
-            return roomRepository.findById(labTracker.getRoomId()).map(this::canSee).orElse(false);
+            return roomRepository.findById(labTracker.getRoomId()).map(room -> canSee(room) && !isOut(user, room)).orElse(false);
         }
-        return teamResolver.worksIn(user(), labTracker);
+        // Removed and banned players lose the copies of that lab
+        return teamResolver.worksIn(user, labTracker, room -> !isOut(user, room));
+    }
+
+    /** Removed or banned from the lab by its staff. */
+    public boolean isOut(User user, Room room) {
+        return roomUserRepository.findByUserAndRoom(user, room)
+                .map(seat -> seat.getRoomUserStatus() != null && seat.getRoomUserStatus().isOut()).orElse(false);
     }
 
     /** Who may start, pause, resume or stop a copy: admins, and the facilitators of a lab that runs it. */

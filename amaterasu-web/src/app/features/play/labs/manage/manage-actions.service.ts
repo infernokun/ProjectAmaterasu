@@ -6,9 +6,12 @@ import { ToastService } from '../../../../shared/services/toast.service';
 import { DIALOG_DEFAULTS } from '../../../../shared/ui/dialog';
 import { AwardDialogComponent, AwardDialogData, AwardResult } from '../../../run/live/award-dialog.component';
 import { TeamCredit } from '../../data/play.models';
+import { CopyRebuild, RebuildTarget } from '../copy-rebuild';
 import { ManagePlayers, SubmissionQuery } from './lab-manage.models';
 import {
-  AcceptAnswerDialogComponent, AcceptDialogData, CreditDialogComponent, CreditDialogData, ResetDialogComponent, ResetDialogData,
+  AcceptAnswerDialogComponent, AcceptDialogData, CreditDialogComponent, CreditDialogData, GiveAttemptsDialogComponent,
+  GiveAttemptsDialogData, PlayerStatusDialogComponent, PlayerStatusDialogData, ResetDialogComponent, ResetDialogData,
+  StartOverDialogComponent, StartOverDialogData, StartOverResult,
 } from './manage-dialogs';
 
 export type ManageTab = 'overview' | 'submissions' | 'players' | 'questions' | 'activity';
@@ -22,6 +25,7 @@ export type ManageTab = 'overview' | 'submissions' | 'players' | 'questions' | '
 export class ManageActions {
   private readonly dialog = inject(MatDialog);
   private readonly toast = inject(ToastService);
+  private readonly rebuilder = inject(CopyRebuild);
 
   readonly labId = signal('');
   readonly roomName = signal('');
@@ -51,6 +55,30 @@ export class ManageActions {
 
   async reset(data: Omit<ResetDialogData, 'labId'>): Promise<void> {
     await this.open(ResetDialogComponent, { ...data, labId: this.labId() });
+  }
+
+  async giveAttempts(data: Omit<GiveAttemptsDialogData, 'labId'>): Promise<void> {
+    await this.open(GiveAttemptsDialogComponent, { ...data, labId: this.labId() });
+  }
+
+  async setStatus(data: Omit<PlayerStatusDialogData, 'labId'>): Promise<void> {
+    await this.open(PlayerStatusDialogComponent, { ...data, labId: this.labId() });
+  }
+
+  /** Wipes a player's lab, optionally rebuilding their copy; a rebuild that failed warns. */
+  async startOver(data: Omit<StartOverDialogData, 'labId'>): Promise<void> {
+    const result = await firstValueFrom(this.dialog.open<StartOverDialogComponent, StartOverDialogData, StartOverResult>(
+      StartOverDialogComponent, { ...DIALOG_DEFAULTS, width: '520px', data: { ...data, labId: this.labId() } }).afterClosed());
+    if (result) {
+      if (result.rebuildFailed) this.toast.show(result.message, 'warn', 8000);
+      else this.toast.success(result.message);
+      this.changed();
+    }
+  }
+
+  /** Destroys a copy and starts it again fresh on the same server, after the confirm step. */
+  async rebuild(copy: RebuildTarget, busy?: (running: boolean) => void): Promise<void> {
+    if (await this.rebuilder.run(this.labId(), copy, busy)) this.changed();
   }
 
   /** Points for a player or a team, picked in the dialog; {@code pick} preselects one. */

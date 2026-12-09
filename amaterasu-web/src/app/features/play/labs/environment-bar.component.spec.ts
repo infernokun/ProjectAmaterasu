@@ -138,6 +138,27 @@ describe('EnvironmentBarComponent', () => {
     expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'pause', 'shared');
   });
 
+  it('rebuilds a deployed copy on its server after saying what is lost', async () => {
+    const red = { ...running, id: 't2', roomId: null, labOwner: { id: 'red' } };
+    render(view({ mode: 'PER_TEAM', copyLabel: 'Solo copy', copies: [
+      copy({ target: 'team:red', label: 'Red', teamId: 'red', members: 3, trackerId: 't2', tracker: red, status: 'RUNNING',
+        server: 'pve-a', serverOnline: true }),
+      copy({ target: 'solo', label: 'Solo copy', solo: true, members: 1 }),
+    ] }));
+    expect(copyLabels('team:red')).toEqual(['Pause', 'Stop', 'Rebuild', 'Details']);
+    expect(copyLabels('solo')).toEqual(['Start']);
+    confirm.open.and.returnValue(of('confirm'));
+    api.environmentAction.and.returnValue(of({ successful: true, message: 'Copy rebuilt', environment: null }));
+    copyButtons('team:red').find(b => b.textContent!.includes('Rebuild'))!.click();
+    await fixture.whenStable();
+    const asked = confirm.open.calls.mostRecent().args[0];
+    expect(asked.title).toBe('Rebuild Red?');
+    expect(asked.message).toContain('on pve-a');
+    expect(asked.message).toContain('Scores and answers stay');
+    expect(asked.message).toContain('3 people work in it');
+    expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'rebuild', 'team:red');
+  });
+
   it('gives a player no buttons and a calm note while their copy is not running', () => {
     render(view({ mode: 'PER_TEAM', copyLabel: 'Solo copy', canControl: false, copies: [],
       note: 'Not running yet: an admin starts this environment.' }));

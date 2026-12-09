@@ -13,6 +13,8 @@ import {
 } from './play.models';
 
 /** HTTP for the Play and Run screens. */
+export type EnvironmentAction = 'start' | 'pause' | 'stop' | 'rebuild';
+
 @Injectable({ providedIn: 'root' })
 export class PlayApiService {
   private readonly http = inject(HttpClient);
@@ -36,11 +38,11 @@ export class PlayApiService {
   }
 
   /**
-   * Starts, pauses or stops one copy of the lab's environment: 'shared', 'solo' or 'team:<id>'. Only
-   * admins and the lab's facilitators may.
+   * Starts, pauses, stops or rebuilds one copy of the lab's environment: 'shared', 'solo' or 'team:<id>'.
+   * Only admins and the lab's facilitators may. fresh: start a new copy on another server, as the copy's
+   * own server is offline. rebuild: destroy the copy and start it fresh on the same server; scores stay.
    */
-  /** fresh: start a new copy on another server, as the copy's own server is offline. */
-  environmentAction(roomId: string, action: 'start' | 'pause' | 'stop', target?: string, fresh?: boolean): Observable<EnvironmentActionResult> {
+  environmentAction(roomId: string, action: EnvironmentAction, target?: string, fresh?: boolean): Observable<EnvironmentActionResult> {
     return this.data(this.http.post<ApiResponse<EnvironmentActionResult>>(this.url(`/room/${roomId}/environment/${action}`),
       { ...(target ? { target } : {}), ...(fresh ? { fresh } : {}) }));
   }

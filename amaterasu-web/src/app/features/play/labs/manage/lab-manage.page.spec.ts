@@ -14,7 +14,11 @@ import { PlayApiService } from '../../data/play-api.service';
 import { LabManageApi } from './lab-manage-api.service';
 import { LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, Submission, SubmissionPage } from './lab-manage.models';
 import { LabManagePage } from './lab-manage.page';
-import { AcceptAnswerDialogComponent, CreditDialogComponent, ResetDialogComponent } from './manage-dialogs';
+import { ConfirmService } from '../../../../shared/services/confirm.service';
+import {
+  AcceptAnswerDialogComponent, CreditDialogComponent, GiveAttemptsDialogComponent, PlayerStatusDialogComponent, ResetDialogComponent,
+  StartOverDialogComponent,
+} from './manage-dialogs';
 
 const overview: ManageOverview = {
   roomId: 'r1', roomName: 'Winter Range', teamMode: 'SITE', teamCredit: 'SHARED_SOLVES', environmentMode: 'NONE', players: 4,
@@ -43,9 +47,11 @@ const players: ManagePlayers = {
 const detail: PlayerDetail = {
   player: players.players[0],
   questions: [{ questionId: 'q1', title: 'Find the admin', points: 50, solved: false, solvedAt: null, score: 0, attempts: 3, hintsUsed: 1,
-    hintPoints: 10, creditedBy: null, solvedByTeammate: null }],
+    hintPoints: 10, creditedBy: null, solvedByTeammate: null, attemptLimit: 3, extraAttempts: 0, lockedOut: true }],
   submissions: [near],
   history: [{ timestamp: '2026-11-12T09:01:00Z', totalPoints: 40, pointsChange: -10, reason: 'hint used', awardedBy: null, kind: null }],
+  copy: { target: 'team:t1', label: "Night Owls's copy", status: 'RUNNING', deployed: true, server: 'pve-a', others: 1,
+    otherNames: ['ana'] },
 };
 
 const questions: QuestionStats[] = [{ id: 'q1', title: 'Find the admin', category: 'Web', points: 50, attempts: 9, attemptedBy: 4, solves: 2,
@@ -57,18 +63,20 @@ describe('LabManagePage', () => {
   let api: jasmine.SpyObj<LabManageApi>;
   let dialog: { open: jasmine.Spy };
   let socket: Subject<unknown>;
+  let confirm: jasmine.SpyObj<ConfirmService>;
+  let playApi: jasmine.SpyObj<PlayApiService>;
   const auth = new FakeAuthService();
 
   async function create(role = 'FACILITATOR',
                         teams: Observable<LabTeamsView> = of({ roomName: 'Winter Range', teamCredit: 'SHARED_SOLVES' } as LabTeamsView),
-                        view: ManageOverview = overview) {
+                        view: ManageOverview = overview, list: ManagePlayers = players) {
     auth.signIn({ id: 'f1', username: 'dkim' }, role);
     api = jasmine.createSpyObj<LabManageApi>('LabManageApi', ['teams', 'overview', 'submissions', 'players', 'player', 'questions',
       'activity']);
     api.teams.and.returnValue(teams);
     api.overview.and.returnValue(of(view));
     api.submissions.and.returnValue(of(page));
-    api.players.and.returnValue(of(players));
+    api.players.and.returnValue(of(list));
     api.player.and.returnValue(of(detail));
     api.questions.and.returnValue(of(questions));
     api.activity.and.returnValue(of([
@@ -78,6 +86,8 @@ describe('LabManagePage', () => {
     ]));
     dialog = { open: jasmine.createSpy('open').and.returnValue({ afterClosed: () => of('Done') }) };
     socket = new Subject();
+    confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['open']);
+    playApi = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy', 'environmentAction']);
     TestBed.configureTestingModule({
       imports: [LabManagePage],
       providers: [
@@ -85,9 +95,10 @@ describe('LabManagePage', () => {
         { provide: AuthService, useValue: auth },
         { provide: LabManageApi, useValue: api },
         { provide: MatDialog, useValue: dialog },
-        { provide: ToastService, useValue: jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'info', 'show']) },
         { provide: WebsocketService, useValue: { getMessage: () => socket.asObservable() } },
-        { provide: PlayApiService, useValue: jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy']) },
+        { provide: PlayApiService, useValue: playApi },
+        { provide: ConfirmService, useValue: confirm },
         { provide: AnnouncementsService, useValue: { list: () => of([]), post: jasmine.createSpy('post') } },
       ],
     });
@@ -171,7 +182,7 @@ describe('LabManagePage', () => {
     expect(api.submissions).toHaveBeenCalledWith('r1', jasmine.objectContaining({ result: 'near', page: 0 }));
   });
 
-  it('drills into a player and resets them only by name', async () => {
+  it('drills into a player and starts them over with their copy in the dialog', async () => {
     await create();
     await tab('Players');
     expect(el().textContent).toContain('Night Owls');
@@ -179,14 +190,92 @@ describe('LabManagePage', () => {
     await settle();
     expect(api.player).toHaveBeenCalledWith('r1', 'u2');
     expect(el().textContent).toContain('Points history');
-    button('Reset lab').click();
+    expect(el().textContent!.replace(/\s+/g, ' ')).toContain("Works in Night Owls's copy Running · shared with ana");
+    dialog.open.and.returnValue({ afterClosed: () => of({ message: 'hwalsh starts over', rebuildFailed: false }) });
+    button('Start over').click();
     await settle();
-    expect(dialog.open).toHaveBeenCalledWith(ResetDialogComponent, jasmine.objectContaining({
-      data: jasmine.objectContaining({ userId: 'u2', username: 'hwalsh' }),
+    expect(dialog.open).toHaveBeenCalledWith(StartOverDialogComponent, jasmine.objectContaining({
+      data: jasmine.objectContaining({ labId: 'r1', userId: 'u2', username: 'hwalsh', points: 40, copy: detail.copy }),
     }));
     button('All players').click();
     await settle();
     expect(el().textContent).toContain('Award points');
+  });
+
+  it('gives a locked-out player another try and still resets one question', async () => {
+    await create();
+    await tab('Players');
+    (el().querySelector('tbody tr.click') as HTMLElement).click();
+    await settle();
+    const row = el().querySelector('tbody tr')!;
+    expect(row.textContent).toContain('Out of attempts');
+    expect(row.textContent!.replace(/\s+/g, ' ')).toContain('3 / 3');
+    button('Give another try', row).click();
+    await settle();
+    expect(dialog.open).toHaveBeenCalledWith(GiveAttemptsDialogComponent, jasmine.objectContaining({
+      data: jasmine.objectContaining({ labId: 'r1', userId: 'u2', questionId: 'q1', attempts: 3, attemptLimit: 3, lockedOut: true }),
+    }));
+    button('Reset', row).click();
+    await settle();
+    expect(dialog.open).toHaveBeenCalledWith(ResetDialogComponent, jasmine.objectContaining({
+      data: jasmine.objectContaining({ questionId: 'q1' }),
+    }));
+  });
+
+  it('removes a player from their detail and rebuilds their copy after the confirm step', async () => {
+    await create();
+    await tab('Players');
+    (el().querySelector('tbody tr.click') as HTMLElement).click();
+    await settle();
+    button('Remove or ban').click();
+    await settle();
+    expect(dialog.open).toHaveBeenCalledWith(PlayerStatusDialogComponent, jasmine.objectContaining({
+      data: jasmine.objectContaining({ userId: 'u2', current: 'JOINED', to: 'out' }),
+    }));
+
+    confirm.open.and.returnValue(of('confirm'));
+    playApi.environmentAction.and.returnValue(of({ successful: true, message: 'Copy rebuilt', environment: null }));
+    button('Rebuild copy').click();
+    await settle();
+    expect(confirm.open).toHaveBeenCalledWith(jasmine.objectContaining({ title: "Rebuild Night Owls's copy?" }));
+    expect(confirm.open.calls.mostRecent().args[0].message).toContain('Used by hwalsh and ana');
+    expect(playApi.environmentAction).toHaveBeenCalledWith('r1', 'rebuild', 'team:t1');
+  });
+
+  it('marks removed and banned players and lets them back in from the list', async () => {
+    const out: ManagePlayers = { ...players, players: [{ ...players.players[0], status: 'BANNED' },
+      { ...players.players[0], userId: 'u4', username: 'ana', status: 'JOINED' }] };
+    await create('FACILITATOR', undefined, overview, out);
+    await tab('Players');
+    const rows = [...el().querySelectorAll('tbody tr.click')];
+    expect(rows[0].classList).toContain('out');
+    expect(rows[0].textContent).toContain('Banned');
+    expect(rows[1].textContent).not.toContain('Banned');
+    expect(button('Let back in', rows[1])).toBeUndefined();
+    button('Lift ban', rows[0]).click();
+    await settle();
+    expect(dialog.open).toHaveBeenCalledWith(PlayerStatusDialogComponent, jasmine.objectContaining({
+      data: jasmine.objectContaining({ userId: 'u2', current: 'BANNED', to: 'in' }),
+    }));
+    // The undo does not open the player
+    expect(api.player).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds a copy from the overview', async () => {
+    const lab = { id: 'def1', name: 'Hunt', copyLifetimeMinutes: 60, extendMinutes: 15, maxExtensions: 1 };
+    const red = { id: 't1', labStatus: LabStatus.ACTIVE, labStarted: lab, extensionsUsed: 0, expiresAt: null };
+    await create('FACILITATOR', undefined, { ...overview, environmentMode: 'PER_TEAM', copies: [
+      { target: 'team:red', label: 'Red', teamId: 'red', solo: false, members: 2, status: 'RUNNING', trackerId: 't1', tracker: red,
+        server: 'pve-a', serverOnline: true },
+      { target: 'solo', label: 'Solo copy', teamId: null, solo: true, members: 1, status: 'NOT_RUNNING', trackerId: null, tracker: null },
+    ] });
+    const rows = [...el().querySelectorAll('.copy')];
+    expect(button('Rebuild', rows[1])).toBeUndefined();
+    confirm.open.and.returnValue(of('cancel'));
+    button('Rebuild', rows[0]).click();
+    await settle();
+    expect(confirm.open.calls.mostRecent().args[0].message).toContain('2 people work in it');
+    expect(playApi.environmentAction).not.toHaveBeenCalled();
   });
 
   it('awards a team from the Teams list', async () => {

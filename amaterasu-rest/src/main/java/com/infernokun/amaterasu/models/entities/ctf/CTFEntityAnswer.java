@@ -76,6 +76,10 @@ public class CTFEntityAnswer extends StoredObject {
     @Column(name = "credited_by")
     private String creditedBy;
 
+    /** Attempts staff gave back on top of the question's limit. */
+    @Column(name = "extra_attempts")
+    private Integer extraAttempts;
+
     @PrePersist
     protected void onCreate() {
         if (this.getCreatedAt() == null) {
@@ -104,15 +108,23 @@ public class CTFEntityAnswer extends StoredObject {
                 attemptTimes.getLast() : null;
     }
 
+    /** The question's limit plus any extra attempts staff gave; null when there is no limit. */
+    public Integer attemptLimit() {
+        return attemptLimit(ctfEntity != null ? ctfEntity.getMaxAttempts() : null, extraAttempts);
+    }
+
+    public static Integer attemptLimit(Integer maxAttempts, Integer extraAttempts) {
+        return maxAttempts == null ? null : maxAttempts + (extraAttempts == null ? 0 : extraAttempts);
+    }
+
     public boolean isMaxAttemptsReached() {
-        return ctfEntity != null && ctfEntity.getMaxAttempts() != null && attempts >= ctfEntity.getMaxAttempts();
+        Integer limit = attemptLimit();
+        return limit != null && attempts >= limit;
     }
 
     public int getRemainingAttempts() {
-        if (ctfEntity == null || ctfEntity.getMaxAttempts() == null) {
-            return Integer.MAX_VALUE;
-        }
-        return Math.max(0, ctfEntity.getMaxAttempts() - attempts);
+        Integer limit = attemptLimit();
+        return limit == null ? Integer.MAX_VALUE : Math.max(0, limit - attempts);
     }
 
     public boolean isCompleted() {
