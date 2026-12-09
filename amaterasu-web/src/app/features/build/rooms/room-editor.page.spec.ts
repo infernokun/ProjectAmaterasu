@@ -116,6 +116,37 @@ describe('RoomEditorPage', () => {
     }));
   });
 
+  it('offers an own copy per player with a limit on how many run at once', async () => {
+    goTo('environment');
+    expect(el().querySelector('.copy-limit')).toBeNull();
+    const perPlayer = [...el().querySelectorAll<HTMLButtonElement>('.env-field .seg button')].find(b => b.textContent!.trim() === 'Own copy per player')!;
+    perPlayer.click();
+    fixture.detectChanges();
+    expect(el().querySelector('.env-field .help')!.textContent).toContain('30 idle minutes');
+    const select = el().querySelector<HTMLSelectElement>('.env-pick')!;
+    select.value = 'lab1';
+    select.dispatchEvent(new Event('change'));
+    const limit = el().querySelector<HTMLInputElement>('.copy-limit')!;
+    expect(limit.getAttribute('aria-describedby')).toBe('copy-limit-help');
+    limit.value = '0';
+    limit.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const save = () => [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!;
+    expect(el().textContent).toContain('The copy limit is a whole number from 1 to 500');
+    limit.value = '8';
+    limit.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
+      scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'PER_PLAYER' as const, environmentId: 'lab1',
+      teamCredit: 'SEE_TEAMMATES' as const, published: true, maxPlayerCopies: 8 }));
+    save().click();
+    await fixture.whenStable();
+    expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({
+      environmentMode: 'PER_PLAYER', environmentId: 'lab1', maxPlayerCopies: 8,
+    }));
+  });
+
   const saveLab = async (adminScenario = '') => {
     api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
       scenario: '## Situation\nA quiet range.', adminScenario, environmentMode: 'NONE' as const, environmentId: null,

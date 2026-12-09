@@ -83,6 +83,8 @@ export class RoomEditorPage {
   protected readonly categories = linkedSignal<string[]>(() => this.store.room()?.categories ?? []);
   protected readonly envMode = linkedSignal<EnvironmentMode>(() => this.store.room()?.environmentMode ?? 'NONE');
   protected readonly envId = linkedSignal(() => this.store.room()?.environmentId ?? '');
+  /** PER_PLAYER: the running copy limit as typed; empty for none. */
+  protected readonly copyLimit = linkedSignal(() => this.store.room()?.maxPlayerCopies?.toString() ?? '');
   protected readonly teamCredit = linkedSignal<TeamCredit>(() => this.store.room()?.teamCredit ?? 'SEE_TEAMMATES');
   protected readonly rules = linkedSignal<RulesDraft>(() => rulesDraft(this.store.room()));
   protected readonly rulesDirty = computed(() => !!this.store.room() && rulesChanged(this.rules(), this.store.room()));
@@ -92,6 +94,7 @@ export class RoomEditorPage {
       || this.scenario().trim() !== room.scenario.trim() || this.adminScenario().trim() !== room.adminScenario.trim()
       || this.envMode() !== room.environmentMode
       || (this.envMode() !== 'NONE' && this.envId() !== (room.environmentId ?? ''))
+      || (this.envMode() === 'PER_PLAYER' && this.copyLimit().trim() !== (room.maxPlayerCopies?.toString() ?? ''))
       || this.teamCredit() !== room.teamCredit
       || this.categories().join('\n') !== (room.categories ?? []).join('\n'));
   });
@@ -104,12 +107,15 @@ export class RoomEditorPage {
     if (!this.roomName().trim()) return 'Give the lab a name.';
     if (!this.scenario().trim()) return 'Write the scenario players read first.';
     if (this.envMode() !== 'NONE' && !this.envId()) return 'Pick the environment players work in.';
+    if (this.envMode() === 'PER_PLAYER' && copyLimitProblem(this.copyLimit())) return copyLimitProblem(this.copyLimit());
     return this.rulesDirty() ? rulesProblem(this.rules()) : null;
   });
   protected readonly envModes: { value: EnvironmentMode; label: string; help: string }[] = [
     { value: 'NONE', label: 'No environment', help: 'A plain CTF. Players see No setup needed.' },
     { value: 'SHARED', label: 'Shared', help: 'One running copy for everyone. Admins and the lab\'s facilitators start and stop it.' },
     { value: 'PER_TEAM', label: 'One per team', help: 'Each team gets its own copy, and players without a team share a Solo copy. Admins and the lab\'s facilitators start them.' },
+    { value: 'PER_PLAYER', label: 'Own copy per player', help: 'Each player starts, pauses and rebuilds their own copy. Teams still count for scoring. '
+      + `Copies pause after ${PLAYER_COPY_IDLE_MINUTES} idle minutes unless the environment sets its own idle pause.` },
   ];
   protected readonly envHelp = computed(() => this.envModes.find(mode => mode.value === this.envMode())?.help ?? '');
   protected readonly savingRoom = signal(false);
@@ -340,6 +346,7 @@ export class RoomEditorPage {
       // Sent only when edited, so a save never overwrites it unseen
       ...(adminScenario !== (this.store.room()?.adminScenario ?? '').trim() ? { adminScenario } : {}),
       environmentMode: mode, ...(mode === 'NONE' ? {} : { environmentId: this.envId() }),
+      ...(mode === 'PER_PLAYER' ? { maxPlayerCopies: Number(this.copyLimit().trim() || 0) } : {}),
       teamCredit: this.teamCredit(),
       categories: this.categories(),
       ...(this.rulesDirty() ? { rules: rulesFrom(this.rules()) } : {}),
@@ -470,4 +477,15 @@ export class RoomEditorPage {
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+}
+
+/** The idle pause the API gives player copies when their environment sets none (CopyLifetimes). */
+export const PLAYER_COPY_IDLE_MINUTES = 30;
+
+/** Why a typed copy limit is refused, or null; empty means no limit. */
+export function copyLimitProblem(value: string): string | null {
+  const text = value.trim();
+  if (!text) return null;
+  const n = Number(text);
+  return Number.isInteger(n) && n >= 1 && n <= 500 ? null : 'The copy limit is a whole number from 1 to 500, or empty for none.';
 }

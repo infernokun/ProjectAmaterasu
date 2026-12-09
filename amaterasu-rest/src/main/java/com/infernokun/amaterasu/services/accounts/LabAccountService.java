@@ -117,6 +117,9 @@ public class LabAccountService {
      * containers and VMs both take logins gets both, with the same name and password.
      */
     public Optional<CopyAccounts> backendFor(LabTracker tracker) {
+        if (tracker.isPlayerCopy()) {
+            return Optional.empty();
+        }
         List<CopyAccounts> found = backends.stream().filter(backend -> backend.supports(tracker)).toList();
         return found.isEmpty() ? Optional.empty() : Optional.of(found.size() == 1 ? found.getFirst() : new All(found));
     }

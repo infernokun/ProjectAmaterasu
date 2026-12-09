@@ -79,16 +79,16 @@ export interface RunResult {
   answer?: AnswerResult;
 }
 
-export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM';
+export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM' | 'PER_PLAYER';
 /** SEE_TEAMMATES keeps answers per person; SHARED_SOLVES counts one member's solve for the team. */
 export type TeamCredit = 'SEE_TEAMMATES' | 'SHARED_SOLVES';
 
 /** The one status every view shows for a lab's environment. */
 export type EnvironmentStatus = 'NOT_RUNNING' | 'STARTING' | 'RUNNING' | 'PAUSED' | 'FAILED';
 
-/** One copy of a lab's environment, for the people who run it: the shared one, a team's, or the Solo copy. */
+/** One copy of a lab's environment, for the people who run it: the shared one, a team's, the Solo copy or a player's. */
 export interface EnvironmentCopy {
-  /** 'shared', 'solo' or 'team:<teamId>'; what an action sends as its target. */
+  /** 'shared', 'solo', 'team:<teamId>' or 'player:<userId>'; what an action sends as its target. */
   target: string;
   label: string;
   teamId: string | null;
@@ -104,6 +104,15 @@ export interface EnvironmentCopy {
   startsOn?: string | null;
   /** Its server is offline: a fresh copy can start here instead. */
   freshOn?: string | null;
+  /** The player who owns it, in a lab that gives each player their own copy. */
+  userId?: string | null;
+}
+
+/** One player waiting for a free copy in a per-player lab. */
+export interface WaitingPlayer {
+  userId: string;
+  username: string;
+  since: string;
 }
 
 /** A lab's environment as the viewer sees it: the shared copy, their team's, or the Solo copy. */
@@ -130,6 +139,16 @@ export interface EnvironmentView {
   cannotStart?: string | null;
   /** For those who run the lab: every server of its kind, each with this environment's fit there. */
   servers?: ServerAvailability[];
+  /** PER_PLAYER: the viewer starts, pauses, stops and rebuilds their own copy. */
+  ownCopy?: boolean;
+  /** PER_PLAYER: how many player copies run at once; null for no lab limit. */
+  copyLimit?: number | null;
+  /** PER_PLAYER: the viewer's place in the waiting line, from 1; null when not waiting. */
+  linePosition?: number | null;
+  /** PER_PLAYER: how many wait. */
+  lineLength?: number;
+  /** PER_PLAYER, for those who run the lab: the waiting line in order. */
+  line?: WaitingPlayer[];
 }
 
 /** One lab in the Labs list, from GET /api/room/cards. */

@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes;
 import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes.AutoPause;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
+import com.infernokun.amaterasu.services.sessions.CopySessions;
 import jakarta.transaction.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -17,12 +18,15 @@ import org.springframework.stereotype.Service;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
  * Pauses running copies whose lifetime ran out or that sat idle too long, through the same pause as the Pause
  * button: VMs shut down and containers stop, and progress is kept. Copies with an action in progress, or on a
- * server that is offline, are left for a later run.
+ * server that is offline, are left for a later run. Before an idle pause it asks the copy for open SSH sessions
+ * (CopySessions); one counts as activity, so a player on their own SSH client is not paused mid-work. A lifetime
+ * pause is a hard limit and does not ask.
  */
 @Service
 public class CopyLifetimeJanitor extends BaseService {
@@ -30,20 +34,22 @@ public class CopyLifetimeJanitor extends BaseService {
     private final LabService labService;
     private final LabActionGuard labActionGuard;
     private final CopyActivityService copyActivity;
+    private final List<CopySessions> sessions;
     private final Clock clock;
 
     @Autowired
     public CopyLifetimeJanitor(LabTrackerService labTrackerService, LabService labService, LabActionGuard labActionGuard,
-                               CopyActivityService copyActivity) {
-        this(labTrackerService, labService, labActionGuard, copyActivity, Clock.systemUTC());
+                               CopyActivityService copyActivity, List<CopySessions> sessions) {
+        this(labTrackerService, labService, labActionGuard, copyActivity, sessions, Clock.systemUTC());
     }
 
     CopyLifetimeJanitor(LabTrackerService labTrackerService, LabService labService, LabActionGuard labActionGuard,
-                        CopyActivityService copyActivity, Clock clock) {
+                        CopyActivityService copyActivity, List<CopySessions> sessions, Clock clock) {
         this.labTrackerService = labTrackerService;
         this.labService = labService;
         this.labActionGuard = labActionGuard;
         this.copyActivity = copyActivity;
+        this.sessions = sessions;
         this.clock = clock;
     }
 
@@ -58,7 +64,12 @@ public class CopyLifetimeJanitor extends BaseService {
                 copyActivity.touch(tracker.getId());
                 continue;
             }
-            if (decide(tracker, lastActivity, clock.instant(), labActionGuard.isBusy(tracker.getId())).isEmpty()) {
+            Optional<AutoPause> due = decide(tracker, lastActivity, clock.instant(), labActionGuard.isBusy(tracker.getId()));
+            if (due.isEmpty()) {
+                continue;
+            }
+            if (CopyLifetimes.IDLE.equals(due.get().kind()) && sshOpen(tracker)) {
+                copyActivity.touch(tracker.getId());
                 continue;
             }
             try {
@@ -79,8 +90,18 @@ public class CopyLifetimeJanitor extends BaseService {
         return CopyLifetimes.due(tracker, lastActivity, now);
     }
 
+    /** Someone is logged in over SSH now; a copy that cannot tell counts as nobody. */
+    private boolean sshOpen(LabTracker tracker) {
+        for (CopySessions backend : sessions) {
+            if (backend.supports(tracker) && backend.open(tracker).orElse(0) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean idleLimited(LabTracker tracker) {
-        return tracker.getLabStarted() != null && CopyLifetimes.positive(tracker.getLabStarted().getIdlePauseMinutes()) != null;
+        return tracker.getLabStarted() != null && CopyLifetimes.idleMinutes(tracker) != null;
     }
 
     private static boolean online(RemoteServer server) {

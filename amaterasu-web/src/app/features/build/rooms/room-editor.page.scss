@@ -54,3 +54,4 @@ label.btn.disabled { opacity: .6; pointer-events: none; }
 .preview-q { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .wizard-foot { margin-top: 4px; gap: 10px; align-items: center; }
 .wizard-foot .back { transform: rotate(180deg); }
+.copy-limit { max-width: 140px; }

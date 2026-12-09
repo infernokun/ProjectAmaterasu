@@ -105,7 +105,8 @@ public class TeamResolver {
 
     /**
      * Whether the user works in a team or solo copy: some per-team lab running its environment
-     * resolves them to it. A copy no lab runs falls back to the site team that owns it.
+     * resolves them to it. A copy no lab runs falls back to the site team that owns it. A player's own
+     * copy is only theirs.
      */
     public boolean worksIn(User user, LabTracker tracker) {
         return worksIn(user, tracker, room -> true);
@@ -117,6 +118,15 @@ public class TeamResolver {
             return false;
         }
         String environmentId = tracker.getLabStarted() != null ? tracker.getLabStarted().getId() : null;
+        if (tracker.isPlayerCopy()) {
+            if (!tracker.getOwnerUserId().equals(user.getId())) {
+                return false;
+            }
+            List<Room> playerRooms = environmentId == null ? List.of() : roomRepository.findAll().stream()
+                    .filter(room -> room.effectiveMode() == EnvironmentMode.PER_PLAYER && environmentId.equals(room.getEnvironmentId()))
+                    .toList();
+            return playerRooms.isEmpty() || playerRooms.stream().anyMatch(counts);
+        }
         List<Room> rooms = environmentId == null ? List.of() : roomRepository.findAll().stream()
                 .filter(room -> room.effectiveMode() == EnvironmentMode.PER_TEAM
                         && environmentId.equals(room.getEnvironmentId()))

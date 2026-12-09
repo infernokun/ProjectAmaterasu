@@ -32,6 +32,9 @@ amaterasu:
   # Player login jobs run on the calling thread, so tests see their effect at once
   accounts:
     async: false
+  # Waiting lines move on the calling thread too
+  player-copies:
+    async: false
   sshPort: 22
   chatSocket: ""
 

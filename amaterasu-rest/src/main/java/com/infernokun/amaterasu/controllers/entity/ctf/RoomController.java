@@ -8,6 +8,7 @@ import com.infernokun.amaterasu.models.entities.ctf.CTFEntityAnswer;
 import com.infernokun.amaterasu.models.entities.ctf.dto.JoinRoomResponse;
 import com.infernokun.amaterasu.models.entities.ctf.dto.RoomRequest;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
@@ -222,6 +223,7 @@ public class RoomController {
         room.setTeamMode(request.teamMode() == null ? TeamMode.SITE : request.teamMode());
         room.setPublished(!Boolean.FALSE.equals(request.published()));
         room.setCategories(RoomCategories.normalize(request.categories()));
+        roomService.applyPlayerCopyLimit(room, request.maxPlayerCopies());
         room.setCreator(currentUser.user());
         Room savedRoom = this.roomService.saveRoom(room);
         auditService.record("ROOM_CREATED", "ROOM", savedRoom.getId(), savedRoom.getName(), null, null);
@@ -299,12 +301,17 @@ public class RoomController {
         if (request.categories() != null) {
             existingRoom.setCategories(RoomCategories.normalize(request.categories()));
         }
+        roomService.applyPlayerCopyLimit(existingRoom, request.maxPlayerCopies());
         existingRoom.setUpdatedAt(LocalDateTime.now());
         Room updatedRoom = this.roomService.saveRoom(existingRoom);
         auditService.record("ROOM_UPDATED", "ROOM", id, updatedRoom.getName(), null, null);
-        if (request.rules() != null) {
+        if (request.rules() != null || request.maxPlayerCopies() != null) {
             // Boards reload, so a new clock or freeze shows without a refresh
             events.publishEvent(new RoomActivityEvent(id));
+        }
+        if (request.maxPlayerCopies() != null && updatedRoom.effectiveMode() == EnvironmentMode.PER_PLAYER) {
+            // A higher limit lets the line move
+            events.publishEvent(new LabEnvironmentService.PlayerSlotFreedEvent(updatedRoom.getEnvironmentId()));
         }
         return ResponseEntity.ok(
                 ApiResponse.<Room>builder()

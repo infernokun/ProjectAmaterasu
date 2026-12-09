@@ -602,6 +602,15 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
         return results;
     }
 
+    /** Open SSH sessions in the copy's bastion and accounts containers (API.md, Sessions). */
+    public int sessions(LabTracker labTracker, RemoteServer server) {
+        JsonNode result = call(server, HttpMethod.GET, labPath(labTracker) + "/sessions", null, false);
+        if (!result.path("sessions").isNumber()) {
+            throw new AgentException("bad_response", "The agent on " + server.getName() + " gave no session count", List.of());
+        }
+        return result.path("sessions").asInt();
+    }
+
     @Override
     public boolean inVolumes(LabTracker labTracker, String path) {
         // The agent refuses paths outside the copy's files, and symlinks

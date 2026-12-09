@@ -6,6 +6,7 @@ import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -15,6 +16,11 @@ import java.util.List;
  * with its status. {@code note} says why the viewer cannot act, when they cannot. For them,
  * {@code startsOn} names the server a new copy would start on, or {@code cannotStart} says why none can,
  * and {@code servers} gives every server of its kind with whether it can start there.
+ * <p>
+ * In a per-player lab, {@code ownCopy} says the viewer may start, pause, stop and rebuild their own copy, and
+ * {@code copyLimit} is how many player copies may run at once (null for no lab limit), of which
+ * {@code copiesRunning} are. {@code linePosition} is the viewer's place in the waiting line from 1 (null when not
+ * waiting) and {@code lineLength} how many wait; those who run the lab also get {@code line}, in order.
  */
 public record EnvironmentView(
         String labId,
@@ -31,16 +37,26 @@ public record EnvironmentView(
         List<EnvironmentCopy> copies,
         String startsOn,
         String cannotStart,
-        List<ServerAvailability> servers) {
+        List<ServerAvailability> servers,
+        boolean ownCopy,
+        Integer copyLimit,
+        Integer linePosition,
+        int lineLength,
+        List<WaitingPlayer> line) {
+
+    /** One player in a per-player lab's waiting line. */
+    public record WaitingPlayer(String userId, String username, Instant since) {
+    }
 
     /**
      * One copy for those who run the lab. {@code target} names it in start, pause and stop:
      * "shared", "solo" or "team:" and the team's id. {@code server} is where it is deployed; Start goes
      * there, or to {@code startsOn} when it is not deployed. When its server is offline, {@code freshOn}
-     * names where a fresh copy can start instead.
+     * names where a fresh copy can start instead. A player's own copy ("player:" and the user's id) has
+     * {@code userId} and the player's name as its label.
      */
     public record EnvironmentCopy(String target, String label, String teamId, boolean solo, int members,
                                   EnvironmentStatus status, String trackerId, LabTracker tracker,
-                                  String server, boolean serverOnline, String startsOn, String freshOn) {
+                                  String server, boolean serverOnline, String startsOn, String freshOn, String userId) {
     }
 }

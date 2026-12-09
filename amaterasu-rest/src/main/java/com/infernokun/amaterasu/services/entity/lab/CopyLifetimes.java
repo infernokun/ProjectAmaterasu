@@ -11,13 +11,16 @@ import java.util.Set;
 
 /**
  * When a running copy pauses on its own: its lab's copyLifetimeMinutes after it starts or resumes, pushed back by
- * Extend, or idlePauseMinutes after anyone last worked in it. Labs without them run until someone pauses them.
+ * Extend, or idlePauseMinutes after anyone last worked in it. Labs without them run until someone pauses them,
+ * except a player's own copy, which pauses after {@link #PLAYER_COPY_IDLE_MINUTES} idle when its lab sets none.
  */
 public final class CopyLifetimes {
     public static final Set<LabStatus> RUNNING = Set.of(LabStatus.ACTIVE, LabStatus.DEGRADED, LabStatus.ACTIVE_FAILED,
             LabStatus.FAILED_ACTIVE);
     public static final String LIFETIME = "LIFETIME";
     public static final String IDLE = "IDLE";
+    /** Idle pause for per-player copies of an environment without its own. */
+    public static final int PLAYER_COPY_IDLE_MINUTES = 30;
 
     private CopyLifetimes() {
     }
@@ -58,11 +61,17 @@ public final class CopyLifetimes {
             int ran = lifetime + used(tracker) * zeroIfNull(positive(lab.getExtendMinutes()));
             return Optional.of(new AutoPause(LIFETIME, "Paused after " + duration(ran)));
         }
-        Integer idle = positive(lab.getIdlePauseMinutes());
+        Integer idle = idleMinutes(tracker);
         if (idle != null && lastActivity != null && !now.isBefore(lastActivity.plus(Duration.ofMinutes(idle)))) {
             return Optional.of(new AutoPause(IDLE, "Paused after " + duration(idle) + " idle"));
         }
         return Optional.empty();
+    }
+
+    /** The copy's idle pause in minutes, or null when it never pauses for being idle. */
+    public static Integer idleMinutes(LabTracker tracker) {
+        Integer set = positive(lab(tracker).getIdlePauseMinutes());
+        return set != null ? set : tracker.isPlayerCopy() ? PLAYER_COPY_IDLE_MINUTES : null;
     }
 
     /** Why Extend is not available for the copy now, or null when it is. */

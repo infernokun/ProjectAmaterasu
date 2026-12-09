@@ -338,7 +338,9 @@ public class LabManageService {
         }
         Team team = lab.teamOf(user);
         List<String> others;
-        if (team != null && target.startsWith(LabEnvironmentService.TEAM)) {
+        if (target.startsWith(LabEnvironmentService.PLAYER)) {
+            others = List.of();
+        } else if (team != null && target.startsWith(LabEnvironmentService.TEAM)) {
             others = teamResolver.members(lab.room, team).stream().filter(member -> !member.getId().equals(user.getId()))
                     .map(User::getUsername).filter(Objects::nonNull).sorted(String.CASE_INSENSITIVE_ORDER).toList();
         } else {
@@ -348,7 +350,7 @@ public class LabManageService {
                     .map(User::getUsername).filter(Objects::nonNull).sorted(String.CASE_INSENSITIVE_ORDER).toList();
         }
         int count = Math.max(others.size(), copy.members() - 1);
-        String label = copy.teamId() != null ? copy.label() + "'s copy" : copy.label();
+        String label = copy.teamId() != null || copy.userId() != null ? copy.label() + "'s copy" : copy.label();
         return new LabManage.PlayerCopy(copy.target(), label, copy.status(), copy.server() != null, copy.server(),
                 count, others.size() > COPY_NAMES ? others.subList(0, COPY_NAMES) : others);
     }

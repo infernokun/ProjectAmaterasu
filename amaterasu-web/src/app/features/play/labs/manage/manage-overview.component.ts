@@ -65,7 +65,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
             <div class="card-head"><h3 class="h3" id="ov-copies">Environment copies</h3><span class="small muted">{{ running() }} running</span></div>
             @for (copy of o.copies; track copy.target) {
               <div class="row between copy">
-                <span>{{ copy.label }} <span class="small muted">{{ copy.members }} {{ copy.members === 1 ? 'person' : 'people' }}</span></span>
+                <span>{{ copy.label }} <span class="small muted">{{ copy.userId ? 'own copy' : copy.members + (copy.members === 1 ? ' person' : ' people') }}</span></span>
                 <span class="row copy-state">
                   @if (trackers().get(copy.target); as t) {
                     @if (copy.status === 'RUNNING') {

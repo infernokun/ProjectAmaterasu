@@ -26,6 +26,10 @@ export class LabTracker extends StoredObject {
   roomId?: string | null;
   /** The copy every user without a team shares, in a lab run one copy per team. */
   solo?: boolean;
+  /** The player who owns this copy, in a lab that gives each player their own; unset otherwise. */
+  ownerUserId?: string | null;
+  /** Minutes idle before the copy pauses itself: its lab's, or the default for a player's own copy. */
+  idlePauseMinutes?: number | null;
   /** A start, pause or stop in progress on the server. */
   pendingAction?: string | null;
   /** When the running copy pauses for its lifetime (ISO); unset without one. */
@@ -55,6 +59,8 @@ export class LabTracker extends StoredObject {
       this.segments = serverResult.segments ?? [];
       this.roomId = serverResult.roomId ?? null;
       this.solo = !!serverResult.solo;
+      this.ownerUserId = serverResult.ownerUserId ?? null;
+      this.idlePauseMinutes = serverResult.idlePauseMinutes ?? null;
       this.pendingAction = serverResult.pendingAction ?? null;
       this.expiresAt = serverResult.expiresAt ?? null;
       this.lastActivityAt = serverResult.lastActivityAt ?? null;

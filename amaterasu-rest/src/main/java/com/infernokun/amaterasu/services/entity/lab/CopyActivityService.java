@@ -87,8 +87,7 @@ public class CopyActivityService {
             LabTracker touched = ownTransaction.execute(status -> labTrackerRepository.touchActivity(trackerId, now) > 0
                     ? labTrackerRepository.findById(trackerId).orElse(null) : null);
             // Viewers count down to an idle pause, so they need the new time
-            if (touched != null && touched.getLabStarted() != null
-                    && CopyLifetimes.positive(touched.getLabStarted().getIdlePauseMinutes()) != null) {
+            if (touched != null && touched.getLabStarted() != null && CopyLifetimes.idleMinutes(touched) != null) {
                 events.publishEvent(LabTrackerChangedEvent.updated(touched));
             }
         } catch (RuntimeException e) {
