@@ -82,7 +82,7 @@ public class LabTrackerService extends BaseService {
     /** A team's own copy of a lab definition, if it has one that was not removed. */
     public Optional<LabTracker> findTeamCopy(Lab environment, Team team) {
         return labTrackerRepository.findAllByLabStartedAndLabOwnerAndLabStatusNot(environment, team, LabStatus.DELETED).stream()
-                .filter(tracker -> !tracker.isShared() && !tracker.isSolo())
+                .filter(tracker -> !tracker.isShared() && !tracker.isSolo() && !tracker.isPlayerCopy())
                 .max(java.util.Comparator.comparing(LabTracker::getUpdatedAt, java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())));
     }
 
@@ -91,6 +91,20 @@ public class LabTrackerService extends BaseService {
         return labTrackerRepository.findByLabStarted(environment).stream()
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && tracker.isSolo())
                 .max(java.util.Comparator.comparing(LabTracker::getUpdatedAt, java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())));
+    }
+
+    /** A player's own copy of a per-player environment, if it was not removed. */
+    public Optional<LabTracker> findPlayerCopy(Lab environment, String userId) {
+        return findPlayerCopies(environment).stream()
+                .filter(tracker -> tracker.getOwnerUserId().equals(userId))
+                .max(java.util.Comparator.comparing(LabTracker::getUpdatedAt, java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())));
+    }
+
+    /** Every player's copy of the environment that was not removed. */
+    public List<LabTracker> findPlayerCopies(Lab environment) {
+        return labTrackerRepository.findByLabStarted(environment).stream()
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && tracker.isPlayerCopy())
+                .toList();
     }
 
     public List<LabTracker> findLabTrackerByLabStatus(LabStatus labStatus) {
@@ -140,6 +154,7 @@ public class LabTrackerService extends BaseService {
                 .remoteServer(labTracker.getRemoteServer())
                 .roomId(labTracker.getRoomId())
                 .solo(labTracker.getSolo())
+                .ownerUserId(labTracker.getOwnerUserId())
                 .expiresAt(labTracker.getExpiresAt())
                 .lastActivityAt(labTracker.getLastActivityAt())
                 .extensionsUsed(labTracker.getExtensionsUsed())

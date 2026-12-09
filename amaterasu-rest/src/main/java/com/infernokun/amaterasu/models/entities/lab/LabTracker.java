@@ -74,6 +74,8 @@ public class LabTracker extends StoredObject {
     private String roomId;
     /** The one copy of a per-team environment that players without a team share. */
     private Boolean solo;
+    /** The player who owns a per-player copy; null for every other copy. */
+    private String ownerUserId;
     /** When a running copy pauses on its own, from its lab's copyLifetimeMinutes; null without a limit. */
     @JsonFormat(shape = JsonFormat.Shape.STRING)
     private Instant expiresAt;
@@ -111,6 +113,12 @@ public class LabTracker extends StoredObject {
         }
     }
 
+    /** Minutes idle before the copy pauses itself: its lab's, the per-player default, or null for never. */
+    @JsonProperty(value = "idlePauseMinutes", access = JsonProperty.Access.READ_ONLY)
+    public Integer idlePauseMinutes() {
+        return com.infernokun.amaterasu.services.entity.lab.CopyLifetimes.idleMinutes(this);
+    }
+
     /** Whether players log in with their own account on this copy (staff keep the shared login). */
     @JsonProperty(value = "playerLogins", access = JsonProperty.Access.READ_ONLY)
     public boolean playerLogins() {
@@ -120,6 +128,11 @@ public class LabTracker extends StoredObject {
     @JsonIgnore
     public boolean isShared() {
         return roomId != null;
+    }
+
+    @JsonIgnore
+    public boolean isPlayerCopy() {
+        return !isShared() && ownerUserId != null;
     }
 
     @JsonIgnore

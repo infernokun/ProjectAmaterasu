@@ -19,6 +19,7 @@ from .errors import (
     TooLarge,
 )
 from .labs import Labs
+from .sessions import Sessions
 
 LOGGER = logging.getLogger(__name__)
 CONFIG = web.AppKey("config", object)
@@ -26,6 +27,7 @@ LABS = web.AppKey("labs", Labs)
 FINGERPRINT = web.AppKey("fingerprint", str)
 CHECKS = web.AppKey("checks", Checks)
 ACCOUNTS = web.AppKey("accounts", Accounts)
+SESSIONS = web.AppKey("sessions", Sessions)
 
 
 @web.middleware
@@ -177,6 +179,10 @@ async def accounts(request):
     return web.json_response(await request.app[ACCOUNTS].run(request.match_info["project"], await body(request)))
 
 
+async def sessions(request):
+    return web.json_response(await request.app[SESSIONS].count(request.match_info["project"]))
+
+
 async def exec_ws(request):
     labs = labs_of(request)
     labs.require_project(request.match_info["project"])
@@ -193,6 +199,7 @@ def create_app(config, token, fingerprint=""):
     app[FINGERPRINT] = fingerprint
     app[CHECKS] = Checks(app[LABS])
     app[ACCOUNTS] = Accounts(app[LABS])
+    app[SESSIONS] = Sessions(app[LABS])
     lab = "/v1/labs/{project}"
     app.add_routes([
         web.get("/healthz", healthz),
@@ -215,6 +222,7 @@ def create_app(config, token, fingerprint=""):
         web.get(lab + "/compose", compose_files),
         web.post(lab + "/check", check),
         web.post(lab + "/accounts", accounts),
+        web.get(lab + "/sessions", sessions),
         web.get(lab + "/exec", exec_ws),
     ])
     return app

@@ -55,7 +55,7 @@ class LabEnvironmentServiceTest {
     void setUp() {
         service = new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                availability, audit, mock(ApplicationEventPublisher.class));
+                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class));
         mockNode = server("s1", "proxmox-mock", LabStatus.ACTIVE);
         proxmox2 = server("s2", "proxmox2", LabStatus.OFFLINE);
         Lab hunt = Lab.builder().name("Linux Box Hunt").labType(LabType.VIRTUAL_MACHINE).vmIds(List.of(9003, 9004))

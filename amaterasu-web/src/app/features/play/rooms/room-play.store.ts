@@ -179,7 +179,7 @@ export const RoomPlayStore = signalStore(
     };
   }),
   withHooks({
-    onInit(store, socket = inject(WebsocketService)) {
+    onInit(store, socket = inject(WebsocketService), session = inject(SessionStore)) {
       roomActivity(socket.getMessage(), roomId => roomId === store.roomId())
         .pipe(takeUntilDestroyed())
         .subscribe(() => store.reload());
@@ -189,7 +189,7 @@ export const RoomPlayStore = signalStore(
           const overview = store.overview();
           if (!overview?.environment) return;
           store.setEnvironment(withTrackerChange(overview.environment, overview.room.id, new LabTracker(message.labTracker),
-            message.action === 'removed', overview.me.teamId));
+            message.action === 'removed', overview.me.teamId, session.userId()));
         });
     },
   }),

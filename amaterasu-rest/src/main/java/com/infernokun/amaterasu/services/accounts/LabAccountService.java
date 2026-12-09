@@ -113,6 +113,9 @@ public class LabAccountService {
 
     /** The implementation that makes players' logins on this copy, when it gives them their own. */
     public Optional<CopyAccounts> backendFor(LabTracker tracker) {
+        if (tracker.isPlayerCopy()) {
+            return Optional.empty();
+        }
         return backends.stream().filter(backend -> backend.supports(tracker)).findFirst();
     }
 

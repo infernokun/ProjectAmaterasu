@@ -9,6 +9,7 @@ import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabCard;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomLive;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomOverview;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomStandings;
+import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.services.entity.ctf.RoomPlayService;
 import com.infernokun.amaterasu.services.entity.ctf.RoomService;
 import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService;
@@ -23,12 +24,14 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 import static com.infernokun.amaterasu.utils.AmaterasuConstants.buildSuccessResponse;
 
 /**
  * Lab views for players, the scoreboard and facilitators, and running a lab's environment. Only admins
- * and the lab's facilitators run it or see /live; SecurityConfig also limits /live to staff.
+ * and the lab's facilitators run it or see /live; SecurityConfig also limits /live to staff. In a per-player
+ * lab, players also start, pause, stop and rebuild their own copy, and wait in line for a free slot.
  */
 @RestController
 @RequiredArgsConstructor
@@ -44,8 +47,9 @@ public class RoomPlayController {
     }
 
     /**
-     * Which copy: "shared", "solo" or "team:" and a team's id. A shared environment needs none. fresh starts
-     * a new copy elsewhere when the copy's server is offline.
+     * Which copy: "shared", "solo", "team:" and a team's id, or "player:" and a user's id. A shared environment
+     * needs none, nor does a player's own copy in a per-player lab. fresh starts a new copy elsewhere when the
+     * copy's server is offline.
      */
     public record CopyRequest(String target, String remoteServerId, boolean fresh) {
     }
@@ -66,14 +70,19 @@ public class RoomPlayController {
         return buildSuccessResponse("Environment", roomPlayService.environment(roomId, currentUser.id()), HttpStatus.OK);
     }
 
-    /** Starts or resumes one copy of the lab's environment. Admins and the lab's facilitators only. */
+    /**
+     * Starts or resumes one copy of the lab's environment: admins and the lab's facilitators, or a player their own
+     * copy in a per-player lab. With every slot taken, a player's start puts them in line instead (still 200; the
+     * environment shows their place).
+     */
     @PostMapping("/{roomId}/environment/start")
     public ResponseEntity<ApiResponse<EnvironmentActionResult>> start(@PathVariable String roomId,
                                                                       @RequestBody(required = false) CopyRequest request) {
         Room room = runnable(roomId);
         return acted(roomId, labEnvironmentService.start(room, target(request), request == null ? null : request.remoteServerId(),
                         request != null && request.fresh()),
-                "Environment started", "The environment did not start");
+                "Environment started", "The environment did not start",
+                environment -> environment != null && environment.linePosition() != null);
     }
 
     @PostMapping("/{roomId}/environment/pause")
@@ -98,9 +107,22 @@ public class RoomPlayController {
                 "Copy rebuilt", "The copy was not rebuilt");
     }
 
+    /** Leaves a per-player lab's waiting line; those who run the lab may take anyone out with a target. */
+    @PostMapping("/{roomId}/environment/leave-line")
+    public ResponseEntity<ApiResponse<EnvironmentActionResult>> leaveLine(@PathVariable String roomId,
+                                                                          @RequestBody(required = false) CopyRequest request) {
+        return acted(roomId, labEnvironmentService.leaveLine(runnable(roomId), target(request)),
+                "Left the line", "Could not leave the line", environment -> true);
+    }
+
+    /** Staff run every lab; in a per-player lab anyone who sees it, and the service checks whose copy it is. */
     private Room runnable(String roomId) {
         Room room = roomService.findByRoomId(roomId);
-        currentUser.requireCanRun(room);
+        if (room.effectiveMode() == EnvironmentMode.PER_PLAYER) {
+            currentUser.requireCanSee(room);
+        } else {
+            currentUser.requireCanRun(room);
+        }
         return room;
     }
 
@@ -110,11 +132,18 @@ public class RoomPlayController {
 
     private ResponseEntity<ApiResponse<EnvironmentActionResult>> acted(String roomId, LabActionResult result,
                                                                         String done, String failed) {
+        return acted(roomId, result, done, failed, environment -> false);
+    }
+
+    /** {@code says}: a success whose own output tells more than {@code done}, such as a place in line. */
+    private ResponseEntity<ApiResponse<EnvironmentActionResult>> acted(String roomId, LabActionResult result, String done,
+                                                                        String failed, Predicate<EnvironmentView> says) {
         String output = result.getOutput() == null || result.getOutput().isBlank() ? null : result.getOutput().trim();
-        String message = result.isSuccessful() ? done : output != null ? output : failed;
+        EnvironmentView environment = roomPlayService.environment(roomId, currentUser.id());
+        String message = result.isSuccessful() ? (output != null && says.test(environment) ? output : done)
+                : output != null ? output : failed;
         HttpStatus status = result.isSuccessful() ? HttpStatus.OK : HttpStatus.BAD_REQUEST;
-        return buildSuccessResponse(message, new EnvironmentActionResult(result.isSuccessful(), message,
-                roomPlayService.environment(roomId, currentUser.id())), status);
+        return buildSuccessResponse(message, new EnvironmentActionResult(result.isSuccessful(), message, environment), status);
     }
 
     @GetMapping("/{roomId}/challenges/{challengeId}/solves")

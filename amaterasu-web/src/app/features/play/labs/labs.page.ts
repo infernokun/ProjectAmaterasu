@@ -19,7 +19,7 @@ import { PageHeaderComponent } from '../../../shared/ui/page-header.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { PlayApiService } from '../data/play-api.service';
-import { EnvironmentView, LabCard } from '../data/play.models';
+import { EnvironmentMode, EnvironmentView, LabCard } from '../data/play.models';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
 
 /**
@@ -73,9 +73,12 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
             <div class="row badges">
               @if (card.view.meta; as meta) {
                 <app-status-badge [tone]="meta.tone" [label]="meta.label" />
-                <span class="tag">{{ card.environmentMode === 'SHARED' ? 'Shared environment' : 'Team copies' }}</span>
+                <span class="tag">{{ modeTag(card.environmentMode) }}</span>
                 @if (card.environmentMode === 'PER_TEAM' && card.canRun && card.environment!.copiesRunning) {
                   <span class="tag">{{ card.environment!.copiesRunning }} running</span>
+                }
+                @if (card.environmentMode === 'PER_PLAYER' && card.environment!.copyLimit) {
+                  <span class="tag">{{ card.environment!.copiesRunning }} of {{ card.environment!.copyLimit }} running</span>
                 }
               } @else {
                 <span class="tag accent">No setup needed</span>
@@ -114,8 +117,9 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
                   } @else if (card.view.status !== 'STARTING') {
                     <button type="button" class="btn sm" (click)="startShared(card)"><app-icon name="play" size="sm" />{{ card.view.status === 'FAILED' ? 'Start fresh' : 'Start' }}</button>
                   }
-                } @else if (card.environmentMode === 'PER_TEAM') {
-                  <a class="btn sm ghost" [routerLink]="['/labs', card.id]" title="Start and stop each team's copy">Manage</a>
+                } @else if (card.environmentMode === 'PER_TEAM' || card.environmentMode === 'PER_PLAYER') {
+                  <a class="btn sm ghost" [routerLink]="['/labs', card.id]"
+                     [title]="card.environmentMode === 'PER_TEAM' ? 'Start and stop each team copy' : 'Start and stop each player copy'">Manage</a>
                 }
               }
             </div>
@@ -248,7 +252,7 @@ export class LabsPage {
         const removed = message.action === 'removed';
         this.cards.update(cards => cards.map(card => {
           if (!card.environment) return card;
-          const environment = withTrackerChange(card.environment, card.id, tracker, removed, card.teamId);
+          const environment = withTrackerChange(card.environment, card.id, tracker, removed, card.teamId, this.session.userId());
           return environment === card.environment ? card : { ...card, environment };
         }));
       });
@@ -278,6 +282,10 @@ export class LabsPage {
     } finally {
       this.loading.set(false);
     }
+  }
+
+  protected modeTag(mode: EnvironmentMode): string {
+    return mode === 'SHARED' ? 'Shared environment' : mode === 'PER_PLAYER' ? 'Your own copy' : 'Team copies';
   }
 
   /** Admins' and facilitators' quick Start for a shared lab. */

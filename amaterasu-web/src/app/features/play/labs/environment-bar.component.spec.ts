@@ -6,7 +6,7 @@ import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentCopy, EnvironmentView } from '../data/play.models';
-import { EnvironmentBarComponent } from './environment-bar.component';
+import { EnvironmentBarComponent, NOT_RUNNING_NOTE, ordinal } from './environment-bar.component';
 
 describe('EnvironmentBarComponent', () => {
   let fixture: ComponentFixture<EnvironmentBarComponent>;
@@ -28,7 +28,7 @@ describe('EnvironmentBarComponent', () => {
   });
 
   function render(environment: EnvironmentView) {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['environmentAction', 'access', 'extendCopy']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['environmentAction', 'access', 'extendCopy', 'leaveLine']);
     confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['open']);
     TestBed.configureTestingModule({
       imports: [EnvironmentBarComponent],
@@ -241,6 +241,92 @@ describe('EnvironmentBarComponent', () => {
       expect(el().querySelector('.copy[data-target="team:blue"] .lifetime')!.textContent).toContain('Pauses in 40 m');
       expect(el().querySelector('.copy[data-target="team:blue"] .extend')).toBeNull();
       expect(el().querySelector('.copy[data-target="team:green"] .reason')!.textContent).toContain('Paused after 30 m idle');
+    });
+  });
+
+  describe('own copy per player', () => {
+    const mine = { ...running, id: 'p1', roomId: null, ownerUserId: 'u1', idlePauseMinutes: 30,
+      remoteServer: { id: 's1', name: 'pve-a' } };
+    const own = (patch: Partial<EnvironmentView> = {}) => view({ mode: 'PER_PLAYER', copyLabel: 'Your copy', canControl: false,
+      ownCopy: true, copies: [], copyLimit: 6, copiesRunning: 3, lineLength: 0, linePosition: null, ...patch });
+    const ownButtons = () => [...el().querySelectorAll<HTMLElement>('.own .btn')];
+    const ownLabels = () => ownButtons().map(b => b.textContent!.trim());
+
+    it('lets a player start their own copy and shows how many of the copies run', async () => {
+      render(own());
+      expect(ownLabels()).toEqual(['Start my copy']);
+      expect(el().querySelector('.own .cap')!.textContent).toContain('3 of 6 copies running');
+      expect(el().textContent).not.toContain(NOT_RUNNING_NOTE);
+      api.environmentAction.and.returnValue(of({ successful: true, message: 'Environment started',
+        environment: own({ trackerId: 'p1', tracker: mine, status: 'RUNNING', copiesRunning: 4 }) }));
+      const emitted: EnvironmentView[] = [];
+      fixture.componentInstance.changed.subscribe(env => emitted.push(env));
+      ownButtons()[0].click();
+      await fixture.whenStable();
+      expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'start');
+      expect(emitted[0].status).toBe('RUNNING');
+    });
+
+    it('gives a running copy Pause, Rebuild and Stop, and says when it pauses for being idle', async () => {
+      render(own({ trackerId: 'p1', tracker: mine, status: 'RUNNING' }));
+      expect(ownLabels()).toEqual(['Pause', 'Rebuild', 'Stop']);
+      expect(el().querySelector('.own')!.textContent).toContain('pauses after 30 minutes');
+      confirm.open.and.returnValue(of('confirm'));
+      api.environmentAction.and.returnValue(of({ successful: true, message: 'Copy rebuilt', environment: null }));
+      ownButtons()[1].click();
+      await fixture.whenStable();
+      expect(confirm.open.calls.mostRecent().args[0].title).toBe('Rebuild Your copy?');
+      expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'rebuild');
+    });
+
+    it('resumes a paused copy and says progress is kept', () => {
+      const paused = { ...mine, labStatus: LabStatus.PAUSED, autoPauseReason: 'Paused after 30 m idle' };
+      render(own({ trackerId: 'p1', tracker: paused, status: 'PAUSED' }));
+      expect(ownLabels()).toEqual(['Resume', 'Rebuild', 'Stop']);
+      expect(el().querySelector('.own .auto-paused')!.textContent).toContain('Paused after 30 m idle. Progress is kept');
+      expect(el().textContent).not.toContain('An admin resumes');
+    });
+
+    it('shows a waiting player their place in line and lets them leave it', async () => {
+      render(own({ linePosition: 2, lineLength: 3, copiesRunning: 6 }));
+      const banner = el().querySelector('.line-wait')!;
+      expect(banner.getAttribute('role')).toBe('status');
+      expect(banner.textContent).toContain('You are 2nd in line');
+      expect(banner.textContent).toContain('All 6 copies are in use');
+      expect(ownLabels()).toEqual(['Leave line']);
+      api.leaveLine.and.returnValue(of({ successful: true, message: 'Left the line', environment: own({ copiesRunning: 6 }) }));
+      const emitted: EnvironmentView[] = [];
+      fixture.componentInstance.changed.subscribe(env => emitted.push(env));
+      ownButtons()[0].click();
+      await fixture.whenStable();
+      expect(api.leaveLine).toHaveBeenCalledWith('lab1', undefined);
+      expect(emitted[0].linePosition).toBeNull();
+    });
+
+    it('tells a removed player why they cannot start', () => {
+      render(own({ ownCopy: false, note: 'You were removed from this lab, so you cannot run a copy here.' }));
+      expect(el().querySelector('.own')).toBeNull();
+      expect(el().querySelector('.note')!.textContent).toContain('You were removed');
+    });
+
+    it("lists every player's copy and the line for those who run the lab", async () => {
+      render(own({ canControl: true, ownCopy: true, copies: [
+        copy({ target: 'player:u2', label: 'ana', userId: 'u2', members: 1, trackerId: 'p2', tracker: { ...mine, id: 'p2' },
+          status: 'RUNNING', server: 'pve-a', serverOnline: true }),
+      ], line: [{ userId: 'u3', username: 'bo', since: '2026-12-09T10:00:00Z' }], lineLength: 1 }));
+      expect(el().querySelector('.copies .nav-label')!.textContent).toContain('Player copies');
+      expect(el().querySelector('.copy[data-target="player:u2"]')!.textContent).not.toContain('member');
+      expect(copyLabels('player:u2')).toEqual(['Pause', 'Stop', 'Rebuild', 'Details']);
+      const line = el().querySelector('.line')!;
+      expect(line.textContent).toContain('bo');
+      api.leaveLine.and.returnValue(of({ successful: true, message: 'Left the line', environment: null }));
+      line.querySelector<HTMLElement>('.btn')!.click();
+      await fixture.whenStable();
+      expect(api.leaveLine).toHaveBeenCalledWith('lab1', 'player:u3');
+    });
+
+    it('counts 1st, 2nd, 3rd, 11th and 22nd', () => {
+      expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 101].map(ordinal)).toEqual(['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd', '101st']);
     });
   });
 });

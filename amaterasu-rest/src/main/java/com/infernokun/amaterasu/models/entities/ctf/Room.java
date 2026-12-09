@@ -63,6 +63,8 @@ public class Room extends StoredObject {
     @Enumerated(EnumType.STRING)
     @Builder.Default
     private EnvironmentMode environmentMode = EnvironmentMode.NONE;
+    /** PER_PLAYER: how many player copies may run at once; null is no lab limit (servers still limit). */
+    private Integer maxPlayerCopies;
     /** How a site team's solves count here. */
     @Enumerated(EnumType.STRING)
     @Builder.Default
@@ -132,6 +134,12 @@ public class Room extends StoredObject {
     @JsonIgnore
     public boolean isPaused() {
         return Boolean.TRUE.equals(submissionsPaused);
+    }
+
+    /** The running player copy limit, or null without one. */
+    @JsonIgnore
+    public Integer playerCopyLimit() {
+        return maxPlayerCopies == null || maxPlayerCopies < 1 ? null : maxPlayerCopies;
     }
 
     /** NONE when there is nothing to run, whatever the stored mode says. */
