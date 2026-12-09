@@ -91,7 +91,7 @@ describe('LabMarkdownComponent', () => {
     fixture = TestBed.createComponent(LabMarkdownComponent);
     fixture.componentRef.setInput('source', scenario);
     const view = env(LabStatus.ACTIVE);
-    const team = { ...view, tracker: { ...(view.tracker as object), playerLogins: true } };
+    const team = { ...view, tracker: { ...(view.tracker as object), playerLogins: false, teamLogin: true } };
     fixture.componentRef.setInput('environment', team);
     fixture.componentRef.setInput('canSeeLogin', true);
     fixture.detectChanges();
