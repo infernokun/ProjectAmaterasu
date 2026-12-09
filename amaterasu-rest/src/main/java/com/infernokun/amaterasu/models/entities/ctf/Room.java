@@ -39,6 +39,13 @@ public class Room extends StoredObject {
     @JsonIgnore
     @Builder.Default
     private List<String> facilitators = new ArrayList<>();
+    /** Free-text labels players filter the Labs list by, in the author's order (RoomCategories). */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "room_categories", joinColumns = @JoinColumn(name = "room_id"))
+    @Column(name = "category", length = 40)
+    @OrderColumn(name = "category_order")
+    @Builder.Default
+    private List<String> categories = new ArrayList<>();
     @Builder.Default
     private String surroundTag = AmaterasuConstants.DEFAULT_SURROUND_TAG;
     /** Markdown: the situation, objectives, how to get in and the rules. */

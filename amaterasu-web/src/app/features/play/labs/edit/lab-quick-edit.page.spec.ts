@@ -31,7 +31,7 @@ describe('LabQuickEditPage', () => {
     const auth = new FakeAuthService();
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
-      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'files', 'update', 'updateRoom',
+      'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'labs', 'categories', 'files', 'update', 'updateRoom',
     ]);
     const room = { id: 'r1', name: 'On Call', surroundTag: 'AMA{x}', updatedAt: null, scenario: 'The shop is down.', adminScenario: '',
       environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true };

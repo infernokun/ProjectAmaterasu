@@ -47,6 +47,7 @@
         <span class="help" id="tag-help">How flags look in this lab, with x where the answer goes. Players see {{ wrapper().prefix }}...{{ wrapper().suffix }}.</span>
       </label>
         </div>
+    <app-categories-field class="categories-field" [(value)]="categories" [suggestions]="store.categorySuggestions()" />
     <app-scenario-field class="scenario-field" [(value)]="scenario" />
     <app-scenario-field class="scenario-field admin-scenario-field" label="Admin scenario (staff only)" [help]="adminScenarioHelp"
                         [(value)]="adminScenario" />

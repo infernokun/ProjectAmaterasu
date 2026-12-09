@@ -49,4 +49,18 @@ describe('PreferencesStore', () => {
     TestBed.tick();
     expect(store.labStart()).toBe('auto');
   });
+
+  it('remembers the Labs categories, cleaned, for the user', () => {
+    auth.signIn({ id: 'u1' }, 'MEMBER');
+    const store = TestBed.inject(PreferencesStore);
+    store.setLabCategories([' Web ', 'web', 'Crypto', '']);
+    expect(store.labCategories()).toEqual(['web', 'crypto']);
+    expect(JSON.parse(localStorage.getItem('amaterasu.preferences.u1')!).labCategories).toEqual(['web', 'crypto']);
+  });
+
+  it('reads back only string categories', () => {
+    localStorage.setItem('amaterasu.preferences', JSON.stringify({ labCategories: ['web', 3, null] }));
+    const store = TestBed.inject(PreferencesStore);
+    expect(store.labCategories()).toEqual(['web']);
+  });
 });

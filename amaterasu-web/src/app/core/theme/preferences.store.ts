@@ -14,9 +14,11 @@ export interface Preferences {
   reduceMotion: boolean;
   /** Folded sections by key, e.g. labs:FAILED or servers:matrix. */
   collapsed: Record<string, boolean>;
+  /** Categories the Labs list is filtered to, lower case; empty shows every lab. */
+  labCategories: string[];
 }
 
-const DEFAULTS: Preferences = { labStart: 'auto', hideSolved: false, reduceMotion: false, collapsed: {} };
+const DEFAULTS: Preferences = { labStart: 'auto', hideSolved: false, reduceMotion: false, collapsed: {}, labCategories: [] };
 const DEVICE_KEY = 'amaterasu.preferences';
 const userKey = (userId: string) => `amaterasu.preferences.${userId}`;
 
@@ -35,6 +37,9 @@ function clean(value: Partial<Preferences>): Preferences {
     hideSolved: value.hideSolved === true,
     reduceMotion: value.reduceMotion === true,
     collapsed: value.collapsed && typeof value.collapsed === 'object' ? { ...value.collapsed } : {},
+    labCategories: Array.isArray(value.labCategories)
+      ? [...new Set(value.labCategories.filter((c): c is string => typeof c === 'string' && !!c.trim()).map(c => c.trim().toLowerCase()))]
+      : [],
   };
 }
 
@@ -51,13 +56,13 @@ export const PreferencesStore = signalStore(
   withMethods((store, session = inject(SessionStore)) => {
     const save = () => {
       const value = JSON.stringify({ labStart: store.labStart(), hideSolved: store.hideSolved(), reduceMotion: store.reduceMotion(),
-        collapsed: store.collapsed() });
+        collapsed: store.collapsed(), labCategories: store.labCategories() });
       writeStorage(DEVICE_KEY, value);
       const userId = session.user()?.id;
       if (userId) writeStorage(userKey(userId), value);
     };
     return {
-      set(patch: Partial<Omit<Preferences, 'collapsed'>>): void {
+      set(patch: Partial<Omit<Preferences, 'collapsed' | 'labCategories'>>): void {
         patchState(store, patch);
         save();
       },
@@ -66,6 +71,10 @@ export const PreferencesStore = signalStore(
         if (collapsed[key]) delete collapsed[key];
         else collapsed[key] = true;
         patchState(store, { collapsed });
+        save();
+      },
+      setLabCategories(categories: string[]): void {
+        patchState(store, { labCategories: clean({ labCategories: categories }).labCategories });
         save();
       },
     };

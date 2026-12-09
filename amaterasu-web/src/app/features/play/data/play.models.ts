@@ -137,6 +137,8 @@ export interface LabCard {
   id: string;
   name: string;
   summary: string;
+  /** The author's labels, in their order. */
+  categories?: string[];
   environmentMode: EnvironmentMode;
   environment: EnvironmentView | null;
   questionCount: number;
@@ -168,6 +170,7 @@ export interface ChallengeSolve {
 export interface RoomOverview {
   room: {
     id: string; name: string; surroundTag: string | null; creator: string | null; facilitators: string[];
+    categories?: string[];
     scenario: string | null; environmentMode: EnvironmentMode; canRun: boolean; teamCredit: TeamCredit;
     /** Staff-only Markdown; the server leaves it out for everyone else. */
     adminScenario?: string | null;

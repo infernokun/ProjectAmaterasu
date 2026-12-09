@@ -163,6 +163,7 @@ public class RoomPlayService {
             boolean canRun = currentUser.isAuthenticated() && currentUser.canRun(room);
             Team team = teamResolver.teamOf(room, viewer);
             cards.add(new LabCard(room.getId(), room.getName(), ScenarioText.summary(room.getScenario()),
+                    List.copyOf(orEmpty(room.getCategories())),
                     room.effectiveMode(), labEnvironmentService.view(room, viewer, canRun, false), challenges.size(),
                     players.size(), seat.map(roomUser -> value(roomUser.getPoints())).orElse(0), solved,
                     canRun, team != null ? team.getId() : null, team != null ? team.getName() : null));
@@ -459,6 +460,7 @@ public class RoomPlayService {
                 .map(entry -> userRepository.findById(entry).map(User::getUsername).orElse(entry))
                 .toList();
         return new RoomOverview.RoomInfo(room.getId(), room.getName(), room.getSurroundTag(), creator, facilitators,
+                List.copyOf(orEmpty(room.getCategories())),
                 room.getScenario(), room.effectiveMode(), canRun, room.effectiveTeamCredit(), room.effectiveTeamMode(),
                 currentUser.isAuthenticated() && currentUser.canSeeAdminScenario(room) ? room.getAdminScenario() : null,
                 room.phaseAt(clock), room.getOpensAt(), room.getClosesAt(), room.getFreezeAt(), frozen, room.isPaused(),
