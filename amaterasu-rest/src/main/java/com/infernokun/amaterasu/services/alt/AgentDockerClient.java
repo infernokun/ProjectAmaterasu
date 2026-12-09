@@ -374,6 +374,34 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
     private void record(LabTracker labTracker, JsonNode status) {
         labTracker.setServices(services(status));
         labTracker.setDockerBastion(bastion(status, username(labTracker)));
+        labTracker.noteContainers(containersMark(labTracker, status));
+    }
+
+    /**
+     * The account services' container ids, or null when the copy has none or the agent does not report ids. New
+     * containers mean the logins made in the old ones are gone.
+     */
+    static String containersMark(LabTracker labTracker, JsonNode status) {
+        Set<String> accounts = ComposeFacts.accountServices(labTracker.getLabStarted() != null
+                ? labTracker.getLabStarted().getComposeContent() : null);
+        if (accounts.isEmpty()) {
+            return null;
+        }
+        List<String> ids = new ArrayList<>();
+        for (JsonNode service : status.path("services")) {
+            if (accounts.contains(service.path("service").asText())) {
+                String id = service.path("id").asText("");
+                if (id.isEmpty()) {
+                    return null;
+                }
+                ids.add(service.path("service").asText() + ":" + id);
+            }
+        }
+        if (ids.isEmpty()) {
+            return null;
+        }
+        Collections.sort(ids);
+        return String.join(",", ids);
     }
 
     @Override
@@ -398,6 +426,7 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
             JsonNode status = call(server, HttpMethod.POST, path + "/up", null, true);
             labTracker.setServices(services(status));
             labTracker.setDockerBastion(bastion(status, credentials != null ? credentials.get("user") : null));
+            labTracker.noteContainers(containersMark(labTracker, status));
             return new LabActionResult(true, labTracker, labTracker.getServices().toString());
         } catch (AgentException e) {
             String logs = "";
@@ -537,6 +566,40 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
         }
         return new CheckResult(result.path("pass").asBoolean(), result.path("message").asText(""),
                 result.path("output").asText(""), result.path("durationMs").asLong());
+    }
+
+    /** One service's answer to an account action. */
+    public record AccountResult(String service, boolean ok, Integer exitCode, String output) {
+    }
+
+    /**
+     * Runs {@code amaterasu-account <action> <username>} in every running service of the copy labelled
+     * amaterasu.accounts (API.md, Accounts). The password goes in the body only for add and is never logged.
+     * Throws AgentException when the agent could not run it (not_found: no copy or no such service running).
+     */
+    public List<AccountResult> accounts(LabTracker labTracker, RemoteServer server, String action, String username,
+                                        String password, String group) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("action", action);
+        body.put("username", username);
+        if (password != null) {
+            body.put("password", password);
+        }
+        if (group != null) {
+            body.put("group", group);
+        }
+        JsonNode result = call(server, HttpMethod.POST, labPath(labTracker) + "/accounts", body, true);
+        List<AccountResult> results = new ArrayList<>();
+        for (JsonNode service : result.path("services")) {
+            results.add(new AccountResult(service.path("service").asText(""), service.path("ok").asBoolean(false),
+                    service.path("exitCode").isNumber() ? service.path("exitCode").asInt() : null,
+                    service.path("output").asText("")));
+        }
+        if (results.isEmpty()) {
+            throw new AgentException("bad_response", "The agent on " + server.getName() + " ran " + action
+                    + " in no service", List.of());
+        }
+        return results;
     }
 
     @Override

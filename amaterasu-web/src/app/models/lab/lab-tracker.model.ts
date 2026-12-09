@@ -36,6 +36,8 @@ export class LabTracker extends StoredObject {
   extensionsUsed?: number;
   /** Why the copy was paused automatically, such as "Paused after 1 h". */
   autoPauseReason?: string | null;
+  /** Players log in with their own account on this copy; staff keep the shared one. */
+  playerLogins?: boolean;
 
   constructor(serverResult?: any) {
     if (serverResult) {
@@ -58,6 +60,7 @@ export class LabTracker extends StoredObject {
       this.lastActivityAt = serverResult.lastActivityAt ?? null;
       this.extensionsUsed = serverResult.extensionsUsed ?? 0;
       this.autoPauseReason = serverResult.autoPauseReason ?? null;
+      this.playerLogins = !!serverResult.playerLogins;
     }
   }
 }

@@ -8,6 +8,7 @@ from aiohttp import web
 
 from . import auth, compose, docker, host
 from . import exec as terminal
+from .accounts import Accounts
 from .check import Checks
 from .errors import (
     AgentError,
@@ -24,6 +25,7 @@ CONFIG = web.AppKey("config", object)
 LABS = web.AppKey("labs", Labs)
 FINGERPRINT = web.AppKey("fingerprint", str)
 CHECKS = web.AppKey("checks", Checks)
+ACCOUNTS = web.AppKey("accounts", Accounts)
 
 
 @web.middleware
@@ -171,6 +173,10 @@ async def check(request):
     return web.json_response(await request.app[CHECKS].run(request.match_info["project"], await body(request)))
 
 
+async def accounts(request):
+    return web.json_response(await request.app[ACCOUNTS].run(request.match_info["project"], await body(request)))
+
+
 async def exec_ws(request):
     labs = labs_of(request)
     labs.require_project(request.match_info["project"])
@@ -186,6 +192,7 @@ def create_app(config, token, fingerprint=""):
     app[LABS] = Labs(config)
     app[FINGERPRINT] = fingerprint
     app[CHECKS] = Checks(app[LABS])
+    app[ACCOUNTS] = Accounts(app[LABS])
     lab = "/v1/labs/{project}"
     app.add_routes([
         web.get("/healthz", healthz),
@@ -207,6 +214,7 @@ def create_app(config, token, fingerprint=""):
         web.put(lab + "/files", put_files),
         web.get(lab + "/compose", compose_files),
         web.post(lab + "/check", check),
+        web.post(lab + "/accounts", accounts),
         web.get(lab + "/exec", exec_ws),
     ])
     return app

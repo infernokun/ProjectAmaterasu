@@ -11,6 +11,8 @@ import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.RoomUser;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
+import com.infernokun.amaterasu.services.accounts.LabAccountService;
+import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService;
 import com.infernokun.amaterasu.websocket.RoomActivityEvent;
@@ -48,6 +50,7 @@ public class PlayerActionsService {
     private final TeamResolver teamResolver;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    private final LabAccountService labAccountService;
 
     /** What giving attempts did. {@code limit} is the player's limit on the question now. */
     public record AttemptsGiven(String userId, String username, String questionId, int extra, int attempts, int limit,
@@ -84,23 +87,31 @@ public class PlayerActionsService {
         return new AttemptsGiven(user.getId(), user.getUsername(), question.getId(), extra, attempts, limit, locked);
     }
 
-    /** What starting over did: the reset, and the rebuild when one was asked for. */
-    public record StartedOver(RoomPointsService.Reset reset, String copy, Boolean rebuilt, String rebuildMessage) {
+    /**
+     * What starting over did: the reset, the rebuild when one was asked for, and what happened to the player's own
+     * login on their copy (null when they had none).
+     */
+    public record StartedOver(RoomPointsService.Reset reset, String copy, Boolean rebuilt, String rebuildMessage,
+                              String login) {
     }
 
     /**
-     * Wipes the player's progress in the whole lab, then, when asked, rebuilds the copy they work in. A rebuild
-     * that fails leaves the reset done and says why.
+     * Wipes the player's progress in the whole lab and removes their own login on the copy they work in (a fresh
+     * one, with an empty home, is made on their next access), then, when asked, rebuilds that copy. A rebuild that
+     * fails leaves the reset done and says why.
      */
     public StartedOver startOver(Room room, User user, String reason, boolean rebuildCopy) {
         RoomPointsService.Reset reset = roomPointsService.reset(room, user, null, reason);
+        String login = labEnvironmentService.copyFor(room, user)
+                .flatMap(tracker -> labAccountService.remove(tracker, user))
+                .map(removed -> removed.username() + ": " + removed.outcome()).orElse(null);
         if (!rebuildCopy) {
-            return new StartedOver(reset, null, null, null);
+            return new StartedOver(reset, null, null, null, login);
         }
         String target = labEnvironmentService.copyTargetFor(room, user)
                 .orElseThrow(() -> new IllegalArgumentException(room.getName() + " has no environment to rebuild"));
         LabActionResult result = labEnvironmentService.rebuild(room, target);
-        return new StartedOver(reset, target, result.isSuccessful(), result.isSuccessful() ? null : result.getOutput());
+        return new StartedOver(reset, target, result.isSuccessful(), result.isSuccessful() ? null : result.getOutput(), login);
     }
 
     public record StatusChanged(String userId, String username, RoomUserStatus status, RoomUserStatus before) {
@@ -134,6 +145,8 @@ public class PlayerActionsService {
                 : describe(status).substring(0, 1).toUpperCase() + describe(status).substring(1)
                 + (wasOut ? " (was " + describe(before) + ")" : "")) + " in " + room.getName() + ": " + reason);
         events.publishEvent(new RoomActivityEvent(room.getId()));
+        // Their own logins on the lab's copies lock or unlock to match
+        events.publishEvent(PlayerAccessChangedEvent.of(user.getId()));
         return new StatusChanged(user.getId(), user.getUsername(), status, before);
     }
 

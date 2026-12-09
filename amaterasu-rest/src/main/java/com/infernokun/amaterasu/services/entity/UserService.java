@@ -7,11 +7,13 @@ import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.ctf.LabTeamMemberRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +30,7 @@ public class UserService extends BaseService implements UserDetailsService {
     private final TeamRepository teamRepository;
     private final LabTeamMemberRepository labTeamMemberRepository;
     private final PasswordEncoder passwordEncoder;
+    private final ApplicationEventPublisher events;
 
     public boolean existsByUsername(String username) {
         return this.userRepository.existsByUsername(username);
@@ -69,6 +72,7 @@ public class UserService extends BaseService implements UserDetailsService {
         User deletedUser = findUserById(id);
         labTeamMemberRepository.deleteAll(labTeamMemberRepository.findByUserId(deletedUser.getId()));
         userRepository.deleteById(deletedUser.getId());
+        events.publishEvent(PlayerAccessChangedEvent.of(deletedUser.getId()));
         return deletedUser;
     }
 
@@ -79,7 +83,9 @@ public class UserService extends BaseService implements UserDetailsService {
         existingUser.setTeam(user.getTeam());
         existingUser.setUpdatedAt(LocalDateTime.now());
 
-        return userRepository.save(existingUser);
+        User saved = userRepository.save(existingUser);
+        events.publishEvent(PlayerAccessChangedEvent.of(saved.getId()));
+        return saved;
 
     }
 
@@ -90,7 +96,9 @@ public class UserService extends BaseService implements UserDetailsService {
                 .orElseThrow(() -> new ResourceNotFoundException("Team ID not found"));
 
         user.setTeam(team);
-        return userRepository.save(user);
+        User saved = userRepository.save(user);
+        events.publishEvent(PlayerAccessChangedEvent.of(saved.getId()));
+        return saved;
     }
 
     /** Moves every listed user, or none of them when one id or the team is unknown. */
@@ -103,7 +111,9 @@ public class UserService extends BaseService implements UserDetailsService {
                 .orElseThrow(() -> new ResourceNotFoundException("Team ID not found"));
         List<User> users = new ArrayList<>(new LinkedHashSet<>(userIds)).stream().map(this::findUserById).toList();
         users.forEach(user -> user.setTeam(team));
-        return userRepository.saveAll(users);
+        List<User> saved = userRepository.saveAll(users);
+        events.publishEvent(PlayerAccessChangedEvent.of(saved.stream().map(User::getId).toList()));
+        return saved;
     }
 
     @Override

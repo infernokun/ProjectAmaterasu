@@ -200,6 +200,12 @@ public class GlobalExceptionHandler {
         return buildResponse(HttpStatus.BAD_GATEWAY, "The server did not answer: " + reason);
     }
 
+    @ExceptionHandler(com.infernokun.amaterasu.services.accounts.CopyAccounts.Failed.class)
+    public ResponseEntity<ApiResponse<String>> handleAccountFailed(RuntimeException ex) {
+        LOGGER.warn("Player login: {}", ex.getMessage());
+        return buildResponse(HttpStatus.BAD_GATEWAY, ex.getMessage());
+    }
+
     @ExceptionHandler(ResourceInUseException.class)
     public ResponseEntity<ApiResponse<String>> handleResourceInUse(ResourceInUseException ex) {
         return buildResponse(HttpStatus.CONFLICT, ex.getMessage());

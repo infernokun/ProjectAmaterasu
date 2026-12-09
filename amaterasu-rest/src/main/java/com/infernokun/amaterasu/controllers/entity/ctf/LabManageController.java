@@ -320,6 +320,9 @@ public class LabManageController {
         } else if (Boolean.FALSE.equals(done.rebuilt())) {
             message += ", but their copy was not rebuilt: " + done.rebuildMessage();
         }
+        if (done.login() != null) {
+            message += ". Their login " + done.login() + "; a fresh one is made when they next open the lab's access";
+        }
         return buildSuccessResponse(message, done, HttpStatus.OK);
     }
 

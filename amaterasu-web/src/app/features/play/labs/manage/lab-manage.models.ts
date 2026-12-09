@@ -300,6 +300,8 @@ export interface StartedOver {
   copy: string | null;
   rebuilt: boolean | null;
   rebuildMessage: string | null;
+  /** What happened to the player's own login on their copy, or null when they had none. */
+  login?: string | null;
 }
 
 export interface StatusChanged {

@@ -36,6 +36,7 @@ def parse_inspect(containers):
         state = c.get("State") or {}
         services.append({
             "name": str(c.get("Name", "")).lstrip("/"),
+            "id": c.get("Id"),
             "state": state.get("Status", "unknown"),
             "service": (config.get("Labels") or {}).get("com.docker.compose.service"),
             "image": config.get("Image"),

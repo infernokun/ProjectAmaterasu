@@ -127,6 +127,68 @@ class AgentDockerClientTest {
     }
 
     @Test
+    void anAccountActionSendsThePasswordInTheBodyAndReadsEachService() {
+        agent.expect(requestTo(BASE + "/v1/labs/t1/accounts")).andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.action").value("add"))
+                .andExpect(jsonPath("$.username").value("p-ana"))
+                .andExpect(jsonPath("$.password").value("w2ce-8kfa"))
+                .andExpect(jsonPath("$.group").value("team"))
+                .andRespond(withSuccess("{\"action\": \"add\", \"username\": \"p-ana\", \"ok\": false, \"services\": ["
+                        + "{\"service\": \"bastion\", \"ok\": true, \"exitCode\": 0, \"output\": \"added p-ana\"},"
+                        + "{\"service\": \"ws01\", \"ok\": false, \"exitCode\": null, \"output\": \"timed out\"}]}",
+                        MediaType.APPLICATION_JSON));
+
+        List<AgentDockerClient.AccountResult> results = client.accounts(tracker, server, "add", "p-ana", "w2ce-8kfa", "team");
+
+        agent.verify();
+        assertThat(results).containsExactly(new AgentDockerClient.AccountResult("bastion", true, 0, "added p-ana"),
+                new AgentDockerClient.AccountResult("ws01", false, null, "timed out"));
+    }
+
+    @Test
+    void lockSendsNoPasswordOrGroup() {
+        agent.expect(requestTo(BASE + "/v1/labs/t1/accounts")).andExpect(jsonPath("$.action").value("lock"))
+                .andExpect(jsonPath("$.password").doesNotExist()).andExpect(jsonPath("$.group").doesNotExist())
+                .andRespond(withSuccess("{\"ok\": true, \"services\": [{\"service\": \"bastion\", \"ok\": true, \"exitCode\": 0}]}",
+                        MediaType.APPLICATION_JSON));
+
+        assertThat(client.accounts(tracker, server, "lock", "p-ana", null, null)).hasSize(1);
+        agent.verify();
+    }
+
+    @Test
+    void newAccountContainersStartANewGenerationButAResumeDoesNot() {
+        tracker.getLabStarted().setComposeContent("services:\n  bastion:\n    image: b:1\n    labels:\n"
+                + "      amaterasu.bastion: \"true\"\n      amaterasu.accounts: \"true\"\n  db:\n    image: d:1\n");
+        String status = "{\"state\": \"running\", \"services\": [{\"service\": \"bastion\", \"state\": \"running\", \"id\": \"%s\"},"
+                + "{\"service\": \"db\", \"state\": \"running\", \"id\": \"%s\"}]}";
+        for (String[] ids : new String[][]{{"aaa", "d1"}, {"aaa", "d2"}, {"bbb", "d2"}}) {
+            agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.PUT))
+                    .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+            agent.expect(requestTo(BASE + "/v1/labs/t1/up"))
+                    .andRespond(withSuccess(status.formatted(ids[0], ids[1]), MediaType.APPLICATION_JSON));
+        }
+
+        client.start(tracker, server, "services: {}");
+        assertThat(tracker.currentGeneration()).isEqualTo(1);
+        // Only the db container is new: the logins in the bastion are still there
+        client.start(tracker, server, "services: {}");
+        assertThat(tracker.currentGeneration()).isEqualTo(1);
+        client.start(tracker, server, "services: {}");
+        assertThat(tracker.currentGeneration()).isEqualTo(2);
+        agent.verify();
+    }
+
+    @Test
+    void anAgentWithoutContainerIdsLeavesTheGenerationAlone() {
+        tracker.getLabStarted().setComposeContent("services:\n  bastion:\n    image: b:1\n    labels: [\"amaterasu.accounts=true\"]\n");
+        assertThat(AgentDockerClient.containersMark(tracker, new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()))
+                .isNull();
+        tracker.noteContainers(null);
+        assertThat(tracker.currentGeneration()).isZero();
+    }
+
+    @Test
     void missingImagesFailTheStartAndRemoveTheCopy() {
         agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.PUT))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));

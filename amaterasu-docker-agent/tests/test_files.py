@@ -54,13 +54,13 @@ class WriteFileTest(unittest.TestCase):
 class StatusShapeTest(unittest.TestCase):
     def test_parse_inspect(self):
         container = {
-            "Name": "/p1-web-1", "State": {"Status": "running", "Health": {"Status": "healthy"}},
+            "Name": "/p1-web-1", "Id": "c0ffee", "State": {"Status": "running", "Health": {"Status": "healthy"}},
             "Config": {"Image": "nginx:1", "Labels": {"com.docker.compose.service": "web"},
                        "ExposedPorts": {"80/tcp": {}}},
             "NetworkSettings": {"Networks": {"p1_default": {"IPAddress": "10.200.0.2"}}},
             "Mounts": [{"Source": "/d/files/site", "Destination": "/srv"}],
         }
-        self.assertEqual([{"name": "p1-web-1", "state": "running", "service": "web", "image": "nginx:1",
+        self.assertEqual([{"name": "p1-web-1", "id": "c0ffee", "state": "running", "service": "web", "image": "nginx:1",
                            "ports": ["80/tcp"], "volumes": [{"hostVolume": "/d/files/site", "containerVolume": "/srv"}],
                            "ipAddresses": ["10.200.0.2"], "networks": ["p1_default"], "health": "healthy"}],
                          parse_inspect([container]))

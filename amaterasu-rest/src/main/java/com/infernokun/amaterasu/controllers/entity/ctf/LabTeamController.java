@@ -7,6 +7,7 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabTeamsView;
 import com.infernokun.amaterasu.models.enums.TeamMode;
+import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.ctf.LabTeamService;
 import com.infernokun.amaterasu.services.entity.ctf.RoomService;
@@ -78,6 +79,8 @@ public class LabTeamController {
             auditService.record("LAB_TEAM_MODE_CHANGED", "ROOM", room.getId(), room.getName(), null,
                     before + " to " + room.effectiveTeamMode());
             events.publishEvent(new RoomActivityEvent(room.getId()));
+            // Every player may now work in another copy
+            events.publishEvent(PlayerAccessChangedEvent.all());
         }
         return buildSuccessResponse("Team mode saved", labTeamService.view(room), HttpStatus.OK);
     }

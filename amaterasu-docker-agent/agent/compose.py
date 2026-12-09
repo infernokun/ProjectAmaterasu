@@ -16,6 +16,7 @@ MANAGED = "amaterasu.managed"
 TRACKER = "amaterasu.tracker"
 BASTION = "amaterasu.bastion"
 RUNNER = "amaterasu.runner"
+ACCOUNTS = "amaterasu.accounts"
 ACCESS_NETWORK = "amaterasu_access"
 MAX_COMPOSE_BYTES = 1024 * 1024
 
@@ -337,8 +338,9 @@ def _volume_problems(where, volumes):
 def _add_labels(definition, project):
     labels = labels_dict(definition.get("labels")) or {}
     # Checks find the runner by the exact value
-    if str(labels.get(RUNNER, "")).lower() == "true":
-        labels[RUNNER] = "true"
+    for key in (RUNNER, ACCOUNTS):
+        if str(labels.get(key, "")).lower() == "true":
+            labels[key] = "true"
     labels[MANAGED] = "true"
     labels[TRACKER] = project
     definition["labels"] = labels

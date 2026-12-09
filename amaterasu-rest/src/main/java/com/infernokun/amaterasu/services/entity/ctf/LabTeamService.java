@@ -18,9 +18,11 @@ import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.LabTeamMemberRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomUserRepository;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
+import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentStatuses;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,6 +55,7 @@ public class LabTeamService {
     private final RoomUserRepository roomUserRepository;
     private final LabTrackerRepository labTrackerRepository;
     private final LabTrackerService labTrackerService;
+    private final ApplicationEventPublisher events;
 
     @Transactional(readOnly = true)
     public LabTeamsView view(Room room) {
@@ -121,9 +124,11 @@ public class LabTeamService {
         if (copies.stream().anyMatch(RoomService::deployed)) {
             throw new ResourceInUseException(team.getName() + "'s environment is still deployed. Stop it first.");
         }
-        memberRepository.deleteAll(memberRepository.findByTeamId(team.getId()));
+        List<LabTeamMember> members = memberRepository.findByTeamId(team.getId());
+        memberRepository.deleteAll(members);
         labTrackerRepository.deleteAll(copies);
         teamRepository.delete(team);
+        events.publishEvent(PlayerAccessChangedEvent.of(members.stream().map(member -> member.getUser().getId()).toList()));
         return team;
     }
 
@@ -158,6 +163,8 @@ public class LabTeamService {
             memberRepository.save(member);
             added.add(user);
         }
+        // Moved players lose their old copy's login and may get an old one back
+        events.publishEvent(PlayerAccessChangedEvent.of(added.stream().map(User::getId).toList()));
         return added;
     }
 
@@ -168,6 +175,7 @@ public class LabTeamService {
                 .filter(found -> found.getTeam().getId().equals(team.getId()))
                 .orElseThrow(() -> new ResourceNotFoundException("That person is not on " + team.getName()));
         memberRepository.delete(member);
+        events.publishEvent(PlayerAccessChangedEvent.of(userId));
         return member.getUser();
     }
 
@@ -188,6 +196,7 @@ public class LabTeamService {
         int created = 0;
         int added = 0;
         int skipped = 0;
+        List<String> moved = new ArrayList<>();
         for (Team site : teamRepository.findByLabIdIsNullOrderByNameAsc()) {
             Team team = byName.get(key(site.getName()));
             if (team == null) {
@@ -202,9 +211,11 @@ public class LabTeamService {
                     continue;
                 }
                 memberRepository.save(LabTeamMember.builder().roomId(room.getId()).team(team).user(user).build());
+                moved.add(user.getId());
                 added++;
             }
         }
+        events.publishEvent(PlayerAccessChangedEvent.of(moved));
         return new CopyResult(created, added, skipped);
     }
 

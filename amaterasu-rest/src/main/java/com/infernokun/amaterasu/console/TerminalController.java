@@ -9,6 +9,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.services.accounts.LabAccountService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import com.infernokun.amaterasu.utils.ComposeFacts;
 import lombok.RequiredArgsConstructor;
@@ -26,8 +27,8 @@ import java.util.Set;
 
 /**
  * Opens a browser terminal into one service of a Docker copy, through the agent's exec websocket. Those who work
- * in the copy get its bastion only, logged in as the bastion's user; admins and facilitators may open any service,
- * as the image's user. The browser then connects to {@code /socket-handler/terminal/{sessionId}}, which relays to
+ * in the copy get its bastion only, logged in as the bastion's user (their own login on a copy with player logins);
+ * admins and facilitators may open any service, as the image's user. The browser then connects to {@code /socket-handler/terminal/{sessionId}}, which relays to
  * the agent, so it never talks to the agent itself.
  */
 @Slf4j
@@ -42,6 +43,7 @@ public class TerminalController extends BaseController {
     private final LabTrackerService labTrackerService;
     private final ConsoleSessions consoleSessions;
     private final CurrentUser currentUser;
+    private final LabAccountService labAccountService;
 
     /** {@code user} is who the shell runs as: the bastion's login, or "root" for the image's own. */
     public record TerminalSession(String sessionId, String path, String service, String user) {
@@ -74,7 +76,8 @@ public class TerminalController extends BaseController {
                     ? container.get().getState() : "not running") + ". Start or resume the lab first.");
         }
 
-        String user = runner ? null : loginUser(tracker);
+        String user = runner ? null : labAccountService.appliesTo(tracker)
+                ? labAccountService.ensure(tracker, currentUser.user()).username() : loginUser(tracker);
         if (!runner && user == null) {
             return unavailable(HttpStatus.CONFLICT, "The bastion's login is not known yet. Refresh the lab and try again.");
         }

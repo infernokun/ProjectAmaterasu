@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 /** What the app reads from a lab's compose file itself: its bastion service and its memory limits. */
 public final class ComposeFacts {
     public static final String BASTION_LABEL = "amaterasu.bastion";
+    public static final String ACCOUNTS_LABEL = "amaterasu.accounts";
     /** The bastion image's default login (amaterasu-labs/docker/bastion). */
     public static final String DEFAULT_USER = "player";
     private static final Pattern USER = Pattern.compile("[A-Za-z0-9._][A-Za-z0-9._-]{0,31}");
@@ -68,24 +69,40 @@ public final class ComposeFacts {
 
     /** The service labelled amaterasu.bastion: "true", if any. */
     public static Optional<String> bastionService(String compose) {
-        for (Map.Entry<String, Object> service : services(compose).entrySet()) {
-            Object labels = map(service.getValue()).get("labels");
-            String value = null;
-            if (labels instanceof Map<?, ?> byKey) {
-                value = byKey.get(BASTION_LABEL) != null ? String.valueOf(byKey.get(BASTION_LABEL)) : null;
-            } else if (labels instanceof List<?> list) {
-                for (Object item : list) {
-                    String text = String.valueOf(item);
-                    if (text.startsWith(BASTION_LABEL + "=")) {
-                        value = text.substring(BASTION_LABEL.length() + 1);
-                    }
+        return services(compose).entrySet().stream().filter(service -> labelled(service.getValue(), BASTION_LABEL))
+                .map(Map.Entry::getKey).findFirst();
+    }
+
+    /** The services labelled amaterasu.accounts: "true", where each player gets their own login. */
+    public static Set<String> accountServices(String compose) {
+        Set<String> names = new LinkedHashSet<>();
+        services(compose).forEach((name, service) -> {
+            if (labelled(service, ACCOUNTS_LABEL)) {
+                names.add(name);
+            }
+        });
+        return names;
+    }
+
+    /** Whether players log in to the bastion with their own account rather than the copy's shared one. */
+    public static boolean bastionHasAccounts(String compose) {
+        return bastionService(compose).map(name -> accountServices(compose).contains(name)).orElse(false);
+    }
+
+    private static boolean labelled(Object service, String label) {
+        Object labels = map(service).get("labels");
+        String value = null;
+        if (labels instanceof Map<?, ?> byKey) {
+            value = byKey.get(label) != null ? String.valueOf(byKey.get(label)) : null;
+        } else if (labels instanceof List<?> list) {
+            for (Object item : list) {
+                String text = String.valueOf(item);
+                if (text.startsWith(label + "=")) {
+                    value = text.substring(label.length() + 1);
                 }
             }
-            if (value != null && "true".equalsIgnoreCase(value.trim())) {
-                return Optional.of(service.getKey());
-            }
         }
-        return Optional.empty();
+        return value != null && "true".equalsIgnoreCase(value.trim());
     }
 
     /** The bastion's login: AMATERASU_USER from its environment when the author set one, else "player". */

@@ -10,6 +10,8 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.RefreshTokenService;
 import com.infernokun.amaterasu.services.entity.UserService;
@@ -44,6 +46,7 @@ public class AuthenticationService extends BaseService {
     private final UserService userService;
     private final LoginAttemptService loginAttemptService;
     private final AuditService auditService;
+    private final ApplicationEventPublisher events;
 
     public boolean registerUser(RegistrationRequest request) {
         if (request == null || request.getUsername() == null || request.getPassword() == null) {
@@ -171,6 +174,7 @@ public class AuthenticationService extends BaseService {
         User saved = disabled ? invalidateSessions(user) : userRepository.save(user);
         auditService.record(disabled ? "USER_DISABLED" : "USER_ENABLED", "USER", saved.getId(),
                 saved.getUsername(), teamIdOf(saved), null);
+        events.publishEvent(PlayerAccessChangedEvent.of(saved.getId()));
         return saved;
     }
 
