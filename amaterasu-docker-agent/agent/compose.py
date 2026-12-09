@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from . import limits
 from .errors import InvalidCompose, PolicyViolation
 from .firewall import BRIDGE_PREFIX
 
@@ -64,6 +65,7 @@ class Rewrite:
     warnings: list = field(default_factory=list)
     images: list = field(default_factory=list)
     bastion_service: str | None = None
+    limits: dict = field(default_factory=dict)
 
 
 def bridge_name(project, network):
@@ -202,6 +204,7 @@ def check_policy(data, config):
             reservations = (deploy.get("resources") or {}).get("reservations") or {}
             if isinstance(reservations, dict) and reservations.get("devices"):
                 problems.append(f"{where}: deploy device reservations are not allowed")
+        problems += limits.problems(where, service, config)
         problems += _volume_problems(where, service.get("volumes"))
         problems += _file_ref_problems(where, "env_file", _env_file_paths(service.get("env_file")))
         labels = labels_dict(service.get("labels"))
@@ -354,7 +357,7 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
         raise PolicyViolation("The compose file breaks the agent's policy", problems)
     data = copy.deepcopy(data)
     files_dir = posixpath.join(copy_dir, "files")
-    warnings, binds, images = [], [], []
+    warnings, binds, images, effective = [], [], [], {}
     data.pop("name", None)
     data.pop("version", None)
     uses_default = False
@@ -366,6 +369,7 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
         if service.pop("container_name", None):
             warnings.append(f"service {name}: container_name dropped")
         service["pull_policy"] = "never"
+        effective[name] = limits.apply(service, config)
         images.append(str(service["image"]))
         labels = labels_dict(service.get("labels"))
         if str(labels.get(BASTION, "")).lower() == "true":
@@ -438,7 +442,7 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
         raise PolicyViolation("The compose file breaks the agent's policy",
                               [f"bind mount {b} is outside the copy's files" for b in outside])
     dumped = yaml.safe_dump(data, default_flow_style=False, sort_keys=False)
-    return Rewrite(data, dumped, binds, warnings, list(dict.fromkeys(images)), bastion)
+    return Rewrite(data, dumped, binds, warnings, list(dict.fromkeys(images)), bastion, effective)
 
 
 def _rewrite_volume(volume, files_dir, binds):

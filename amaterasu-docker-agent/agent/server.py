@@ -95,12 +95,12 @@ async def load_images(request):
 async def validate(request):
     config = request.app[CONFIG]
     data = await body(request)
-    errors_, warnings, images, missing = [], [], [], []
+    errors_, warnings, images, missing, limits = [], [], [], [], {}
     try:
         with tempfile.TemporaryDirectory(prefix="validate-", dir=config.data_dir) as directory:
             rewrite = compose.rewrite(data.get("compose"), "validate", directory, config, 22000,
                                       {"user": "u", "password": "p"})
-            warnings, images = rewrite.warnings, rewrite.images
+            warnings, images, limits = rewrite.warnings, rewrite.images, rewrite.limits
             os.makedirs(os.path.join(directory, "files"), exist_ok=True)
             path = os.path.join(directory, "run.yaml")
             with open(path, "w", encoding="utf-8") as file:
@@ -113,7 +113,7 @@ async def validate(request):
     except (PolicyViolation, InvalidCompose) as e:
         errors_ = e.details or [e.message]
     return web.json_response({"valid": not errors_, "errors": errors_, "warnings": warnings,
-                              "images": images, "missingImages": missing})
+                              "images": images, "missingImages": missing, "limits": limits})
 
 
 async def list_labs(request):

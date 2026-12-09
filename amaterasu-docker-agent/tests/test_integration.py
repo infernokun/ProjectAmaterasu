@@ -256,6 +256,43 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(f"0 add p-ana --group team stdin={digest}\n0 lock p-ana stdin={empty}\n", log("box"))
         self.assertEqual("", log("other"))
 
+    async def test_limits_reach_the_containers(self):
+        base = f"/v1/labs/{self.project}"
+        compose = yaml.safe_dump({"services": {
+            "plain": {"image": IMAGE, "init": True, "command": ["sleep", "3600"]},
+            "big": {"image": IMAGE, "init": True, "command": ["sleep", "3600"],
+                    "deploy": {"resources": {"limits": {"memory": "1g", "pids": 100}}}}}})
+        over = await self.call("POST", "/v1/compose/validate",
+                               json={"compose": f"services:\n  a:\n    image: {IMAGE}\n    mem_limit: 64g\n"})
+        self.assertFalse(over["valid"])
+        self.assertTrue(any("AGENT_MAX_MEM" in e for e in over["errors"]), over)
+        checked = await self.call("POST", "/v1/compose/validate", json={"compose": compose})
+        self.assertTrue(checked["valid"], checked)
+        await self.call("PUT", base, json={"compose": compose})
+        running = await self.call("POST", base + "/up")
+        reported = {s["service"]: s["limits"] for s in running["services"]}
+        self.assertEqual({"memory": 512 << 20, "memorySwap": 512 << 20, "pids": 256, "cpus": 1.0}, reported["plain"])
+        self.assertEqual({"memory": 1 << 30, "memorySwap": 1 << 30, "pids": 100, "cpus": 1.0}, reported["big"])
+
+        def container(service):
+            return subprocess.run(["docker", "ps", "-q", "--filter", f"label=amaterasu.tracker={self.project}",
+                                   "--filter", f"label=com.docker.compose.service={service}"],
+                                  capture_output=True, text=True).stdout.split()[0]
+
+        plain = container("plain")
+        host = json.loads(subprocess.run(["docker", "inspect", plain], capture_output=True, check=True).stdout)[0]["HostConfig"]
+        self.assertEqual((512 << 20, 512 << 20, 256, 1_000_000_000),
+                         (host["Memory"], host["MemorySwap"], host["PidsLimit"], host["NanoCpus"]))
+
+        bomb = subprocess.run(["docker", "exec", plain, "sh", "-c", "for i in $(seq 1000); do sleep 60 & done"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertIn("fork", bomb.stderr.lower())
+        processes = len(subprocess.run(["docker", "top", plain], capture_output=True, text=True, check=True)
+                        .stdout.splitlines()) - 1
+        self.assertGreater(processes, 200)
+        self.assertLessEqual(processes, 256)
+        self.assertEqual("ok", (await self.call("GET", "/v1/health"))["status"])
+
     async def test_missing_images_and_foreign_projects(self):
         base = f"/v1/labs/{self.project}"
         await self.call("PUT", base, json={"compose": lab("amaterasu-it-missing:none")})

@@ -13,7 +13,7 @@ import shutil
 import socket
 import stat
 
-from . import compose, docker
+from . import compose, docker, limits
 from . import segments as shared
 from .errors import BadRequest, Conflict, DockerError, ImagesMissing, NotFound
 from .firewall import HostFirewall
@@ -46,6 +46,7 @@ def parse_inspect(containers):
             "ipAddresses": [n.get("IPAddress") for n in networks.values() if n.get("IPAddress")],
             "networks": list(networks.keys()),
             "health": (state.get("Health") or {}).get("Status"),
+            "limits": limits.from_inspect(c.get("HostConfig") or {}),
         })
     return sorted(services, key=lambda s: (s["service"] or "", s["name"]))
 
@@ -337,6 +338,7 @@ class Labs:
             self._prepare_binds(rewrite, written)
             status = await self.status(project)
             status["warnings"] = rewrite.warnings
+            status["limits"] = rewrite.limits
             return status
 
     def _stored_credentials(self, project):

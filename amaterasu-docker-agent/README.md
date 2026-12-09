@@ -34,6 +34,10 @@ internet at all. The API, the compose policy and the bastion contract are in [AP
    `docker compose -f docker-compose.example.yml exec agent cat /config/token`.
    To set your own, put it in `AGENT_TOKEN` or a file named by `AGENT_TOKEN_FILE`.
 
+Every lab container runs with a memory, process and CPU limit: 512 MB (no extra swap), 256 processes and
+one CPU unless the lab sets its own, up to 4 GB, 4096 and 4 CPUs. Change them with `AGENT_DEFAULT_MEM`,
+`AGENT_DEFAULT_PIDS`, `AGENT_DEFAULT_CPUS` and `AGENT_MAX_*` ([resource limits](API.md#resource-limits)).
+
 The certificate is self-signed and kept in the `agent-config` volume with the token; its fingerprint is
 in the agent's log and in `GET /v1/health`.
 
