@@ -1,9 +1,10 @@
 import { Component, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
 import { MatDialog } from '@angular/material/dialog';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter, withComponentInputBinding, withRouterConfig } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { Subject, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { AnnouncementsService } from '../../../core/services/announcements.service';
 import { Announcement } from '../../../models/announcement.model';
@@ -13,7 +14,7 @@ import { AuthService } from '../../../services/auth.service';
 import { WebsocketService } from '../../../services/websocket.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
 import { PlayApiService } from '../data/play-api.service';
-import { ChallengeView, RoomOverview } from '../data/play.models';
+import { ChallengeView, EnvironmentActionResult, EnvironmentView, RoomOverview } from '../data/play.models';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabPage } from './lab.page';
@@ -33,6 +34,8 @@ const announcements = { list: jasmine.createSpy('list').and.callFake(() => of(po
 describe('LabPage', () => {
   let fixture: ComponentFixture<LabPage>;
   let overview: RoomOverview;
+  let api: jasmine.SpyObj<PlayApiService>;
+  let socket: Subject<unknown>;
 
   beforeEach(() => {
     posted = [];
@@ -49,20 +52,23 @@ describe('LabPage', () => {
   });
   const popup = () => document.querySelector('app-challenge-dialog');
 
-  async function render(patch: Partial<RoomOverview> = {}) {
+  async function render(patch: Partial<RoomOverview> = {},
+                        arrive: Observable<EnvironmentActionResult> = of({ successful: true, message: 'Not running', environment: null })) {
     overview = {
       room: { id: 'r1', name: 'On Call', surroundTag: null, creator: null, facilitators: [], scenario: '## Situation\nThe shop is down.',
         environmentMode: 'PER_TEAM', canRun: false, teamCredit: 'SEE_TEAMMATES' },
       playerCount: 2, teamCount: 1, me: { points: 0, rank: 0, solved: 0, teamId: 'red', teamName: 'Red' },
       challenges: [question('q1', 'Find the log')],
       environment: { labId: 'def1', labName: 'Shop', labType: 'DOCKER_COMPOSE', mode: 'PER_TEAM', status: 'NOT_RUNNING', trackerId: null,
-        tracker: null, copyLabel: "Red's copy", canControl: false, note: 'Not running yet: an admin starts this environment.',
+        tracker: null, copyLabel: "Red's copy", canControl: false, note: null, labState: 'STOPPED',
         copiesRunning: 0, copies: [] },
       files: [],
       ...patch,
     };
-    const api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker', 'solves']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker', 'solves', 'arrive']);
     api.overview.and.returnValue(of(overview));
+    api.arrive.and.returnValue(arrive);
+    socket = new Subject();
     api.solves.and.returnValue(of([]));
     api.standings.and.returnValue(of({ roomId: 'r1', roomName: 'On Call', players: [], teams: [] }));
     const auth = new FakeAuthService();
@@ -73,7 +79,7 @@ describe('LabPage', () => {
         provideRouter([]),
         { provide: PlayApiService, useValue: api },
         { provide: AuthService, useValue: auth },
-        { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+        { provide: WebsocketService, useValue: { getMessage: () => socket.asObservable() } },
         { provide: AnnouncementsService, useValue: announcements },
         { provide: RoomsStore, useValue: { setCurrentRoom: jasmine.createSpy('setCurrentRoom') } },
         { provide: LAB_SPLIT, useValue: signal(false) },
@@ -94,6 +100,77 @@ describe('LabPage', () => {
     fixture.detectChanges();
     await fixture.whenStable();
   };
+
+  describe('arriving in a running lab', () => {
+    const env = (patch: Partial<EnvironmentView> = {}): EnvironmentView => ({
+      labId: 'def1', labName: 'Shop', labType: 'DOCKER_COMPOSE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null, tracker: null,
+      copyLabel: "Red's copy", canControl: false, note: null, copiesRunning: 0, copies: [], ownedCopies: true,
+      labState: 'RUNNING', labStartedAt: '2026-12-09T09:00:00Z', labRun: null, ...patch,
+    });
+    const store = () => fixture.debugElement.injector.get(RoomPlayStore);
+    const set = async (patch: Partial<EnvironmentView>) => {
+      store().setEnvironment(env(patch));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+
+    it('arrives once when the page opens on a running lab, and uses the answer', async () => {
+      const starting = env({ trackerId: 'p1', tracker: { id: 'p1', pendingAction: 'STARTING' }, status: 'STARTING' });
+      await render({ environment: env() }, of({ successful: true, message: 'Your copy is starting', environment: starting }));
+      expect(api.arrive).toHaveBeenCalledOnceWith('r1');
+      expect(store().overview()!.environment!.trackerId).toBe('p1');
+      await set({ trackerId: 'p1', status: 'RUNNING', copiesRunning: 2 });
+      await set({ trackerId: 'p1', status: 'RUNNING', copiesRunning: 3 });
+      expect(api.arrive).toHaveBeenCalledTimes(1);
+    });
+
+    it('arrives again once for a new start of the lab', async () => {
+      await render({ environment: env({ labState: 'STOPPED', labStartedAt: null }) });
+      expect(api.arrive).not.toHaveBeenCalled();
+      await set({ labState: 'RUNNING', labStartedAt: '2026-12-09T10:00:00Z' });
+      await set({ labState: 'RUNNING', labStartedAt: '2026-12-09T10:00:00Z' });
+      expect(api.arrive).toHaveBeenCalledTimes(1);
+      await set({ labState: 'PAUSED', labStartedAt: '2026-12-09T10:00:00Z' });
+      await set({ labState: 'RUNNING', labStartedAt: '2026-12-09T11:00:00Z' });
+      expect(api.arrive).toHaveBeenCalledTimes(2);
+    });
+
+    it('arrives again once when their copy goes away while the lab runs', async () => {
+      await render({ environment: env({ trackerId: 'p1', status: 'RUNNING' }) });
+      expect(api.arrive).toHaveBeenCalledTimes(1);
+      await set({ trackerId: null, status: 'NOT_RUNNING' });
+      await set({ trackerId: null, status: 'NOT_RUNNING', copiesRunning: 1 });
+      expect(api.arrive).toHaveBeenCalledTimes(2);
+      await set({ trackerId: 't7', status: 'NOT_RUNNING' });
+      expect(api.arrive).toHaveBeenCalledTimes(3);
+      await set({ trackerId: 't7', status: 'NOT_RUNNING' });
+      expect(api.arrive).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not loop when the answer is still no copy, or arrive is refused', async () => {
+      await render({ environment: env() },
+        throwError(() => new HttpErrorResponse({ status: 403, error: { data: { environment: env({ note: 'Removed' }) } } })));
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(api.arrive).toHaveBeenCalledTimes(1);
+      expect(store().overview()!.environment!.note).toBe('Removed');
+    });
+
+    it('never arrives for those who run the lab', async () => {
+      await render({ environment: env({ canControl: true }) });
+      await set({ canControl: true, labStartedAt: '2026-12-09T12:00:00Z' });
+      expect(api.arrive).not.toHaveBeenCalled();
+    });
+
+    it("bumps the access version when the viewer's copy changes on the server, not another one", async () => {
+      await render({ environment: env({ trackerId: 'p1', status: 'RUNNING' }) });
+      const before = store().accessVersion();
+      socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'other', labStatus: 'ACTIVE' } });
+      expect(store().accessVersion()).toBe(before);
+      socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'p1', labStatus: 'ACTIVE' } });
+      expect(store().accessVersion()).toBe(before + 1);
+    });
+  });
 
   it('opens without joining: no Join, no team picker, and a question opens with its answer box', async () => {
     await render();
@@ -159,7 +236,7 @@ describe('LabPage', () => {
     const scenario = el().querySelector('app-scenario-card')!;
     expect(env.compareDocumentPosition(scenario) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(el().querySelector('.page-head')!.textContent).toContain('Team Red');
-    expect(el().textContent).toContain('Not running yet: an admin starts this environment.');
+    expect(el().textContent).toContain('Waiting for your instructor to start this lab.');
     expect(buttons()).not.toContain('Start');
   });
 

@@ -155,7 +155,8 @@ public class RoomService {
 
     /** Changes an existing lab's environment; refused while its shared copy is deployed. */
     public void changeEnvironment(Room room, EnvironmentMode mode, String environmentId) {
-        boolean same = mode == room.effectiveMode()
+        // PER_TEAM and PER_PLAYER run the same way, so switching between them changes nothing
+        boolean same = (mode == room.effectiveMode() || mode.ownsCopies() && room.effectiveMode().ownsCopies())
                 && (mode == EnvironmentMode.NONE || Objects.equals(environmentId, room.getEnvironmentId()));
         if (same) {
             return;
@@ -164,7 +165,7 @@ public class RoomService {
             throw new ResourceInUseException(room.getName() + "'s shared environment is deployed. Stop it before changing the environment.");
         }
         applyEnvironment(room, mode, environmentId);
-        if (mode != EnvironmentMode.PER_PLAYER) {
+        if (!mode.ownsCopies()) {
             playerCopyWaits.clear(room.getId());
         }
     }
@@ -180,6 +181,21 @@ public class RoomService {
             throw new IllegalArgumentException("A lab runs at most " + MAX_PLAYER_COPIES + " player copies at once");
         }
         room.setMaxPlayerCopies(maxPlayerCopies < 1 ? null : maxPlayerCopies);
+    }
+
+    static final int MAX_PREPARE_LEAD_MINUTES = 240;
+
+    /** The schedule switch and the roster's lead time; null leaves each as it is. */
+    public void applyRunSettings(Room room, Boolean autoRun, Integer prepareLeadMinutes) {
+        if (autoRun != null) {
+            room.setAutoRun(autoRun);
+        }
+        if (prepareLeadMinutes != null) {
+            if (prepareLeadMinutes < 0 || prepareLeadMinutes > MAX_PREPARE_LEAD_MINUTES) {
+                throw new IllegalArgumentException("Prepare copies 0 to " + MAX_PREPARE_LEAD_MINUTES + " minutes before the lab opens");
+            }
+            room.setPrepareLeadMinutes(prepareLeadMinutes);
+        }
     }
 
     /**

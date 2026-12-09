@@ -22,6 +22,7 @@ import com.infernokun.amaterasu.services.cron.CopyLifetimeJanitor;
 import com.infernokun.amaterasu.services.entity.lab.CopyLifetimes;
 import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine;
 import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Outcome;
+import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Owner;
 import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Ticket;
 import com.infernokun.amaterasu.services.entity.lab.PlayerCopyStarter;
 import com.infernokun.amaterasu.utils.AESUtil;
@@ -52,7 +53,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Labs that give each player their own copy: who acts on which copy, the running limit and the waiting line. */
+/**
+ * Labs with a copy per team or player, for players without a team: only staff act on copies; a player's arrival brings
+ * up their own once the lab is started, through the running limit and the waiting line.
+ */
 @SpringBootTest
 @AutoConfigureMockMvc
 class PlayerCopiesIntegrationTest extends IntegrationSupport {
@@ -97,6 +101,14 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
                 .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
     }
 
+    private void startLab(Room room) throws Exception {
+        act(room, "lab/start", null, token(facilitator));
+    }
+
+    private JsonNode arrive(Room room, String token) throws Exception {
+        return act(room, "arrive", null, token);
+    }
+
     private String path(Room room, String action) {
         return "/api/room/" + room.getId() + "/environment/" + action;
     }
@@ -124,107 +136,108 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void playersRunTheirOwnCopyAndNobodyElses() throws Exception {
+    void playersNeverActOnCopiesAndArriveOnceTheLabIsStarted() throws Exception {
         Room room = lab(null);
-        User ana = user(Role.MEMBER, team());
+        User ana = user(Role.MEMBER, null);
         User bo = user(Role.MEMBER, null);
         String anaToken = token(ana);
         String boToken = token(bo);
 
         JsonNode before = environment(room, anaToken);
         assertThat(before.get("mode").asText()).isEqualTo("PER_PLAYER");
-        assertThat(before.get("ownCopy").asBoolean()).isTrue();
+        assertThat(before.get("ownedCopies").asBoolean()).isTrue();
         assertThat(before.get("canControl").asBoolean()).isFalse();
-        assertThat(before.get("status").asText()).isEqualTo("NOT_RUNNING");
-        assertThat(before.get("note").isNull()).isTrue();
+        assertThat(before.get("labState").asText()).isEqualTo("STOPPED");
+        assertThat(before.get("note").asText()).isEqualTo("Waiting for your instructor to start this lab.");
+        assertThat(before.get("labRun").isNull()).isTrue();
 
-        JsonNode started = act(room, "start", null, anaToken);
-        assertThat(started.get("successful").asBoolean()).isTrue();
-        JsonNode mine = started.get("environment");
+        // Players start, pause, stop and rebuild nothing, their own copy included, nor the lab
+        String own = "player:" + ana.getId();
+        for (String action : List.of("start", "pause", "stop", "rebuild")) {
+            send(post(path(room, action)), null, anaToken).andExpect(status().isForbidden());
+            send(post(path(room, action)), Map.of("target", own), anaToken).andExpect(status().isForbidden());
+        }
+        for (String action : List.of("lab/start", "lab/pause", "lab/stop", "lab/prepare", "lab/roster")) {
+            send(post(path(room, action)), Map.of("everyone", true), anaToken).andExpect(status().isForbidden());
+        }
+
+        // Arriving before the lab is started does nothing
+        JsonNode early = arrive(room, anaToken);
+        assertThat(early.get("message").asText()).isEqualTo("Waiting for your instructor to start this lab.");
+        assertThat(copyOf(ana)).isNull();
+
+        startLab(room);
+        JsonNode arrived = arrive(room, anaToken);
+        JsonNode mine = arrived.get("environment");
+        assertThat(mine.get("labState").asText()).isEqualTo("RUNNING");
+        assertThat(mine.get("labStartedAt").isNull()).isFalse();
         assertThat(mine.get("status").asText()).isEqualTo("RUNNING");
         assertThat(mine.get("copyLabel").asText()).isEqualTo("Your copy");
+        assertThat(mine.get("note").isNull()).isTrue();
         LabTracker copy = copyOf(ana);
         assertThat(copy.getLabOwner()).isNull();
         assertThat(copy.getRoomId()).isNull();
         assertThat(mine.get("trackerId").asText()).isEqualTo(copy.getId());
         assertThat(mine.get("tracker").get("idlePauseMinutes").asInt()).isEqualTo(CopyLifetimes.PLAYER_COPY_IDLE_MINUTES);
-        // Bo has none, and cannot act on Ana's
-        assertThat(environment(room, boToken).get("trackerId").isNull()).isTrue();
-        String anas = "player:" + ana.getId();
-        for (String action : List.of("start", "pause", "stop", "rebuild")) {
-            send(post(path(room, action)), Map.of("target", anas), boToken).andExpect(status().isForbidden());
-        }
-        call(get("/api/lab-tracker/" + copy.getId() + "/access"), boToken).andExpect(status().isForbidden());
+        // Arriving again changes nothing
+        assertThat(arrive(room, anaToken).get("environment").get("trackerId").asText()).isEqualTo(copy.getId());
+        assertThat(copyOf(ana).getId()).isEqualTo(copy.getId());
 
-        // The owner reads the copy's own login; logs stay with staff
+        // Bo has none until he arrives, and cannot use Ana's
+        assertThat(environment(room, boToken).get("trackerId").isNull()).isTrue();
+        call(get("/api/lab-tracker/" + copy.getId() + "/access"), boToken).andExpect(status().isForbidden());
         JsonNode login = data(call(get("/api/lab-tracker/" + copy.getId() + "/access"), anaToken).andExpect(status().isOk()).andReturn());
         assertThat(login.get("password").asText()).isEqualTo(VM_PASSWORD);
         assertThat(login.get("personal").asBoolean()).isFalse();
         call(get("/api/lab-tracker/logs/" + copy.getId() + "/" + copy.getRemoteServer().getId() + "/all"), anaToken)
                 .andExpect(status().isForbidden());
 
-        assertThat(act(room, "pause", null, anaToken).get("environment").get("status").asText()).isEqualTo("PAUSED");
-        assertThat(act(room, "start", null, anaToken).get("environment").get("status").asText()).isEqualTo("RUNNING");
-        assertThat(act(room, "rebuild", null, anaToken).get("successful").asBoolean()).isTrue();
-        assertThat(labTrackerRepository.findById(copy.getId()).orElseThrow().getLabStatus()).isEqualTo(LabStatus.ACTIVE);
-        assertThat(act(room, "stop", null, anaToken).get("environment").get("status").asText()).isEqualTo("NOT_RUNNING");
-        assertThat(copyOf(ana).getId()).isEqualTo(copy.getId());
+        // A paused copy resumes when its player comes back
+        String facilitatorToken = token(facilitator);
+        act(room, "pause", Map.of("target", own), facilitatorToken);
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        assertThat(arrive(room, anaToken).get("environment").get("status").asText()).isEqualTo("RUNNING");
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
 
         // Staff see every player's copy and act on any; a facilitator of another lab does not
-        act(room, "start", null, boToken);
-        String facilitatorToken = token(facilitator);
+        arrive(room, boToken);
         JsonNode staff = environment(room, facilitatorToken);
         assertThat(staff.get("canControl").asBoolean()).isTrue();
+        assertThat(staff.get("labRun").get("state").asText()).isEqualTo("RUNNING");
         List<String> targets = new ArrayList<>();
         staff.get("copies").forEach(row -> targets.add(row.get("target").asText()));
-        assertThat(targets).containsExactlyInAnyOrder(anas, "player:" + bo.getId());
-        JsonNode boRow = null;
-        for (JsonNode row : staff.get("copies")) {
-            if (row.get("target").asText().equals("player:" + bo.getId())) {
-                boRow = row;
-            }
-        }
-        assertThat(boRow.get("label").asText()).isEqualTo(bo.getUsername());
-        assertThat(boRow.get("userId").asText()).isEqualTo(bo.getId());
-        assertThat(boRow.get("status").asText()).isEqualTo("RUNNING");
+        // Every site team's copy is listed too, made or not
+        assertThat(targets).filteredOn(target -> target.startsWith("player:")).containsExactlyInAnyOrder(own, "player:" + bo.getId());
         send(post(path(room, "pause")), Map.of("target", "player:" + bo.getId()), token(user(Role.FACILITATOR, null)))
                 .andExpect(status().isForbidden());
-        JsonNode paused = act(room, "pause", Map.of("target", "player:" + bo.getId()), facilitatorToken);
-        assertThat(paused.get("successful").asBoolean()).isTrue();
-        assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        assertThat(act(room, "pause", Map.of("target", "player:" + bo.getId()), facilitatorToken).get("successful").asBoolean()).isTrue();
+        assertThat(act(room, "rebuild", Map.of("target", own), facilitatorToken).get("successful").asBoolean()).isTrue();
         act(room, "stop", Map.of("target", "player:" + bo.getId()), admin());
         assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.STOPPED);
-
-        // Other labs still keep their copies with staff
-        Room shared = roomRepository.save(Room.builder().name(unique("lab")).scenario("Go").environment(box)
-                .environmentMode(EnvironmentMode.SHARED).build());
-        send(post(path(shared, "start")), null, anaToken).andExpect(status().isForbidden());
     }
 
     @Test
-    void removedAndBannedPlayersCannotStartOrUseTheirCopy() throws Exception {
+    void removedAndBannedPlayersGetNothing() throws Exception {
         Room room = lab(null);
         User kicked = user(Role.MEMBER, null);
         User banned = user(Role.MEMBER, null);
-        act(room, "start", null, token(kicked));
+        startLab(room);
+        arrive(room, token(kicked));
         LabTracker copy = copyOf(kicked);
         seat(kicked, room, RoomUserStatus.KICKED);
         seat(banned, room, RoomUserStatus.BANNED);
 
         for (User out : List.of(kicked, banned)) {
             String token = token(out);
-            send(post(path(room, "start")), null, token).andExpect(status().isForbidden());
-            JsonNode view = environment(room, token);
-            assertThat(view.get("ownCopy").asBoolean()).isFalse();
-            assertThat(view.get("note").asText()).contains("removed");
+            send(post(path(room, "arrive")), null, token).andExpect(status().isForbidden());
+            assertThat(environment(room, token).get("note").asText()).contains("removed");
         }
-        send(post(path(room, "pause")), null, token(kicked)).andExpect(status().isForbidden());
         call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(kicked)).andExpect(status().isForbidden());
         assertThat(copyOf(banned)).isNull();
     }
 
     @Test
-    void aStartPastTheLimitWaitsInLineAndStartsWhenASlotFrees() throws Exception {
+    void arrivalsPastTheLimitWaitInLineAndStartWhenASlotFrees() throws Exception {
         Room room = lab(1);
         User ana = user(Role.MEMBER, null);
         User bo = user(Role.MEMBER, null);
@@ -232,14 +245,16 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         String anaToken = token(ana);
         String boToken = token(bo);
         String cyToken = token(cy);
+        String staff = token(facilitator);
+        startLab(room);
 
-        act(room, "start", null, anaToken);
-        JsonNode queued = act(room, "start", null, boToken);
+        arrive(room, anaToken);
+        JsonNode queued = arrive(room, boToken);
         assertThat(queued.get("successful").asBoolean()).isTrue();
         assertThat(queued.get("message").asText()).contains("1st in line");
-        assertThat(act(room, "start", null, cyToken).get("message").asText()).contains("2nd in line");
-        // A second click keeps the place and makes nothing
-        assertThat(act(room, "start", null, boToken).get("message").asText()).contains("1st in line");
+        assertThat(arrive(room, cyToken).get("message").asText()).contains("2nd in line");
+        // Arriving again keeps the place and makes nothing
+        assertThat(arrive(room, boToken).get("message").asText()).contains("1st in line");
         assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).hasSize(2);
         assertThat(copyOf(bo)).isNull();
 
@@ -249,15 +264,14 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         assertThat(boView.get("copyLimit").asInt()).isEqualTo(1);
         assertThat(boView.get("copiesRunning").asInt()).isEqualTo(1);
         assertThat(boView.get("line").size()).isZero();
-        JsonNode staffView = environment(room, token(facilitator));
-        assertThat(staffView.get("line").get(0).get("username").asText()).isEqualTo(bo.getUsername());
-        assertThat(staffView.get("line").get(1).get("username").asText()).isEqualTo(cy.getUsername());
-        // Staff starting someone else's copy do not queue them; it is refused while full
-        send(post(path(room, "start")), Map.of("target", "player:" + cy.getId()), token(facilitator))
-                .andExpect(status().isBadRequest());
+        JsonNode staffView = environment(room, staff);
+        assertThat(staffView.get("line").get(0).get("label").asText()).isEqualTo(bo.getUsername());
+        assertThat(staffView.get("line").get(1).get("target").asText()).isEqualTo("player:" + cy.getId());
+        // Staff starting someone else's copy do not queue it; it is refused while full
+        send(post(path(room, "start")), Map.of("target", "player:" + cy.getId()), staff).andExpect(status().isBadRequest());
 
-        // Ana pauses: the slot goes to Bo, who is told
-        act(room, "pause", null, anaToken);
+        // Ana's copy pauses: the slot goes to Bo, who is told
+        act(room, "pause", Map.of("target", "player:" + ana.getId()), staff);
         assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
         assertThat(environment(room, boToken).get("linePosition").isNull()).isTrue();
         assertThat(environment(room, cyToken).get("linePosition").asInt()).isEqualTo(1);
@@ -266,9 +280,9 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         assertThat(told).hasSize(1);
         assertThat(told.getFirst().getLink()).isEqualTo("/labs/" + room.getId());
 
-        // Ana resuming now waits behind Cy
-        assertThat(act(room, "start", null, anaToken).get("message").asText()).contains("2nd in line");
-        act(room, "stop", null, boToken);
+        // Ana coming back now waits behind Cy
+        assertThat(arrive(room, anaToken).get("message").asText()).contains("2nd in line");
+        act(room, "stop", Map.of("target", "player:" + bo.getId()), staff);
         assertThat(copyOf(cy).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
         assertThat(environment(room, anaToken).get("linePosition").asInt()).isEqualTo(1);
         assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.PAUSED);
@@ -280,14 +294,30 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
     }
 
     @Test
+    void theLineOnlyMovesWhileTheLabIsStarted() throws Exception {
+        Room room = lab(1);
+        User ana = user(Role.MEMBER, null);
+        User bo = user(Role.MEMBER, null);
+        startLab(room);
+        arrive(room, token(ana));
+        arrive(room, token(bo));
+        act(room, "lab/pause", null, token(facilitator));
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        starter.drainAll();
+        assertThat(copyOf(bo)).isNull();
+        assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).hasSize(1);
+    }
+
+    @Test
     void playersLeaveTheLineAndStaffTakeOthersOut() throws Exception {
         Room room = lab(1);
         User ana = user(Role.MEMBER, null);
         User bo = user(Role.MEMBER, null);
         User cy = user(Role.MEMBER, null);
-        act(room, "start", null, token(ana));
-        act(room, "start", null, token(bo));
-        act(room, "start", null, token(cy));
+        startLab(room);
+        arrive(room, token(ana));
+        arrive(room, token(bo));
+        arrive(room, token(cy));
 
         JsonNode left = act(room, "leave-line", null, token(bo));
         assertThat(left.get("environment").get("linePosition").isNull()).isTrue();
@@ -297,7 +327,7 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         act(room, "leave-line", Map.of("target", "player:" + cy.getId()), token(facilitator));
         assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).isEmpty();
 
-        act(room, "pause", null, token(ana));
+        act(room, "pause", Map.of("target", "player:" + ana.getId()), token(facilitator));
         assertThat(copyOf(bo)).isNull();
         assertThat(copyOf(cy)).isNull();
     }
@@ -308,12 +338,13 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         User ana = user(Role.MEMBER, null);
         User bo = user(Role.MEMBER, null);
         User cy = user(Role.MEMBER, null);
-        act(room, "start", null, token(ana));
-        act(room, "start", null, token(bo));
-        act(room, "start", null, token(cy));
+        startLab(room);
+        arrive(room, token(ana));
+        arrive(room, token(bo));
+        arrive(room, token(cy));
         seat(bo, room, RoomUserStatus.KICKED);
 
-        act(room, "pause", null, token(ana));
+        act(room, "pause", Map.of("target", "player:" + ana.getId()), token(facilitator));
 
         assertThat(copyOf(bo)).isNull();
         assertThat(copyOf(cy).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
@@ -321,7 +352,42 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void concurrentStartsNeverPassTheLimitNorMakeTwoCopies() throws Exception {
+    void concurrentArrivalsMakeOneCopyEach() throws Exception {
+        Room room = lab(null);
+        startLab(room);
+        List<User> players = new ArrayList<>();
+        List<String> tokens = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            User player = user(Role.MEMBER, null);
+            players.add(player);
+            tokens.add(token(player));
+        }
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(9);
+        try {
+            List<Future<Integer>> calls = new ArrayList<>();
+            for (String token : tokens) {
+                for (int i = 0; i < 3; i++) {
+                    calls.add(pool.submit(() -> {
+                        go.await();
+                        return send(post(path(room, "arrive")), null, token).andReturn().getResponse().getStatus();
+                    }));
+                }
+            }
+            go.countDown();
+            for (Future<Integer> call : calls) {
+                assertThat(call.get()).isEqualTo(200);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        for (User player : players) {
+            assertThat(copyOf(player).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        }
+    }
+
+    @Test
+    void concurrentAdmissionsNeverPassTheLimitNorMakeTwoCopies() throws Exception {
         Room room = lab(2);
         List<User> players = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
@@ -334,7 +400,7 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
             for (int i = 0; i < 2; i++) {
                 asks.add(() -> {
                     go.await();
-                    return line.admit(room, player.getId(), true);
+                    return line.admit(room, Owner.player(player.getId()), player.getId(), true);
                 });
             }
         }
@@ -356,18 +422,18 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
 
             // Both slots free at once: two drains, still two admitted
             tickets.stream().filter(t -> t.outcome() == Outcome.ADMITTED).forEach(t -> line.release(t.tracker().getId()));
-            List<Callable<Ticket>> next = List.of(() -> line.admitNext(room, id -> true), () -> line.admitNext(room, id -> true),
-                    () -> line.admitNext(room, id -> true), () -> line.admitNext(room, id -> true));
-            List<Ticket> admitted = new ArrayList<>();
-            for (Future<Ticket> answer : pool.invokeAll(next)) {
+            Callable<PlayerCopyLine.Admitted> drain = () -> line.admitNext(room, wait -> true,
+                    wait -> Owner.player(wait.getUserId()));
+            List<PlayerCopyLine.Admitted> admitted = new ArrayList<>();
+            for (Future<PlayerCopyLine.Admitted> answer : pool.invokeAll(List.of(drain, drain, drain, drain))) {
                 if (answer.get() != null) {
                     admitted.add(answer.get());
                 }
             }
             assertThat(admitted).hasSize(2);
-            assertThat(admitted.stream().map(t -> t.tracker().getOwnerUserId()).distinct()).hasSize(2);
+            assertThat(admitted.stream().map(a -> a.ticket().tracker().getOwnerUserId()).distinct()).hasSize(2);
             assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).hasSize(2);
-            admitted.forEach(t -> line.release(t.tracker().getId()));
+            admitted.forEach(a -> line.release(a.ticket().tracker().getId()));
         } finally {
             pool.shutdownNow();
         }
@@ -380,8 +446,9 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         Room room = lab(1);
         User ana = user(Role.MEMBER, null);
         User bo = user(Role.MEMBER, null);
-        act(room, "start", null, token(ana));
-        act(room, "start", null, token(bo));
+        startLab(room);
+        arrive(room, token(ana));
+        arrive(room, token(bo));
         LabTracker copy = copyOf(ana);
         assertThat(copy.getExpiresAt()).isAfter(Instant.now().plus(Duration.ofMinutes(59)));
 
@@ -394,27 +461,41 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
         assertThat(paused.getLabStatus()).isEqualTo(LabStatus.PAUSED);
         assertThat(paused.getAutoPauseReason()).isEqualTo("Paused after 30 m idle");
         assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(environment(room, token(ana)).get("note").asText()).contains("Open the lab again");
     }
 
     @Test
-    void theEditorSetsTheModeAndTheLimit() throws Exception {
+    void theEditorSetsTheModeTheLimitAndTheSchedule() throws Exception {
         String creator = token(user(Role.CREATOR, null));
         JsonNode made = data(send(post("/api/room"), Map.of("name", unique("lab"), "scenario", "## Situation\nGo",
-                "environmentMode", "PER_PLAYER", "environmentId", box.getId(), "maxPlayerCopies", 6), creator)
+                "environmentMode", "PER_PLAYER", "environmentId", box.getId(), "maxPlayerCopies", 6,
+                "autoRun", false, "prepareLeadMinutes", 15), creator)
                 .andExpect(status().isCreated()).andReturn());
         assertThat(made.get("environmentMode").asText()).isEqualTo("PER_PLAYER");
         assertThat(made.get("maxPlayerCopies").asInt()).isEqualTo(6);
+        assertThat(made.get("autoRun").asBoolean()).isFalse();
+        assertThat(made.get("prepareLeadMinutes").asInt()).isEqualTo(15);
+        assertThat(made.has("labState")).isFalse();
         String id = made.get("id").asText();
-        JsonNode cleared = data(send(put("/api/room/" + id), Map.of("maxPlayerCopies", 0), creator).andExpect(status().isOk()).andReturn());
+        JsonNode cleared = data(send(put("/api/room/" + id), Map.of("maxPlayerCopies", 0, "autoRun", true), creator)
+                .andExpect(status().isOk()).andReturn());
         assertThat(cleared.get("maxPlayerCopies").isNull()).isTrue();
+        assertThat(cleared.get("autoRun").asBoolean()).isTrue();
+        assertThat(cleared.get("prepareLeadMinutes").asInt()).isEqualTo(15);
         send(put("/api/room/" + id), Map.of("maxPlayerCopies", 100000), creator).andExpect(status().isBadRequest());
+        send(put("/api/room/" + id), Map.of("prepareLeadMinutes", -1), creator).andExpect(status().isBadRequest());
+        // PER_TEAM and PER_PLAYER are one mode now: switching keeps the stored one
+        JsonNode same = data(send(put("/api/room/" + id), Map.of("environmentMode", "PER_TEAM"), creator)
+                .andExpect(status().isOk()).andReturn());
+        assertThat(same.get("environmentMode").asText()).isEqualTo("PER_PLAYER");
     }
 
     @Test
-    void aPlayersCopyNeverGetsPerPlayerLogins() {
+    void aPlayersCopyNeverGetsManagedLogins() {
         LabTracker copy = LabTracker.builder().labStarted(box).ownerUserId("u1").build();
         assertThat(copy.isPlayerCopy()).isTrue();
         assertThat(PlayerLogins.on(copy)).isFalse();
+        assertThat(PlayerLogins.team(copy)).isFalse();
         assertThat(starter).isNotNull();
     }
 }

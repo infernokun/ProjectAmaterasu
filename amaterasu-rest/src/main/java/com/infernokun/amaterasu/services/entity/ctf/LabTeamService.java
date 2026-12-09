@@ -227,7 +227,7 @@ public class LabTeamService {
 
     private LabTeamsView.TeamView teamView(Room room, Team team, List<User> members) {
         EnvironmentStatus status = null;
-        if (room.effectiveMode() == EnvironmentMode.PER_TEAM) {
+        if (room.effectiveMode().ownsCopies()) {
             status = EnvironmentStatuses.of(labTrackerService.findTeamCopy(room.getEnvironment(), team).orElse(null));
         }
         return new LabTeamsView.TeamView(team.getId(), team.getName(), team.getDescription(),

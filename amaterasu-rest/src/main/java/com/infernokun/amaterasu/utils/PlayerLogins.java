@@ -9,19 +9,28 @@ import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import java.util.List;
 
 /**
- * Which copies give each player their own login: Docker labs (and the container half of a mixed lab) on a host
- * with the agent, whose bastion is labelled amaterasu.accounts, and VM or mixed labs with VMs cloned from templates
- * tagged accounts. Everything else keeps the copy's shared login, as does a player's own copy, which nobody else uses.
+ * Which copies take managed logins: Docker labs (and the container half of a mixed lab) on a host with the agent,
+ * whose bastion is labelled amaterasu.accounts, and VM or mixed labs with VMs cloned from templates tagged accounts.
+ * A shared copy gives each player their own login, a team's copy one login for the whole team. Everything else keeps
+ * the copy's built-in login, as does a player's own copy, which nobody else uses.
  */
 public final class PlayerLogins {
     private PlayerLogins() {
     }
 
+    /** Each player gets their own login: shared copies only. */
     public static boolean on(LabTracker tracker) {
-        if (tracker == null || tracker.isPlayerCopy()) {
-            return false;
-        }
-        return docker(tracker) || vms(tracker);
+        return tracker != null && tracker.isShared() && (docker(tracker) || vms(tracker));
+    }
+
+    /** The team's members share one managed login. */
+    public static boolean team(LabTracker tracker) {
+        return tracker != null && tracker.isTeamCopy() && (docker(tracker) || vms(tracker));
+    }
+
+    /** Either kind of managed login. */
+    public static boolean managed(LabTracker tracker) {
+        return on(tracker) || team(tracker);
     }
 
     /** The copy's containers take player logins. */

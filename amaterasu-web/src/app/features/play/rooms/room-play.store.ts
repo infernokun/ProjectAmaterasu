@@ -30,6 +30,8 @@ interface RoomPlayState {
   wrongFor: string | null;
   answerError: string | null;
   hintBusy: string | null;
+  /** Bumped when the viewer's copy changes on the server, so its login is read again. */
+  accessVersion: number;
 }
 
 export interface SubmitOutcome {
@@ -41,7 +43,7 @@ export interface SubmitOutcome {
 export const RoomPlayStore = signalStore(
   withState<RoomPlayState>({
     roomId: null, overview: null, loading: false, error: null, selectedId: null, category: 'All', status: 'all', search: '',
-    submitting: false, wrongFor: null, answerError: null, hintBusy: null,
+    submitting: false, wrongFor: null, answerError: null, hintBusy: null, accessVersion: 0,
   }),
   withComputed(({ overview, selectedId, category, status, search }) => {
     // With shared solves a teammate's solve counts for the viewer too
@@ -188,7 +190,12 @@ export const RoomPlayStore = signalStore(
         .subscribe(message => {
           const overview = store.overview();
           if (!overview?.environment) return;
-          store.setEnvironment(withTrackerChange(overview.environment, overview.room.id, new LabTracker(message.labTracker),
+          const tracker = new LabTracker(message.labTracker);
+          // A team login's password rotates when a member leaves
+          if (tracker.id && tracker.id === overview.environment.trackerId) {
+            patchState(store, { accessVersion: store.accessVersion() + 1 });
+          }
+          store.setEnvironment(withTrackerChange(overview.environment, overview.room.id, tracker,
             message.action === 'removed', overview.me.teamId, session.userId()));
         });
     },

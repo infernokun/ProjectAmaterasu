@@ -3,7 +3,9 @@ import { TitleCasePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, NavigationStart, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { MatDialog, MatDialogRef } from '@angular/material/dialog';
+import { HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
+import { ApiResponse } from '../../../models/api-response.model';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { KEEP_SCROLL, PageData } from '../../../core/page';
 import { SessionStore } from '../../../core/stores/session.store';
@@ -16,10 +18,12 @@ import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { DIALOG_DEFAULTS } from '../../../shared/ui/dialog';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { PlayApiService } from '../data/play-api.service';
+import { EnvironmentActionResult, EnvironmentView } from '../data/play.models';
 import { ChallengeDialogComponent, ChallengeDialogData } from '../rooms/challenge-dialog.component';
 import { categoryParts } from '../rooms/category';
 import { RoomPlayStore, StatusFilter } from '../rooms/room-play.store';
 import { ToastService } from '../../../shared/services/toast.service';
+import { ACCESS_VERSION } from './access-version';
 import { LifetimeWarnings } from './copy-lifetime';
 import { EnvironmentBarComponent } from './environment-bar.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
@@ -45,7 +49,7 @@ const DIFFICULTY_DOTS: Record<string, number> = { BEGINNER: 1, EASY: 2, MEDIUM: 
   imports: [RouterLink, RouterOutlet, TitleCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
     EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent, LabClockComponent,
     AnnouncementsStripComponent],
-  providers: [RoomPlayStore],
+  providers: [RoomPlayStore, { provide: ACCESS_VERSION, useFactory: () => inject(RoomPlayStore).accessVersion }],
   templateUrl: './lab.page.html',
   styleUrl: './lab.page.scss',
   host: { class: 'content lab-workspace', '[class.split]': 'split()' },
@@ -189,9 +193,38 @@ export class LabPage {
       const copy = this.copy();
       if (room) untracked(() => this.crumbs.set(labCrumbs(room.id, room.name, sub, copy)));
     });
+    // A player in a running lab arrives once per start, and again if their copy went away
+    effect(() => {
+      const roomId = this.overview()?.room.id;
+      const environment = this.environment();
+      if (roomId && environment) untracked(() => this.arrive(roomId, environment));
+    });
     // /labs/<id> used to open a team's lab copy; send those addresses to the copy's page
     effect(() => {
       if (this.store.error() && !this.overview()) untracked(() => this.tryOldAddress(this.labId()));
+    });
+  }
+
+  /** Starts seen, and (start, copy) pairs arrived for, so arrive never loops. */
+  private readonly arrivedStarts = new Set<string>();
+  private readonly arrivals = new Set<string>();
+
+  private arrive(roomId: string, environment: EnvironmentView): void {
+    if (environment.canControl || environment.labState !== 'RUNNING') return;
+    const start = `${roomId}|${environment.labStartedAt ?? ''}`;
+    const key = `${start}|${environment.trackerId ?? ''}`;
+    const first = !this.arrivedStarts.has(start);
+    if (this.arrivals.has(key) || (!first && environment.status !== 'NOT_RUNNING')) return;
+    this.arrivedStarts.add(start);
+    this.arrivals.add(key);
+    this.api.arrive(roomId).subscribe({
+      next: result => {
+        if (result.environment && this.overview()?.room.id === roomId) this.store.setEnvironment(result.environment);
+      },
+      error: (error: unknown) => {
+        const body = error instanceof HttpErrorResponse ? (error.error as ApiResponse<EnvironmentActionResult> | null) : null;
+        if (body?.data?.environment && this.overview()?.room.id === roomId) this.store.setEnvironment(body.data.environment);
+      },
     });
   }
 

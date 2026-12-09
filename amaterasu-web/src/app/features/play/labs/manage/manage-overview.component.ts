@@ -8,9 +8,11 @@ import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { ChartSeries, PointsChartComponent } from '../../scoreboard/points-chart.component';
 import { LabTracker } from '../../../../models/lab/lab-tracker.model';
 import { CopyLifetimeComponent } from '../copy-lifetime.component';
+import { LabRunComponent } from '../lab-run.component';
+import { PlayApiService } from '../../data/play-api.service';
 import { ENVIRONMENT_STATUS_META } from '../environment-status';
 import { LabManageApi } from './lab-manage-api.service';
-import { EnvironmentCopy } from '../../data/play.models';
+import { EnvironmentCopy, EnvironmentView } from '../../data/play.models';
 import { ManageOverview } from './lab-manage.models';
 import { ManageActions } from './manage-actions.service';
 
@@ -20,7 +22,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
 @Component({
   selector: 'app-manage-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [EmptyStateComponent, IconComponent, SkeletonComponent, PointsChartComponent, CopyLifetimeComponent],
+  imports: [EmptyStateComponent, IconComponent, SkeletonComponent, PointsChartComponent, CopyLifetimeComponent, LabRunComponent],
   template: `
     @if (overview(); as o) {
       <div class="stack">
@@ -59,6 +61,12 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
             <app-empty-state icon="flag" title="No questions in this lab" />
           }
         </section>
+
+        @if (environment()?.labRun) {
+          <section class="card run-card" aria-label="Lab run">
+            <app-lab-run [labId]="o.roomId" [environment]="environment()!" (changed)="environmentChanged($event)" />
+          </section>
+        }
 
         @if (o.copies.length) {
           <section class="card flush" aria-labelledby="ov-copies">
@@ -104,14 +112,18 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
     .copy { padding: 10px var(--pad-card); border-bottom: 1px solid var(--border); }
     .copy:last-child { border-bottom: 0; }
     .copy-state { gap: 8px; justify-content: flex-end; }
+    .run-card { padding: 10px var(--pad-card); }
     @container (max-width: 560px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .kpi-val { font-size: 22px; } }
   `,
 })
 export class ManageOverviewComponent {
   private readonly api = inject(LabManageApi);
+  private readonly playApi = inject(PlayApiService);
   protected readonly actions = inject(ManageActions);
 
   protected readonly overview = signal<ManageOverview | null>(null);
+  /** The lab's environment, for starting and stopping the lab; null without one. */
+  protected readonly environment = signal<EnvironmentView | null>(null);
   protected readonly error = signal<string | null>(null);
   protected readonly statusMeta = ENVIRONMENT_STATUS_META;
   protected readonly modeLabel = MODE_LABEL;
@@ -154,12 +166,28 @@ export class ManageOverviewComponent {
     if (id) this.load(id);
   }
 
+  protected environmentChanged(environment: EnvironmentView): void {
+    this.environment.set(environment);
+    this.reload();
+  }
+
+  private async loadEnvironment(id: string): Promise<void> {
+    try {
+      const environment = await firstValueFrom(this.playApi.labEnvironment(id));
+      if (id === this.actions.labId()) this.environment.set(environment);
+    } catch {
+      // The copies list still shows
+    }
+  }
+
   private async load(id: string): Promise<void> {
     try {
       const overview = await firstValueFrom(this.api.overview(id));
       if (id === this.actions.labId()) {
         this.overview.set(overview);
         this.error.set(null);
+        if (overview.environmentMode !== 'NONE') void this.loadEnvironment(id);
+        else this.environment.set(null);
       }
     } catch (error) {
       if (!this.overview()) this.error.set(errorMessage(error) ?? 'Check your connection and try again.');

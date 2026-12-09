@@ -8,11 +8,13 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.LabPhase;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.utils.AmaterasuConstants;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -24,6 +26,8 @@ import java.util.List;
  * Stored as a room; the environment is a lab definition.
  */
 @Entity
+// Editor saves and run state changes write only their own columns
+@DynamicUpdate
 @Getter
 @Setter
 @Builder
@@ -63,7 +67,7 @@ public class Room extends StoredObject {
     @Enumerated(EnumType.STRING)
     @Builder.Default
     private EnvironmentMode environmentMode = EnvironmentMode.NONE;
-    /** PER_PLAYER: how many player copies may run at once; null is no lab limit (servers still limit). */
+    /** Copies per team or player: how many may run at once (a team's counts once); null is no lab limit. */
     private Integer maxPlayerCopies;
     /** How a site team's solves count here. */
     @Enumerated(EnumType.STRING)
@@ -91,6 +95,46 @@ public class Room extends StoredObject {
     @Builder.Default
     private Integer answersPerMinute = DEFAULT_ANSWERS_PER_MINUTE;
 
+    /** Whether staff started the lab; arriving players get copies only while RUNNING. */
+    @Enumerated(EnumType.STRING)
+    @JsonIgnore
+    @Builder.Default
+    private LabRunState labState = LabRunState.STOPPED;
+    @JsonIgnore
+    private Instant labStateAt;
+    /** Username of who changed it last, or "system" for the schedule. */
+    @JsonIgnore
+    private String labStateBy;
+    /** When the current (or last) run started. */
+    @JsonIgnore
+    private Instant labStartedAt;
+    /** Starts itself at opensAt and stops itself at closesAt. */
+    @Builder.Default
+    private Boolean autoRun = true;
+    /** Minutes before opensAt the saved roster's copies are prepared. */
+    @Builder.Default
+    private Integer prepareLeadMinutes = DEFAULT_PREPARE_LEAD_MINUTES;
+    /** The opensAt / closesAt the schedule already acted on, so it acts once per time. */
+    @JsonIgnore
+    private Instant autoStartedFor;
+    @JsonIgnore
+    private Instant autoStoppedFor;
+    @JsonIgnore
+    private Instant preparedFor;
+    /** Saved "prepare copies for" roster: everyone, or chosen team and player ids (comma separated). */
+    @JsonIgnore
+    private Boolean rosterEveryone;
+    @JsonIgnore
+    @Column(columnDefinition = "TEXT")
+    private String rosterTeamIds;
+    @JsonIgnore
+    @Column(columnDefinition = "TEXT")
+    private String rosterPlayerIds;
+    /** Who saved the roster; the schedule prepares it in their name. */
+    @JsonIgnore
+    private String rosterBy;
+
+    public static final int DEFAULT_PREPARE_LEAD_MINUTES = 10;
     public static final int DEFAULT_ANSWERS_PER_MINUTE = 10;
     public static final Duration RATE_WINDOW = Duration.ofMinutes(1);
 
@@ -140,6 +184,26 @@ public class Room extends StoredObject {
     @JsonIgnore
     public Integer playerCopyLimit() {
         return maxPlayerCopies == null || maxPlayerCopies < 1 ? null : maxPlayerCopies;
+    }
+
+    @JsonIgnore
+    public LabRunState runState() {
+        return labState == null ? LabRunState.STOPPED : labState;
+    }
+
+    @JsonIgnore
+    public boolean isRunning() {
+        return runState() == LabRunState.RUNNING;
+    }
+
+    @JsonIgnore
+    public boolean runsOnSchedule() {
+        return !Boolean.FALSE.equals(autoRun);
+    }
+
+    @JsonIgnore
+    public int prepareLead() {
+        return prepareLeadMinutes == null || prepareLeadMinutes < 0 ? DEFAULT_PREPARE_LEAD_MINUTES : prepareLeadMinutes;
     }
 
     /** NONE when there is nothing to run, whatever the stored mode says. */

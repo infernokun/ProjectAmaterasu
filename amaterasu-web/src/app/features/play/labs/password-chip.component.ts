@@ -4,6 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { PlayApiService } from '../data/play-api.service';
+import { ACCESS_VERSION } from './access-version';
 
 /** A copy's VM password, masked until asked for; fetched only on Show or Copy. */
 @Component({
@@ -37,6 +38,7 @@ import { PlayApiService } from '../data/play-api.service';
 export class PasswordChipComponent {
   private readonly api = inject(PlayApiService);
   private readonly clipboard = inject(Clipboard);
+  private readonly version = inject(ACCESS_VERSION, { optional: true });
 
   readonly trackerId = input.required<string>();
 
@@ -48,22 +50,31 @@ export class PasswordChipComponent {
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor() {
-    // A fresh copy has a new password
+    // A fresh copy has a new password; the same copy may have a rotated one
+    let showing: string | undefined;
     effect(() => {
-      this.trackerId();
+      const trackerId = this.trackerId();
+      this.version?.();
       untracked(() => {
-        this.password.set(null);
-        this.shown.set(false);
+        if (trackerId !== showing) {
+          showing = trackerId;
+          this.password.set(null);
+          this.shown.set(false);
+        } else if (this.password() !== null) {
+          void this.load(true);
+        }
       });
     });
   }
 
-  private async load(): Promise<string | null> {
-    if (this.password()) return this.password();
+  private async load(fresh = false): Promise<string | null> {
+    if (!fresh && this.password()) return this.password();
+    const trackerId = this.trackerId();
     this.loading.set(true);
     this.error.set('');
     try {
-      const access = await firstValueFrom(this.api.access(this.trackerId()));
+      const access = await firstValueFrom(this.api.access(trackerId));
+      if (trackerId !== this.trackerId()) return null;
       this.password.set(access.password);
       if (!access.password) this.error.set('This copy has no password.');
       return access.password;

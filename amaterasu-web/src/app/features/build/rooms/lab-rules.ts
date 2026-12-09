@@ -1,5 +1,5 @@
 import { toLocalInput } from '../../../core/time';
-import { AuthorRoom, RoomRules } from './authoring.service';
+import { AuthorRoom, DEFAULT_PREPARE_LEAD_MINUTES, RoomRules } from './authoring.service';
 
 export type ClockMode = 'none' | 'times' | 'duration';
 
@@ -14,11 +14,17 @@ export interface RulesDraft {
   freeze: string;
   /** Answers per player per minute; null or 0 is no limit. */
   rate: number | null;
+  /** Start the lab at opens-at and stop it at closes-at. */
+  autoRun: boolean;
+  /** Minutes before opening that the saved roster is prepared. */
+  prepareLead: number | null;
 }
+
+type RoomClock = Pick<AuthorRoom, 'opensAt' | 'closesAt' | 'freezeAt' | 'answersPerMinute'> & Partial<Pick<AuthorRoom, 'autoRun' | 'prepareLeadMinutes'>>;
 
 export const DEFAULT_ANSWERS_PER_MINUTE = 10;
 
-export function rulesDraft(room: Pick<AuthorRoom, 'opensAt' | 'closesAt' | 'freezeAt' | 'answersPerMinute'> | null | undefined): RulesDraft {
+export function rulesDraft(room: RoomClock | null | undefined): RulesDraft {
   const timed = !!room?.opensAt || !!room?.closesAt;
   return {
     clock: timed ? 'times' : 'none',
@@ -28,7 +34,14 @@ export function rulesDraft(room: Pick<AuthorRoom, 'opensAt' | 'closesAt' | 'free
     unit: 'minutes',
     freeze: toLocalInput(room?.freezeAt ?? null),
     rate: room ? room.answersPerMinute ?? 0 : DEFAULT_ANSWERS_PER_MINUTE,
+    autoRun: room?.autoRun ?? true,
+    prepareLead: room?.prepareLeadMinutes ?? DEFAULT_PREPARE_LEAD_MINUTES,
   };
+}
+
+/** The lab's own start and stop, sent beside the rules. */
+export function runFrom(draft: RulesDraft): { autoRun: boolean; prepareLeadMinutes: number } {
+  return { autoRun: draft.autoRun, prepareLeadMinutes: Math.round(draft.prepareLead ?? 0) };
 }
 
 function iso(local: string): string | null {
@@ -59,6 +72,9 @@ export function rulesProblem(draft: RulesDraft): string | null {
   }
   if (draft.clock === 'duration' && !((draft.amount ?? 0) > 0)) return 'Say how long the lab stays open.';
   if (draft.rate !== null && (draft.rate < 0 || draft.rate > 600)) return 'Answers per minute is 0 for no limit, or up to 600.';
+  if (draft.prepareLead !== null && !(Number.isInteger(draft.prepareLead) && draft.prepareLead >= 0 && draft.prepareLead <= 240)) {
+    return 'Prepare the roster 0 to 240 minutes before the lab opens.';
+  }
   return null;
 }
 
@@ -70,5 +86,6 @@ export function rulesChanged(draft: RulesDraft, room: Parameters<typeof rulesDra
   const clockChanged = draft.clock === 'none'
     ? saved.clock !== 'none'
     : draft.opens !== saved.opens || draft.closes !== saved.closes;
-  return clockChanged || draft.freeze !== saved.freeze || rate(draft.rate) !== rate(saved.rate);
+  return clockChanged || draft.freeze !== saved.freeze || rate(draft.rate) !== rate(saved.rate)
+    || draft.autoRun !== saved.autoRun || (draft.prepareLead ?? 0) !== (saved.prepareLead ?? 0);
 }

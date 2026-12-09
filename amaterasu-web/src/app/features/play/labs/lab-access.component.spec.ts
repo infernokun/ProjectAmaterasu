@@ -6,6 +6,8 @@ import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { PlayApiService } from '../data/play-api.service';
 import { LabAccess } from '../data/play.models';
+import { signal } from '@angular/core';
+import { ACCESS_VERSION } from './access-version';
 import { LabAccessComponent } from './lab-access.component';
 
 describe('LabAccessComponent', () => {
@@ -22,7 +24,10 @@ describe('LabAccessComponent', () => {
     ],
   });
 
+  const version = signal(0);
+
   function render(current: LabTracker, compact = false) {
+    version.set(0);
     api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['access']);
     api.access.and.returnValue(of({ username: 'player', password: 'k7mq-x3vt-9hwp-r2nd', address: '10.0.0.42',
       labSubnet: '172.16.0.0/24', bastion: 'red-fox-pivot-tpl-bastion' }));
@@ -30,7 +35,8 @@ describe('LabAccessComponent', () => {
     clipboard.copy.and.returnValue(true);
     TestBed.configureTestingModule({
       imports: [LabAccessComponent],
-      providers: [{ provide: PlayApiService, useValue: api }, { provide: Clipboard, useValue: clipboard }],
+      providers: [{ provide: PlayApiService, useValue: api }, { provide: Clipboard, useValue: clipboard },
+        { provide: ACCESS_VERSION, useValue: version }],
     });
     fixture = TestBed.createComponent(LabAccessComponent);
     fixture.componentRef.setInput('tracker', current);
@@ -93,6 +99,39 @@ describe('LabAccessComponent', () => {
     button('Hide')!.click();
     fixture.detectChanges();
     expect(el().textContent).not.toContain('k7mq-x3vt-9hwp-r2nd');
+  });
+
+  it('reads a shown password again when the copy changes on the server, keeping it shown', async () => {
+    render(tracker('10.0.0.42'), true);
+    button('Show')!.click();
+    await settle();
+    api.access.and.returnValue(of({ username: 'player', password: 'new-rotated-pass', address: '10.0.0.42', labSubnet: null, bastion: null }));
+    version.set(1);
+    fixture.detectChanges();
+    await settle();
+    expect(api.access).toHaveBeenCalledTimes(2);
+    expect(el().querySelector('[data-testid="password"]')!.textContent).toContain('new-rotated-pass');
+  });
+
+  it('asks for nothing on a server change while no password was read', async () => {
+    render(tracker('10.0.0.42'), true);
+    version.set(1);
+    fixture.detectChanges();
+    await settle();
+    expect(api.access).not.toHaveBeenCalled();
+  });
+
+  it("follows the viewer's current copy: another copy drops the old password", async () => {
+    render(tracker('10.0.0.42'), true);
+    button('Show')!.click();
+    await settle();
+    fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker('10.0.0.42'), id: 'lt2' }));
+    fixture.detectChanges();
+    await settle();
+    expect(el().textContent).not.toContain('k7mq-x3vt-9hwp-r2nd');
+    button('Show')!.click();
+    await settle();
+    expect(api.access).toHaveBeenCalledWith('lt2');
   });
 
   it('copies the password without showing it', async () => {

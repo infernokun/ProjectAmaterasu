@@ -1,8 +1,10 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentView } from '../data/play.models';
+import { ACCESS_VERSION } from './access-version';
 import { LabMarkdownComponent } from './lab-markdown.component';
 
 describe('LabMarkdownComponent', () => {
@@ -78,6 +80,35 @@ describe('LabMarkdownComponent', () => {
     expect(api.access).toHaveBeenCalledOnceWith('t1');
     expect(el().querySelector('code')!.textContent).toBe('ssh p-ana@10.0.0.77');
     expect(el().textContent).not.toContain('secret');
+  });
+
+  it("reads a team login again when the copy changes on the server, and follows the viewer's current copy", () => {
+    const api = jasmine.createSpyObj('PlayApiService', ['access']);
+    api.access.and.returnValue(of({ username: 't-red-team', password: 'secret', personal: true }));
+    const version = signal(0);
+    TestBed.configureTestingModule({ imports: [LabMarkdownComponent],
+      providers: [{ provide: PlayApiService, useValue: api }, { provide: ACCESS_VERSION, useValue: version }] });
+    fixture = TestBed.createComponent(LabMarkdownComponent);
+    fixture.componentRef.setInput('source', scenario);
+    const view = env(LabStatus.ACTIVE);
+    const team = { ...view, tracker: { ...(view.tracker as object), playerLogins: true } };
+    fixture.componentRef.setInput('environment', team);
+    fixture.componentRef.setInput('canSeeLogin', true);
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(el().querySelector('code')!.textContent).toBe('ssh t-red-team@10.0.0.77');
+
+    version.set(1);
+    fixture.detectChanges();
+    expect(api.access).toHaveBeenCalledTimes(2);
+    expect(el().querySelector('code')!.textContent).toBe('ssh t-red-team@10.0.0.77');
+
+    api.access.and.returnValue(of({ username: 'p-ana', password: 'other', personal: true }));
+    fixture.componentRef.setInput('environment', { ...team, trackerId: 't9', tracker: { ...(team.tracker as object), id: 't9' } });
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(api.access).toHaveBeenCalledWith('t9');
+    expect(el().querySelector('code')!.textContent).toBe('ssh p-ana@10.0.0.77');
   });
 
   it('asks for no login where the copy has a shared one or the text has no user name', () => {

@@ -11,10 +11,11 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { EnvironmentAction, PlayApiService } from '../data/play-api.service';
 import { rebuildConfirm } from './copy-rebuild';
-import { EnvironmentActionResult, EnvironmentCopy, EnvironmentStatus, EnvironmentView, WaitingPlayer } from '../data/play.models';
+import { EnvironmentActionResult, EnvironmentCopy, EnvironmentStatus, EnvironmentView, WaitingCopy } from '../data/play.models';
 import { CopyLifetimeComponent } from './copy-lifetime.component';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
 import { LabAccessComponent } from './lab-access.component';
+import { LabRunComponent } from './lab-run.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
 import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
 import { fitCell } from '../../admin/servers/availability';
@@ -24,7 +25,9 @@ type Action = EnvironmentAction;
 /** A start, or the start half of a rebuild. */
 const starting = (action: Action | undefined) => action === 'start' || action === 'rebuild';
 
-export const NOT_RUNNING_NOTE = 'Not running yet: an admin starts this environment.';
+export const WAITING_NOTE = 'Waiting for your instructor to start this lab.';
+export const PAUSED_NOTE = 'Your instructor paused this lab.';
+export const FAILED_NOTE = 'Your copy could not start. Your instructor can start it again.';
 
 /** 1st, 2nd, 3rd, 11th, 22nd. */
 export function ordinal(n: number): string {
@@ -33,18 +36,18 @@ export function ordinal(n: number): string {
   return `${n}${suffix}`;
 }
 
-/** The key a player's own copy is busy under; its requests name no target. */
+/** The key a player's place in line is busy under; their request names no target. */
 const OWN = 'own';
 
 /**
- * A lab's environment. Players see their copy's status and, while it runs, how to get in. Admins and
- * the lab's facilitators also get every copy with its own Start, Pause, Stop and Rebuild. In a lab that
- * gives each player their own copy, players start, pause, stop and rebuild theirs, or wait in line for one.
+ * A lab's environment. Players see whether the lab runs, their copy's status and, while it runs, how to
+ * get in, or their place in line. Admins and the lab's facilitators start, pause and stop the lab, and
+ * get every copy with its own Start, Pause, Stop and Rebuild.
  */
 @Component({
   selector: 'app-environment-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, StatusBadgeComponent, LabAccessComponent, CopyLifetimeComponent],
+  imports: [RouterLink, IconComponent, StatusBadgeComponent, LabAccessComponent, CopyLifetimeComponent, LabRunComponent],
   template: `
     <section class="card env stack" aria-label="Environment">
       <div class="row between head">
@@ -75,76 +78,57 @@ const OWN = 'own';
           <app-lab-access [tracker]="t" [compact]="true" />
         }
       }
-      @if (environment().ownCopy) {
-        <div class="own stack tight" aria-label="Your copy">
-          @if (environment().linePosition; as place) {
-            <div class="banner line-wait" role="status" aria-atomic="true">
-              <app-icon name="clock" size="sm" />
-              <div class="stack tight">
-                <strong>You are {{ ordinal(place) }} in line</strong>
-                <span class="small dim">All {{ environment().copyLimit }} copies are in use. Your copy starts by itself when one frees up, and you get a notification.</span>
-              </div>
-              <button type="button" class="btn sm" [disabled]="!!busy()[own]" (click)="leaveLine()">
-                @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Leave line</button>
-            </div>
-          } @else {
-            <div class="row own-actions">
-              @if (busy()[own]; as action) {
-                <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabels[action] }}</button>
-              } @else {
-                @switch (status()) {
-                  @case ('STARTING') {
-                    <span class="small dim">Building your copy. This usually takes a minute or two.</span>
-                  }
-                  @case ('NOT_RUNNING') {
-                    <button type="button" class="btn primary" (click)="actOwn('start')"><app-icon name="play" size="sm" />Start my copy</button>
-                  }
-                  @case ('FAILED') {
-                    <button type="button" class="btn primary" (click)="actOwn('start')"><app-icon name="play" size="sm" />Start again</button>
-                  }
-                  @case ('PAUSED') {
-                    <button type="button" class="btn primary" (click)="actOwn('start')"><app-icon name="play" size="sm" />Resume</button>
-                  }
-                  @case ('RUNNING') {
-                    <button type="button" class="btn sm" (click)="actOwn('pause')"><app-icon name="pause" size="sm" />Pause</button>
-                  }
-                }
-                @if (ownDeployed()) {
-                  <button type="button" class="btn sm" (click)="rebuildOwn()" aria-label="Rebuild my copy"><app-icon name="refresh" size="sm" />Rebuild</button>
-                  <button type="button" class="btn sm danger" (click)="stopOwn()"><app-icon name="stop" size="sm" />Stop</button>
-                }
+      @if (environment().canControl) {
+        @if (environment().labRun) {
+          <app-lab-run [labId]="labId()" [environment]="environment()" (changed)="changed.emit($event)" />
+        }
+        @if (status() === 'STARTING') {
+          <div class="small dim">Building the environment. This usually takes a minute or two.</div>
+        } @else if (status() === 'PAUSED' && tracker()?.autoPauseReason; as reason) {
+          <div class="small dim note auto-paused" role="status"><app-icon name="clock" size="sm" />{{ reason }}. Progress is kept.</div>
+        } @else if (environment().note) {
+          <div class="small dim">{{ environment().note }}</div>
+        }
+      } @else {
+        <div class="player stack tight" aria-label="Your copy">
+          @switch (labState()) {
+            @case ('STOPPED') {
+              <div class="small dim note lab-state" role="status"><app-icon name="clock" size="sm" />{{ waitingNote }}</div>
+            }
+            @case ('PAUSED') {
+              <div class="small dim note lab-state" role="status"><app-icon name="pause" size="sm" />{{ pausedNote }}</div>
+            }
+            @default {
+              @if (environment().linePosition; as place) {
+                <div class="banner line-wait" role="status" aria-atomic="true">
+                  <app-icon name="clock" size="sm" />
+                  <div class="stack tight">
+                    <strong>{{ lineLine(place) }}</strong>
+                    <span class="small dim">Your copy starts by itself when one frees up, and you get a notification.</span>
+                  </div>
+                  <button type="button" class="btn sm" [disabled]="!!busy()[own]" (click)="leaveLine()">
+                    @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Leave line</button>
+                </div>
+              } @else if (status() === 'FAILED') {
+                <div class="small dim note copy-state" role="status"><app-icon name="alert" size="sm" />{{ environment().note || failedNote }}</div>
+              } @else if (status() === 'PAUSED') {
+                <div class="small dim note copy-state auto-paused" role="status"><app-icon name="clock" size="sm" />{{ tracker()?.autoPauseReason ? tracker()!.autoPauseReason + '. ' : '' }}Your copy is paused; progress is kept. Your instructor can resume it.</div>
+              } @else if (status() === 'STARTING' || (status() === 'NOT_RUNNING' && !environment().note)) {
+                <div class="small dim note copy-state" role="status"><app-icon name="spinner" size="sm" [spin]="true" />{{ startingLine() }}</div>
               }
-              @if (capLine(); as cap) {
-                <span class="small muted cap">{{ cap }}</span>
-              }
-            </div>
-            @if (status() === 'PAUSED') {
-              <div class="small dim note auto-paused" role="status"><app-icon name="clock" size="sm" />{{ tracker()?.autoPauseReason ? tracker()!.autoPauseReason + '. ' : '' }}Progress is kept; resume when you are back.</div>
-            } @else if (status() === 'RUNNING' && idleNote(); as idle) {
-              <div class="small dim">{{ idle }}</div>
             }
           }
+          @if (extraNote(); as note) {
+            <div class="small dim note server-note" role="status"><app-icon name="alert" size="sm" />{{ note }}</div>
+          }
         </div>
-      } @else if (environment().mode === 'PER_PLAYER') {
-        @if (environment().note) {
-          <div class="small dim note" role="status"><app-icon name="alert" size="sm" />{{ environment().note }}</div>
-        }
-      } @else if (status() === 'RUNNING') {
-      } @else if (status() === 'STARTING') {
-        <div class="small dim">Building the environment. This usually takes a minute or two.</div>
-      } @else if (status() === 'PAUSED' && tracker()?.autoPauseReason; as reason) {
-        <div class="small dim note auto-paused" role="status"><app-icon name="clock" size="sm" />{{ reason }}. Progress is kept.{{ environment().canControl ? '' : ' An admin resumes it.' }}</div>
-      } @else if (!environment().canControl) {
-        <div class="small dim note" role="status"><app-icon name="clock" size="sm" />{{ environment().note || notRunning }}</div>
-      } @else if (environment().note) {
-        <div class="small dim">{{ environment().note }}</div>
       }
 
       @if (environment().canControl && copies().length) {
         <div class="copies stack tight" aria-label="Copies">
           <div class="row between copies-head">
-            <span class="nav-label">{{ environment().mode === 'SHARED' ? 'Shared copy' : environment().mode === 'PER_PLAYER' ? 'Player copies' : 'Copies' }}</span>
-            @if (environment().mode === 'PER_TEAM' && teamCopiesToStart().length) {
+            <span class="nav-label">{{ environment().mode === 'SHARED' ? 'Shared copy' : 'Copies' }}</span>
+            @if (environment().mode !== 'SHARED' && teamCopiesToStart().length) {
               <button type="button" class="btn sm" [disabled]="startingAll() || !!environment().cannotStart" (click)="startAll()">
                 @if (startingAll()) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="play" size="sm" />}
                 Start for every team</button>
@@ -230,11 +214,11 @@ const OWN = 'own';
             <div class="line stack tight" aria-label="Waiting line">
               <span class="nav-label">Waiting · {{ waiting().length }}</span>
               <ol class="line-list">
-                @for (wait of waiting(); track wait.userId) {
-                  <li class="row between copy">
-                    <span><strong>{{ wait.username }}</strong></span>
-                    <button type="button" class="btn sm ghost" [disabled]="!!busy()['line:' + wait.userId]"
-                            (click)="takeOutOfLine(wait)" [attr.aria-label]="'Take ' + wait.username + ' out of the line'">Take out</button>
+                @for (wait of waiting(); track wait.target) {
+                  <li class="row between copy" [attr.data-line]="wait.target">
+                    <span><strong>{{ wait.label }}</strong> <span class="small muted">{{ wait.teamId ? 'team' : 'player' }}</span></span>
+                    <button type="button" class="btn sm ghost" [disabled]="!!busy()['line:' + wait.target]"
+                            (click)="takeOutOfLine(wait)" [attr.aria-label]="'Take ' + wait.label + ' out of the line'">Take out</button>
                   </li>
                 }
               </ol>
@@ -261,15 +245,13 @@ const OWN = 'own';
     .copies { border-top: 1px solid var(--border); padding-top: 10px; }
     .copy { gap: 8px; padding: 4px 0; }
     .copy-name { flex-wrap: wrap; }
-    .own-actions { gap: 8px; align-items: center; flex-wrap: wrap; }
-    .cap { margin-left: auto; }
     .line-wait { display: flex; gap: 10px; align-items: flex-start; }
     .line-wait > .stack { flex: 1; min-width: 0; }
     .line { border-top: 1px dashed var(--border); padding-top: 8px; }
     .line-list { margin: 0; padding-left: 1.4em; }
+    app-lab-run { border-top: 1px solid var(--border); padding-top: 10px; }
     @media (max-width: 560px) {
       .line-wait { flex-wrap: wrap; }
-      .cap { margin-left: 0; flex-basis: 100%; }
     }
   `,
 })
@@ -282,7 +264,9 @@ export class EnvironmentBarComponent {
   readonly environment = input.required<EnvironmentView>();
   readonly changed = output<EnvironmentView>();
 
-  protected readonly notRunning = NOT_RUNNING_NOTE;
+  protected readonly waitingNote = WAITING_NOTE;
+  protected readonly pausedNote = PAUSED_NOTE;
+  protected readonly failedNote = FAILED_NOTE;
   protected readonly own = OWN;
   protected readonly ordinal = ordinal;
   protected readonly busyLabels: Record<Action, string> = { start: 'Starting', pause: 'Pausing', stop: 'Stopping', rebuild: 'Rebuilding' };
@@ -300,7 +284,6 @@ export class EnvironmentBarComponent {
   private readonly ownTarget = computed(() => {
     const environment = this.environment();
     if (environment.mode === 'SHARED') return 'shared';
-    if (environment.ownCopy && this.busy()[OWN]) return OWN;
     return this.copies().find(copy => copy.trackerId && copy.trackerId === environment.trackerId)?.target ?? null;
   });
   protected readonly status = computed(() => {
@@ -322,30 +305,29 @@ export class EnvironmentBarComponent {
   protected readonly teamCopiesToStart = computed(() => this.copies()
     .filter(copy => copy.target.startsWith('team:') && this.copyStatus(copy) === 'NOT_RUNNING'));
 
-  protected readonly waiting = computed(() => this.environment().line ?? []);
-  /** "3 of 6 copies running", for a per-player lab with a limit. */
+  protected readonly waiting = computed<WaitingCopy[]>(() => this.environment().line ?? []);
+  protected readonly labState = computed(() => this.environment().labState ?? 'STOPPED');
+  /** "3 of 6 copies running", for a lab with a copy per team or player and a limit. */
   protected readonly capLine = computed(() => {
     const environment = this.environment();
-    return environment.mode === 'PER_PLAYER' && environment.copyLimit
+    return environment.mode !== 'SHARED' && environment.copyLimit
       ? `${environment.copiesRunning} of ${environment.copyLimit} copies running` : null;
   });
-  /** A player's copy has something deployed: it can be rebuilt or stopped. */
-  protected readonly ownDeployed = computed(() => ['RUNNING', 'PAUSED'].includes(this.status()) && !!this.tracker()?.remoteServer);
-  protected readonly idleNote = computed(() => {
-    const minutes = this.tracker()?.idlePauseMinutes;
-    return minutes ? `It pauses after ${minutes} minutes without answers, console use or an SSH session; progress is kept.` : null;
+  protected readonly startingLine = computed(() =>
+    this.environment().mode === 'SHARED' ? 'The shared copy is starting…' : 'Your copy is starting…');
+  /** The server's note, unless it already shows as why the copy failed. */
+  protected readonly extraNote = computed(() => {
+    const environment = this.environment();
+    if (!environment.note) return null;
+    return this.labState() === 'RUNNING' && !environment.linePosition && this.status() === 'FAILED' ? null : environment.note;
   });
 
   protected readonly modeLine = computed(() => {
     const environment = this.environment();
     const label = environment.copyLabel ?? (environment.mode === 'SHARED' ? 'Shared copy' : null);
     if (environment.mode === 'SHARED') return `${label} · one copy for everyone in this lab`;
-    if (environment.mode === 'PER_PLAYER') {
-      const cap = this.capLine();
-      return `${environment.ownCopy ? 'Your copy · ' : ''}each player gets their own copy${cap ? ` · ${cap}` : ''}`;
-    }
-    const others = environment.copiesRunning - (this.status() === 'RUNNING' ? 1 : 0);
-    const rest = `each team gets its own copy${others > 0 ? ` · ${others} other ${others === 1 ? 'copy' : 'copies'} running` : ''}`;
+    const cap = this.capLine();
+    const rest = `each team, and each player without one, gets its own copy${cap ? ` · ${cap}` : ''}`;
     return label ? `${label} · ${rest}` : rest.charAt(0).toUpperCase() + rest.slice(1);
   });
 
@@ -437,44 +419,18 @@ export class EnvironmentBarComponent {
     }
   }
 
-  /** The viewer's own copy in a per-player lab; the API picks it when no target is sent. */
-  protected async actOwn(action: Action): Promise<void> {
-    this.busy.update(busy => ({ ...busy, [OWN]: action }));
-    try {
-      const result = await firstValueFrom(this.api.environmentAction(this.labId(), action));
-      if (result.environment) this.changed.emit(result.environment);
-      this.toast.success(result.message);
-    } catch (error) {
-      this.reportFailure(error, 'Your copy');
-    } finally {
-      this.busy.update(({ [OWN]: _, ...rest }) => rest);
-    }
-  }
-
-  protected async stopOwn(): Promise<void> {
-    const tracker = this.tracker();
-    const choice = await firstValueFrom(this.confirm.open({
-      title: 'Stop your copy?',
-      message: `${tracker ? stopWarning(tracker) : ''} You lose what you changed inside it; scores and answers stay. To keep it, pause instead.`,
-      confirmLabel: 'Stop and destroy',
-      alternativeLabel: 'Pause instead',
-    }));
-    if (choice === 'confirm') await this.actOwn('stop');
-    if (choice === 'alternative') await this.actOwn('pause');
-  }
-
-  protected async rebuildOwn(): Promise<void> {
-    const choice = await firstValueFrom(this.confirm.open(rebuildConfirm({ target: OWN, label: 'Your copy',
-      server: this.tracker()?.remoteServer?.name ?? null })));
-    if (choice === 'confirm') await this.actOwn('rebuild');
-  }
-
   protected async leaveLine(): Promise<void> {
     await this.lineAction(OWN, undefined, 'Your place');
   }
 
-  protected async takeOutOfLine(wait: WaitingPlayer): Promise<void> {
-    await this.lineAction(`line:${wait.userId}`, `player:${wait.userId}`, wait.username);
+  protected async takeOutOfLine(wait: WaitingCopy): Promise<void> {
+    await this.lineAction(`line:${wait.target}`, wait.target, wait.label);
+  }
+
+  /** "All 6 copies are in use, you're 2nd in line". */
+  protected lineLine(place: number): string {
+    const limit = this.environment().copyLimit;
+    return `All ${limit ? `${limit} ` : ''}copies are in use, you're ${ordinal(place)} in line`;
   }
 
   private async lineAction(key: string, target: string | undefined, label: string): Promise<void> {

@@ -12,11 +12,20 @@ import java.util.List;
  * A new lab is published unless {@code published} is false. A blank {@code adminScenario} clears it.
  * {@code rules}, when sent, replaces the clock, freeze and answer rate as a whole. {@code categories}, when
  * sent, replaces the lab's categories; an empty list clears them. {@code maxPlayerCopies} limits how many
- * player copies of a PER_PLAYER lab run at once; 0 clears the limit.
+ * copies of a lab with a copy per team or player run at once; 0 clears the limit. {@code autoRun} starts the lab
+ * at opensAt and stops it at closesAt; {@code prepareLeadMinutes} is how early the saved roster is prepared.
  */
 public record RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
                           String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
-                          String adminScenario, RoomRules rules, List<String> categories, Integer maxPlayerCopies) {
+                          String adminScenario, RoomRules rules, List<String> categories, Integer maxPlayerCopies,
+                          Boolean autoRun, Integer prepareLeadMinutes) {
+    public RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
+                       String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
+                       String adminScenario, RoomRules rules, List<String> categories, Integer maxPlayerCopies) {
+        this(name, surroundTag, scenario, environmentMode, environmentId, teamCredit, published, teamMode, adminScenario,
+                rules, categories, maxPlayerCopies, null, null);
+    }
+
     public RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
                        String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
                        String adminScenario, RoomRules rules, List<String> categories) {

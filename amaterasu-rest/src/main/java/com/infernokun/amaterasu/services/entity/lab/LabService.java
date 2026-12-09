@@ -394,14 +394,15 @@ public class LabService extends BaseService {
         if (!isPublished(lab)) {
             return new LabActionResult(false, null, lab.getName() + " is a draft. Its authors need to publish it before teams can start it.");
         }
-        User user = this.userService.findUserById(userId);
+        // Starts without a caller may come from the schedule, with no user behind them
+        User user = checked ? this.userService.findUserById(userId) : userRepositoryLookup(userId);
 
         // A lab started from the catalog has no tracker yet
         Optional<LabTracker> existing = (labTrackerId == null || labTrackerId.isBlank()
                 ? Optional.<LabTracker>empty() : labTrackerService.findLabTrackerById(labTrackerId))
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED);
         if (checked) {
-            existing.ifPresent(currentUser::requireTrackerOperate);
+            existing.ifPresent(currentUser::requireTrackerControl);
         }
         // Only admins start a new copy straight from the catalog
         if (existing.isEmpty() && (!checked || !currentUser.isAdmin())) {
@@ -409,7 +410,7 @@ public class LabService extends BaseService {
         }
         // A shared copy belongs to its lab, the solo copy to players without a team and a player's copy to them
         boolean ownerless = existing.map(tracker -> tracker.isShared() || tracker.isSolo() || tracker.isPlayerCopy()).orElse(false);
-        Team userTeam = ownerless ? null : existing.map(LabTracker::getLabOwner).orElse(user.getTeam());
+        Team userTeam = ownerless ? null : existing.map(LabTracker::getLabOwner).orElse(user != null ? user.getTeam() : null);
         if (!ownerless && userTeam == null) {
             return new LabActionResult(false, null, "Pick a team to start this copy for");
         }
@@ -457,7 +458,7 @@ public class LabService extends BaseService {
         }
 
         LabTracker resultTracker = labActionResult.getLabTracker();
-        resultTracker.setUpdatedBy(user.getId());
+        resultTracker.setUpdatedBy(user != null ? user.getId() : userId);
         resultTracker.setLabStatus(labActionResult.isSuccessful() ? LabStatus.ACTIVE : LabStatus.FAILED);
 
         if (resultTracker.getLabStatus() == LabStatus.ACTIVE && resultTracker.getServices() != null
@@ -493,25 +494,41 @@ public class LabService extends BaseService {
         return labActionResult;
     }
 
+    private User userRepositoryLookup(String userId) {
+        try {
+            return userId == null || AuditService.SYSTEM.equals(userId) ? null : userService.findUserById(userId);
+        } catch (ResourceNotFoundException e) {
+            return null;
+        }
+    }
+
     /** Brings the lab down but keeps its containers or VM disks. */
     @Transactional
     public LabActionResult pauseLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
+        return pauseLab(labId, userId, labTrackerId, remoteServer, true);
+    }
+
+    /** {@code checked} false: a pause without a caller, such as Pause lab from the schedule. */
+    @Transactional
+    public LabActionResult pauseLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
+                                    boolean checked) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
         if (!labActionGuard.tryAcquire(trackerKey, LabActionGuard.PAUSING)) {
             return new LabActionResult(false, null, "Another action is already running for this lab");
         }
         announceBusy(trackerKey);
         try {
-            return audited("LAB_PAUSED", "Pause", doPauseLab(labId, userId, labTrackerId, remoteServer), labTrackerId);
+            return audited("LAB_PAUSED", "Pause", doPauseLab(labId, userId, labTrackerId, remoteServer, checked), labTrackerId);
         } finally {
             labActionGuard.release(trackerKey);
             announceBusy(trackerKey);
         }
     }
 
-    private LabActionResult doPauseLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
+    private LabActionResult doPauseLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
+                                       boolean checked) {
         LOGGER.info("Pausing lab {} by user {} with lab tracker {}", labId, userId, labTrackerId);
-        LabTracker labTracker = activeTracker(labTrackerId);
+        LabTracker labTracker = activeTracker(labTrackerId, checked);
         if (labTracker == null) {
             return new LabActionResult(false, null, "Lab tracker not found");
         }
@@ -606,22 +623,30 @@ public class LabService extends BaseService {
     /** Removes the lab's containers or VMs. The tracker stays with the team and the next start is a fresh copy. */
     @Transactional
     public LabActionResult stopLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
+        return stopLab(labId, userId, labTrackerId, remoteServer, true);
+    }
+
+    /** {@code checked} false: a stop without a caller, such as Stop lab at closesAt or a copy nobody owns now. */
+    @Transactional
+    public LabActionResult stopLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
+                                   boolean checked) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
         if (!labActionGuard.tryAcquire(trackerKey, LabActionGuard.STOPPING)) {
             return new LabActionResult(false, null, "Another action is already running for this lab");
         }
         announceBusy(trackerKey);
         try {
-            return audited("LAB_STOPPED", "Stop", doStopLab(labId, userId, labTrackerId, remoteServer), labTrackerId);
+            return audited("LAB_STOPPED", "Stop", doStopLab(labId, userId, labTrackerId, remoteServer, checked), labTrackerId);
         } finally {
             labActionGuard.release(trackerKey);
             announceBusy(trackerKey);
         }
     }
 
-    private LabActionResult doStopLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
+    private LabActionResult doStopLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
+                                      boolean checked) {
         LOGGER.info("Stopping lab {} by user {} with lab tracker {}", labId, userId, labTrackerId);
-        LabTracker labTracker = activeTracker(labTrackerId);
+        LabTracker labTracker = activeTracker(labTrackerId, checked);
         if (labTracker == null) {
             return new LabActionResult(false, null, "Lab tracker not found");
         }
@@ -651,7 +676,7 @@ public class LabService extends BaseService {
 
     private LabActionResult doDeleteLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
         LOGGER.info("Deleting lab {} by user {} with lab tracker {}", labId, userId, labTrackerId);
-        LabTracker labTracker = activeTracker(labTrackerId);
+        LabTracker labTracker = activeTracker(labTrackerId, true);
         if (labTracker == null) {
             return new LabActionResult(false, null, "Lab tracker not found");
         }
@@ -880,12 +905,12 @@ public class LabService extends BaseService {
         return labTrackerService.updateLabTracker(labTracker);
     }
 
-    private LabTracker activeTracker(String labTrackerId) {
+    private LabTracker activeTracker(String labTrackerId, boolean checked) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
                 .orElse(null);
-        if (labTracker != null) {
-            currentUser.requireTrackerOperate(labTracker);
+        if (labTracker != null && checked) {
+            currentUser.requireTrackerControl(labTracker);
         }
         return labTracker;
     }

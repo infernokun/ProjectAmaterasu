@@ -16,9 +16,10 @@ import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { PlayApiService } from '../../play/data/play-api.service';
-import { EnvironmentCopy, FeedKind } from '../../play/data/play.models';
+import { EnvironmentCopy, EnvironmentView, FeedKind } from '../../play/data/play.models';
 import { CopyRebuild } from '../../play/labs/copy-rebuild';
 import { ENVIRONMENT_STATUS_META } from '../../play/labs/environment-status';
+import { LabRunComponent } from '../../play/labs/lab-run.component';
 import { ManageControlsComponent } from '../../play/labs/manage/manage-controls.component';
 import { AwardDialogComponent, AwardDialogData, AwardResult } from './award-dialog.component';
 import { FeedFilter, LiveStore } from './live.store';
@@ -27,7 +28,7 @@ import { FeedFilter, LiveStore } from './live.store';
 @Component({
   selector: 'app-live-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, ManageControlsComponent, AnnouncementComposeComponent],
+  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, ManageControlsComponent, AnnouncementComposeComponent, LabRunComponent],
   providers: [LiveStore],
   templateUrl: './live.page.html',
   styleUrl: './live.page.scss',
@@ -50,8 +51,9 @@ export class LivePage {
   protected readonly fmt = { ago, clock, signed };
   protected readonly composing = signal(false);
   protected readonly statusMeta = ENVIRONMENT_STATUS_META;
-  /** The lab's environment copies, for Rebuild; empty without an environment. */
-  protected readonly copies = signal<EnvironmentCopy[]>([]);
+  /** The lab's environment: its run controls and copies; null without one. */
+  protected readonly environment = signal<EnvironmentView | null>(null);
+  protected readonly copies = computed<EnvironmentCopy[]>(() => this.environment()?.copies ?? []);
   protected readonly rebuilding = signal<string | null>(null);
   protected readonly filters: { value: FeedFilter; label: string }[] = [
     { value: 'all', label: 'All' }, { value: 'SOLVE', label: 'Solves' }, { value: 'HINT', label: 'Hints' }, { value: 'AWARD', label: 'Awards' },
@@ -104,15 +106,15 @@ export class LivePage {
     if (!id) return;
     const result = await this.rebuilder.run(id, { target: copy.target, label: copy.label, server: copy.server, members: copy.members },
       running => this.rebuilding.set(running ? copy.target : null));
-    if (result?.environment?.copies) this.copies.set(result.environment.copies);
+    if (result?.environment) this.environment.set(result.environment);
   }
 
   private async loadCopies(id: string): Promise<void> {
     try {
       const environment = await firstValueFrom(this.playApi.labEnvironment(id));
-      if (id === this.roomId()) this.copies.set(environment?.copies ?? []);
+      if (id === this.roomId()) this.environment.set(environment);
     } catch {
-      if (id === this.roomId()) this.copies.set([]);
+      if (id === this.roomId()) this.environment.set(null);
     }
   }
 

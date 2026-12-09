@@ -1,4 +1,4 @@
-import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem } from './lab-rules';
+import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem, runFrom } from './lab-rules';
 
 describe('lab rules', () => {
   const room = { opensAt: '2026-11-05T09:00:00Z', closesAt: '2026-11-05T11:00:00Z', freezeAt: null, answersPerMinute: 10 };
@@ -38,5 +38,16 @@ describe('lab rules', () => {
     expect(rulesProblem({ ...draft, clock: 'duration', amount: 0 })).toBe('Say how long the lab stays open.');
     expect(rulesProblem({ ...draft, rate: -1 })).toContain('Answers per minute');
     expect(rulesProblem(draft)).toBeNull();
+  });
+
+  it('starts and stops the lab on its clock by default, and prepares the roster 10 minutes early', () => {
+    const draft = rulesDraft(room);
+    expect(runFrom(draft)).toEqual({ autoRun: true, prepareLeadMinutes: 10 });
+    expect(runFrom(rulesDraft({ ...room, autoRun: false, prepareLeadMinutes: 45 }))).toEqual({ autoRun: false, prepareLeadMinutes: 45 });
+    expect(rulesChanged({ ...draft, autoRun: false }, room)).toBeTrue();
+    expect(rulesChanged({ ...draft, prepareLead: 20 }, room)).toBeTrue();
+    expect(rulesProblem({ ...draft, prepareLead: 241 })).toContain('0 to 240');
+    expect(rulesProblem({ ...draft, prepareLead: 1.5 })).toContain('0 to 240');
+    expect(rulesProblem({ ...draft, prepareLead: 0 })).toBeNull();
   });
 });

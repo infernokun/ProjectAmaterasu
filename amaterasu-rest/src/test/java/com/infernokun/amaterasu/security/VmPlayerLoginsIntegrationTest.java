@@ -49,8 +49,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Player logins on VM copies (through the Proxmox guest agent) and on both halves of a mixed copy: the same name and
- * password everywhere, made when the VMs' agents answer, locked and made again like the container logins.
+ * Managed logins on VM copies (through the Proxmox guest agent) and on both halves of a mixed copy: a team copy's one
+ * team login, with the same name and password everywhere, made when the VMs' agents answer, made again on a fresh
+ * deployment and given a new password everywhere when a member leaves.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -166,8 +167,8 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
         return data(call(get("/api/lab-tracker/" + tracker.getId() + "/access"), token).andExpect(status().isOk()).andReturn());
     }
 
-    private LabAccount account(LabTracker tracker, User user) {
-        return accounts.findByTrackerIdAndUserId(tracker.getId(), user.getId()).orElseThrow();
+    private LabAccount account(LabTracker tracker, Team team) {
+        return accounts.findByTrackerIdAndUserId(tracker.getId(), LabAccountService.TEAM_KEY + team.getId()).orElseThrow();
     }
 
     private List<Exec> execs(String action) {
@@ -199,18 +200,17 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
             assertThat(exec.command()).noneMatch(part -> part.contains(password)).contains("team");
         });
         assertThat(call(get("/api/lab-tracker/" + copy.getId()), token(ana)).andReturn().getResponse()
-                .getContentAsString()).contains("\"playerLogins\":true").doesNotContain(password);
+                .getContentAsString()).contains("\"teamLogin\":true").doesNotContain(password);
         assertNoPasswordLogged(password);
     }
 
     @Test
     void windowsNamesStayWithinTwentyCharacters() throws Exception {
-        LabTracker copy = vmCopy(red);
-        User longName = user(Role.MEMBER, red);
-        longName.setUsername("Analyst-" + "x".repeat(30));
-        longName = userRepository.save(longName);
+        Team longName = teamRepository.save(Team.builder().name("Analysts-" + "x".repeat(30)).build());
+        LabTracker copy = vmCopy(longName);
 
-        assertThat(labAccountService.ensure(copy, longName).username()).hasSizeLessThanOrEqualTo(20).startsWith("p-analyst-x");
+        assertThat(labAccountService.ensure(copy, user(Role.MEMBER, longName)).username())
+                .hasSizeLessThanOrEqualTo(20).startsWith("t-analysts-x");
     }
 
     @Test
@@ -264,48 +264,55 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
 
         assertThat(execs("add")).extracting(Exec::vmid).containsExactlyInAnyOrder(301, 302, 311, 312);
         assertThat(execs("add")).extracting(Exec::stdin).containsOnly(before.get("password").asText() + "\n");
-        assertThat(account(copy, ana).getGeneration()).isEqualTo(redeployed.currentGeneration());
+        assertThat(account(copy, red).getGeneration()).isEqualTo(redeployed.currentGeneration());
     }
 
     @Test
-    void aTeamMoveLocksTheLoginOnEveryVmAndMovingBackUnlocksIt() throws Exception {
+    void aMemberLeavingChangesThePasswordOnEveryVmAndEndsItsSessions() throws Exception {
         LabTracker redCopy = vmCopy(red);
         vmCopy(blue);
         User ana = user(Role.MEMBER, red);
-        String username = access(redCopy, token(ana)).get("username").asText();
+        User bob = user(Role.MEMBER, red);
+        JsonNode before = access(redCopy, token(ana));
+        String username = before.get("username").asText();
 
         userService.updateUserTeam(ana.getId(), blue.getId());
-        assertThat(execs("lock")).extracting(Exec::vmid).containsExactlyInAnyOrder(301, 302);
-        assertThat(execs("lock")).allSatisfy(exec -> {
+
+        String password = access(redCopy, token(bob)).get("password").asText();
+        assertThat(password).isNotEqualTo(before.get("password").asText());
+        assertThat(execs("add")).filteredOn(exec -> exec.stdin().equals(password + "\n")).extracting(Exec::vmid)
+                .containsExactlyInAnyOrder(301, 302);
+        assertThat(execs("kill")).extracting(Exec::vmid).containsExactlyInAnyOrder(301, 302);
+        assertThat(execs("kill")).allSatisfy(exec -> {
             assertThat(exec.username()).isEqualTo(username);
             assertThat(exec.stdin()).isNull();
         });
-        assertThat(account(redCopy, ana).getState()).isEqualTo(LabAccountState.LOCKED);
-
-        userService.updateUserTeam(ana.getId(), red.getId());
-        assertThat(account(redCopy, ana).getState()).isEqualTo(LabAccountState.ACTIVE);
-        assertThat(execs("add")).filteredOn(exec -> exec.username().equals(username)).hasSize(4);
+        call(get("/api/lab-tracker/" + redCopy.getId() + "/access"), token(ana)).andExpect(status().isForbidden());
+        assertNoPasswordLogged(password);
     }
 
     @Test
-    void aLockWaitingForABootingVmIsDoneByTheSweep() throws Exception {
+    void aNewPasswordWaitingForABootingVmIsMadeByTheSweep() throws Exception {
         LabTracker copy = vmCopy(red);
         User ana = user(Role.MEMBER, red);
+        User bob = user(Role.MEMBER, red);
         access(copy, token(ana));
         LabTracker booting = labTrackerRepository.findById(copy.getId()).orElseThrow();
         booting.getVms().get(1).setReady(false);
         labTrackerRepository.save(booting);
 
         userService.updateUserTeam(ana.getId(), blue.getId());
-        assertThat(execs("lock")).isEmpty();
-        assertThat(account(copy, ana).isApplied()).isFalse();
+        assertThat(execs("kill")).isEmpty();
+        assertThat(account(copy, red).isApplied()).isFalse();
 
         LabTracker booted = labTrackerRepository.findById(copy.getId()).orElseThrow();
         booted.getVms().get(1).setReady(true);
         labTrackerRepository.save(booted);
         labAccountService.sweep();
-        assertThat(execs("lock")).extracting(Exec::vmid).containsExactlyInAnyOrder(301, 302);
-        assertThat(account(copy, ana).isApplied()).isTrue();
+        String password = access(copy, token(bob)).get("password").asText();
+        assertThat(execs("add")).filteredOn(exec -> exec.stdin().equals(password + "\n")).extracting(Exec::vmid)
+                .containsExactlyInAnyOrder(301, 302);
+        assertThat(account(copy, red).isApplied()).isTrue();
     }
 
     @Test
@@ -326,9 +333,10 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
             assertThat(exec.stdin()).isEqualTo(password + "\n");
         });
 
+        user(Role.MEMBER, red);
         userService.updateUserTeam(ana.getId(), blue.getId());
-        assertThat(agentCalls).extracting(AgentCall::action).containsExactly("add", "lock");
-        assertThat(execs("lock")).extracting(Exec::vmid).containsExactly(401);
+        assertThat(agentCalls).extracting(AgentCall::action).containsExactly("add", "add", "kill");
+        assertThat(execs("kill")).extracting(Exec::vmid).containsExactly(401);
         assertNoPasswordLogged(password);
     }
 
@@ -354,6 +362,6 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
         String body = call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(ana))
                 .andExpect(status().isBadGateway()).andReturn().getResponse().getContentAsString();
         assertThat(body).contains("cwa-fs01").contains("no group team");
-        assertThat(account(copy, ana).isApplied()).isFalse();
+        assertThat(account(copy, red).isApplied()).isFalse();
     }
 }

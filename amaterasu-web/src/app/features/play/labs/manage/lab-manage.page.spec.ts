@@ -11,6 +11,7 @@ import { FakeAuthService } from '../../../../testing/fake-auth';
 import { AwardDialogComponent } from '../../../run/live/award-dialog.component';
 import { LabStatus } from '../../../../enums/lab-status.enum';
 import { PlayApiService } from '../../data/play-api.service';
+import { EnvironmentView } from '../../data/play.models';
 import { LabManageApi } from './lab-manage-api.service';
 import { LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, Submission, SubmissionPage } from './lab-manage.models';
 import { LabManagePage } from './lab-manage.page';
@@ -59,6 +60,7 @@ const questions: QuestionStats[] = [{ id: 'q1', title: 'Find the admin', categor
   wrongAnswers: [{ answer: 'admin', count: 3, players: 2, nearMiss: near.nearMiss }, { answer: 'root', count: 1, players: 1, nearMiss: null }] }];
 
 describe('LabManagePage', () => {
+  let environment: EnvironmentView | null = null;
   let fixture: ComponentFixture<LabManagePage>;
   let api: jasmine.SpyObj<LabManageApi>;
   let dialog: { open: jasmine.Spy };
@@ -87,7 +89,8 @@ describe('LabManagePage', () => {
     dialog = { open: jasmine.createSpy('open').and.returnValue({ afterClosed: () => of('Done') }) };
     socket = new Subject();
     confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['open']);
-    playApi = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy', 'environmentAction']);
+    playApi = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy', 'environmentAction', 'labEnvironment', 'startLab']);
+    playApi.labEnvironment.and.returnValue(of(environment));
     TestBed.configureTestingModule({
       imports: [LabManagePage],
       providers: [
@@ -128,6 +131,26 @@ describe('LabManagePage', () => {
     expect(el().textContent).toContain('3 / 4');
     expect(el().textContent).toContain('Find the admin');
     expect(el().querySelector('app-points-chart')).not.toBeNull();
+  });
+
+  it('puts the lab run controls beside the copies and starts the lab from there', async () => {
+    environment = {
+      labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null, tracker: null,
+      canControl: true, note: null, copiesRunning: 0, copies: [], ownedCopies: true, labState: 'STOPPED', labStartedAt: null,
+      labRun: { state: 'STOPPED', changedAt: null, changedBy: null, autoRun: true, opensAt: null, closesAt: null, prepareLeadMinutes: 10,
+        roster: null, prepare: null, choices: { teams: [], players: [] } },
+    };
+    try {
+      await create('FACILITATOR', undefined, { ...overview, environmentMode: 'PER_PLAYER' });
+      expect(playApi.labEnvironment).toHaveBeenCalledWith('r1');
+      expect(el().querySelector('app-lab-run .state')!.textContent).toContain('Not started');
+      playApi.startLab.and.returnValue(of({ successful: true, message: 'Lab started', environment: null }));
+      button('Start lab').click();
+      await settle();
+      expect(playApi.startLab).toHaveBeenCalledWith('r1', undefined);
+    } finally {
+      environment = null;
+    }
   });
 
   it('shows how long each running copy has, and why a paused one stopped', async () => {

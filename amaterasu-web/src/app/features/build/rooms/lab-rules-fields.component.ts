@@ -33,7 +33,16 @@ import { ClockMode, RulesDraft, rulesFrom } from './lab-rules';
             <span class="small muted">from when you save{{ closesPreview() ? ', until about ' + closesPreview() : '' }}</span>
           </div>
         }
-        <span class="help">Before it opens players see the lab but not its questions; once it closes answers are refused. Environments keep running either way.</span>
+        <span class="help">Before it opens players see the lab but not its questions; once it closes answers are refused.</span>
+      </div>
+      <div class="form-grid run-fields">
+        <label class="check auto-run"><input type="checkbox" [checked]="value().autoRun" (change)="patch({ autoRun: checked($event) })">
+          Start the lab at opens-at and stop it at closes-at</label>
+        <label class="field"><span class="label">Prepare the saved roster this many minutes before it opens</span>
+          <input class="input num prepare-lead" type="number" min="0" max="240" step="1" [value]="value().prepareLead ?? ''"
+                 [disabled]="!value().autoRun" (input)="patch({ prepareLead: count($event) })">
+          <span class="help">Copies for the lab's saved roster start this early, so they are ready when it opens. 0 to 240.</span>
+        </label>
       </div>
       <div class="form-grid">
         <label class="field"><span class="label">Freeze the scoreboard at</span>
@@ -54,6 +63,7 @@ import { ClockMode, RulesDraft, rulesFrom } from './lab-rules';
     .duration { align-items: center; }
     .duration .field { width: 96px; }
     .duration select { width: auto; }
+    .run-fields { align-items: start; }
   `,
 })
 export class LabRulesFieldsComponent {
@@ -72,6 +82,10 @@ export class LabRulesFieldsComponent {
 
   protected patch(change: Partial<RulesDraft>): void {
     this.value.update(current => ({ ...current, ...change }));
+  }
+
+  protected checked(event: Event): boolean {
+    return (event.target as HTMLInputElement).checked;
   }
 
   protected text(event: Event): string {

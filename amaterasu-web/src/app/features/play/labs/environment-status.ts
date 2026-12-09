@@ -45,8 +45,8 @@ function isCopy(target: string, labId: string, tracker: LabTracker): boolean {
 
 /**
  * A live tracker change applied to a lab's environment: the viewer's copy and, for those who run the
- * lab, its list of copies. The viewer's copy is the shared one, their team's, the Solo copy when
- * they have no team, or their own in a per-player lab. Returns the same object when the change is not for it.
+ * lab, its list of copies. The viewer's copy is the shared one, their team's, or their own when they
+ * have no team. Returns the same object when the change is not for it.
  */
 export function withTrackerChange(
   environment: EnvironmentView,
@@ -69,8 +69,7 @@ export function withTrackerChange(
       : { ...copy, trackerId: tracker.id ?? null, tracker, status: environmentStatus(tracker) };
   });
 
-  const own = environment.mode === 'SHARED' ? 'shared' : environment.mode === 'PER_PLAYER' ? `player:${userId ?? ''}`
-    : teamId ? `team:${teamId}` : 'solo';
+  const own = environment.mode === 'SHARED' ? 'shared' : teamId ? `team:${teamId}` : `player:${userId ?? ''}`;
   const same = !!environment.trackerId && environment.trackerId === tracker.id;
   const fresh = !environment.trackerId && isCopy(own, labId, tracker);
   let next: EnvironmentView = changed ? { ...environment, copies } : environment;

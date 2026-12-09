@@ -5,7 +5,6 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.LabTeamMember;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
-import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.LabTeamMemberRepository;
@@ -104,9 +103,9 @@ public class TeamResolver {
     }
 
     /**
-     * Whether the user works in a team or solo copy: some per-team lab running its environment
-     * resolves them to it. A copy no lab runs falls back to the site team that owns it. A player's own
-     * copy is only theirs.
+     * Whether the user works in a team or player copy: some lab with a copy per team or player running its environment
+     * resolves them to it (their team's, or their own while they have no team there). A copy no lab runs falls back
+     * to the site team that owns it, or the player who does.
      */
     public boolean worksIn(User user, LabTracker tracker) {
         return worksIn(user, tracker, room -> true);
@@ -118,19 +117,15 @@ public class TeamResolver {
             return false;
         }
         String environmentId = tracker.getLabStarted() != null ? tracker.getLabStarted().getId() : null;
+        List<Room> rooms = environmentId == null ? List.of() : roomRepository.findAll().stream()
+                .filter(room -> room.effectiveMode().ownsCopies() && environmentId.equals(room.getEnvironmentId()))
+                .toList();
         if (tracker.isPlayerCopy()) {
             if (!tracker.getOwnerUserId().equals(user.getId())) {
                 return false;
             }
-            List<Room> playerRooms = environmentId == null ? List.of() : roomRepository.findAll().stream()
-                    .filter(room -> room.effectiveMode() == EnvironmentMode.PER_PLAYER && environmentId.equals(room.getEnvironmentId()))
-                    .toList();
-            return playerRooms.isEmpty() || playerRooms.stream().anyMatch(counts);
+            return rooms.isEmpty() || rooms.stream().filter(counts).anyMatch(room -> teamOf(room, user) == null);
         }
-        List<Room> rooms = environmentId == null ? List.of() : roomRepository.findAll().stream()
-                .filter(room -> room.effectiveMode() == EnvironmentMode.PER_TEAM
-                        && environmentId.equals(room.getEnvironmentId()))
-                .toList();
         if (rooms.isEmpty()) {
             Team owner = tracker.getLabOwner();
             if (tracker.isSolo()) {
@@ -146,10 +141,10 @@ public class TeamResolver {
         return rooms.stream().filter(counts).anyMatch(room -> owns(tracker, teamOf(room, user)));
     }
 
-    /** Whether the copy is the one a player on this team (or none) uses. */
+    /** Whether the copy is the team's own. The old solo copy is nobody's now: players without a team get their own. */
     public static boolean owns(LabTracker tracker, Team team) {
         if (tracker.isSolo()) {
-            return team == null;
+            return false;
         }
         return team != null && tracker.getLabOwner() != null && Objects.equals(team.getId(), tracker.getLabOwner().getId());
     }

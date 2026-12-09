@@ -4,6 +4,10 @@ import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabRunState;
+import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.repositories.ctf.CTFEntityRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
@@ -51,6 +55,7 @@ public class DataMigrations implements ApplicationRunner {
     private final CTFEntityRepository ctfEntityRepository;
     private final RoomRepository roomRepository;
     private final LabRepository labRepository;
+    private final LabTrackerRepository labTrackerRepository;
     private final JdbcTemplate jdbc;
     private final PlatformTransactionManager transactionManager;
 
@@ -67,6 +72,8 @@ public class DataMigrations implements ApplicationRunner {
             siteTeamsForExistingLabs();
             orderExistingChallenges();
             mergeRoomsAndLabs();
+            runStateForExistingLabs();
+            targetsForWaitingPlayers();
         });
     }
 
@@ -85,6 +92,64 @@ public class DataMigrations implements ApplicationRunner {
                 .executeUpdate();
         if (updated > 0) {
             log.info("Marked {} existing labs as published", updated);
+        }
+    }
+
+    /**
+     * Labs from before staff started them: running when a copy is up, else stopped. Opening and closing times already
+     * past count as acted on, so the schedule does not start or stop them now.
+     */
+    public void runStateForExistingLabs() {
+        java.time.Instant now = java.time.Instant.now();
+        int filled = 0;
+        for (Room room : roomRepository.findAll()) {
+            if (room.getLabState() != null) {
+                continue;
+            }
+            boolean up = room.getEnvironment() != null && copiesOf(room).stream()
+                    .anyMatch(tracker -> tracker.getLabStatus() == LabStatus.ACTIVE || tracker.getLabStatus() == LabStatus.DEGRADED);
+            room.setLabState(up ? LabRunState.RUNNING : LabRunState.STOPPED);
+            if (up) {
+                room.setLabStartedAt(now);
+                room.setLabStateAt(now);
+            }
+            if (room.getAutoRun() == null) {
+                room.setAutoRun(true);
+            }
+            if (room.getPrepareLeadMinutes() == null) {
+                room.setPrepareLeadMinutes(Room.DEFAULT_PREPARE_LEAD_MINUTES);
+            }
+            if (room.getOpensAt() != null && !now.isBefore(room.getOpensAt())) {
+                room.setAutoStartedFor(room.getOpensAt());
+                room.setPreparedFor(room.getOpensAt());
+            }
+            if (room.getClosesAt() != null && !now.isBefore(room.getClosesAt())) {
+                room.setAutoStoppedFor(room.getClosesAt());
+            }
+            roomRepository.save(room);
+            filled++;
+        }
+        if (filled > 0) {
+            log.info("Set the run state of {} existing labs", filled);
+        }
+    }
+
+    private List<LabTracker> copiesOf(Room room) {
+        if (room.effectiveMode() == EnvironmentMode.SHARED) {
+            return labTrackerRepository.findByRoomId(room.getId());
+        }
+        return room.effectiveMode().ownsCopies()
+                ? labTrackerRepository.findByLabStarted(room.getEnvironment()).stream().filter(tracker -> !tracker.isShared()).toList()
+                : List.of();
+    }
+
+    /** Places in line from before team copies queued were all for the player's own copy. */
+    void targetsForWaitingPlayers() {
+        int updated = entityManager.createQuery(
+                        "UPDATE PlayerCopyWait w SET w.target = CONCAT('player:', w.userId) WHERE w.target IS NULL")
+                .executeUpdate();
+        if (updated > 0) {
+            log.info("Named the copy of {} places in line", updated);
         }
     }
 

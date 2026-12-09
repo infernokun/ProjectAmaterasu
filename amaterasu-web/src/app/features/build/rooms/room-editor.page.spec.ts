@@ -116,18 +116,23 @@ describe('RoomEditorPage', () => {
     }));
   });
 
-  it('offers an own copy per player with a limit on how many run at once', async () => {
+  const modeButtons = () => [...el().querySelectorAll<HTMLButtonElement>('.env-field .seg button')];
+
+  it('offers one owned-copies option with a limit on how many copies run at once', async () => {
     goTo('environment');
+    expect(modeButtons().map(b => b.textContent!.trim())).toEqual(['No environment', 'Shared', 'Own copy per team or player']);
     expect(el().querySelector('.copy-limit')).toBeNull();
-    const perPlayer = [...el().querySelectorAll<HTMLButtonElement>('.env-field .seg button')].find(b => b.textContent!.trim() === 'Own copy per player')!;
-    perPlayer.click();
+    modeButtons().find(b => b.textContent!.trim() === 'Own copy per team or player')!.click();
     fixture.detectChanges();
-    expect(el().querySelector('.env-field .help')!.textContent).toContain('30 idle minutes');
+    expect(el().querySelector('.env-field .help')!.textContent).toContain("their team's copy");
     const select = el().querySelector<HTMLSelectElement>('.env-pick')!;
     select.value = 'lab1';
     select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
     const limit = el().querySelector<HTMLInputElement>('.copy-limit')!;
     expect(limit.getAttribute('aria-describedby')).toBe('copy-limit-help');
+    expect(el().querySelector('.copy-limit-field .label')!.textContent).toContain('Copies running at once');
+    expect(el().querySelector('#copy-limit-help')!.textContent).toContain("A team's copy counts once");
     limit.value = '0';
     limit.dispatchEvent(new Event('input'));
     fixture.detectChanges();
@@ -143,8 +148,56 @@ describe('RoomEditorPage', () => {
     save().click();
     await fixture.whenStable();
     expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({
-      environmentMode: 'PER_PLAYER', environmentId: 'lab1', maxPlayerCopies: 8,
+      environmentMode: 'PER_PLAYER', environmentId: 'lab1', maxPlayerCopies: 8, autoRun: true, prepareLeadMinutes: 10,
     }));
+  });
+
+  it('shows a lab stored as one copy per team as the owned-copies option, and keeps it', async () => {
+    api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
+      scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'PER_TEAM' as const, environmentId: 'lab1',
+      teamCredit: 'SEE_TEAMMATES' as const, published: true, maxPlayerCopies: 4 }));
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [RoomEditorPage],
+      providers: [
+        provideRouter([]),
+        { provide: AuthService, useValue: auth },
+        { provide: AuthoringService, useValue: api },
+        { provide: RoomsStore, useValue: { load: jasmine.createSpy('load') } },
+      ],
+    });
+    fixture = TestBed.createComponent(RoomEditorPage);
+    fixture.componentRef.setInput('roomId', 'r1');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise(resolve => setTimeout(resolve));
+    fixture.detectChanges();
+    goTo('environment');
+    const on = modeButtons().filter(b => b.classList.contains('on')).map(b => b.textContent!.trim());
+    expect(on).toEqual(['Own copy per team or player']);
+    expect(el().querySelector<HTMLInputElement>('.copy-limit')!.value).toBe('4');
+    modeButtons().find(b => b.textContent!.trim() === 'Own copy per team or player')!.click();
+    fixture.detectChanges();
+    expect([...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')).toBeUndefined();
+  });
+
+  it('sends whether the lab starts and stops itself, and how early the roster is prepared', async () => {
+    goTo('teams');
+    const auto = el().querySelector<HTMLInputElement>('.auto-run input')!;
+    expect(auto.checked).toBeTrue();
+    expect(el().querySelector('.auto-run')!.textContent).toContain('Start the lab at opens-at and stop it at closes-at');
+    const lead = el().querySelector<HTMLInputElement>('.prepare-lead')!;
+    expect(lead.value).toBe('10');
+    lead.value = '30';
+    lead.dispatchEvent(new Event('input'));
+    auto.click();
+    fixture.detectChanges();
+    api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
+      scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null,
+      teamCredit: 'SEE_TEAMMATES' as const, published: true, autoRun: false, prepareLeadMinutes: 30 }));
+    [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!.click();
+    await fixture.whenStable();
+    expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({ autoRun: false, prepareLeadMinutes: 30 }));
   });
 
   const saveLab = async (adminScenario = '') => {

@@ -130,6 +130,12 @@ public class LabTracker extends StoredObject {
         return PlayerLogins.on(this);
     }
 
+    /** Whether a team's members share one managed login on this copy (staff keep the shared login). */
+    @JsonProperty(value = "teamLogin", access = JsonProperty.Access.READ_ONLY)
+    public boolean teamLogin() {
+        return PlayerLogins.team(this);
+    }
+
     @JsonIgnore
     public boolean isShared() {
         return roomId != null;
@@ -138,6 +144,12 @@ public class LabTracker extends StoredObject {
     @JsonIgnore
     public boolean isPlayerCopy() {
         return !isShared() && ownerUserId != null;
+    }
+
+    /** A team's own copy, shared by its members. */
+    @JsonIgnore
+    public boolean isTeamCopy() {
+        return !isShared() && !isSolo() && ownerUserId == null && labOwner != null;
     }
 
     @JsonIgnore

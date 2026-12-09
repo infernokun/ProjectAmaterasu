@@ -219,22 +219,23 @@ class LabTeamsIntegrationTest extends IntegrationSupport {
         JsonNode anaEnv = data(call(get("/api/room/" + room.getId() + "/environment"), token(ana)).andExpect(status().isOk()).andReturn());
         assertThat(anaEnv.get("trackerId").asText()).isEqualTo(owlsCopy.getId());
         assertThat(anaEnv.get("copyLabel").asText()).isEqualTo("Owls's copy");
-        // Ben is on Ana's site team but on no team in this lab: the solo copy
+        // Ben is on Ana's site team but on no team in this lab: a copy of his own, none yet
         JsonNode benEnv = data(call(get("/api/room/" + room.getId() + "/environment"), token(ben)).andExpect(status().isOk()).andReturn());
-        assertThat(benEnv.get("trackerId").asText()).isEqualTo(solo.getId());
-        assertThat(benEnv.get("copyLabel").asText()).isEqualTo("Solo copy");
+        assertThat(benEnv.get("trackerId").isNull()).isTrue();
+        assertThat(benEnv.get("copyLabel").asText()).isEqualTo("Your copy");
 
         call(get("/api/lab-tracker/" + owlsCopy.getId()), token(ana)).andExpect(status().isOk());
         call(get("/api/lab-tracker/" + owlsCopy.getId()), token(ben)).andExpect(status().isForbidden());
-        call(get("/api/lab-tracker/" + solo.getId()), token(ben)).andExpect(status().isOk());
-        call(get("/api/lab-tracker/" + solo.getId()), token(cal)).andExpect(status().isOk());
+        // The old solo copy is nobody's now
+        call(get("/api/lab-tracker/" + solo.getId()), token(ben)).andExpect(status().isForbidden());
+        call(get("/api/lab-tracker/" + solo.getId()), token(cal)).andExpect(status().isForbidden());
         call(get("/api/lab-tracker/" + solo.getId()), token(ana)).andExpect(status().isForbidden());
         // The site team's copy is not what anyone uses in this lab
         call(get("/api/lab-tracker/" + siteCopy.getId()), token(ben)).andExpect(status().isForbidden());
         // Live updates follow the same rule
         assertThat(teamResolver.worksIn(ana, owlsCopy)).isTrue();
         assertThat(teamResolver.worksIn(ben, owlsCopy)).isFalse();
-        assertThat(teamResolver.worksIn(ben, solo)).isTrue();
+        assertThat(teamResolver.worksIn(ben, solo)).isFalse();
         assertThat(teamResolver.worksIn(ana, solo)).isFalse();
         assertThat(teamResolver.members(owls)).extracting(User::getId).containsExactly(ana.getId());
 

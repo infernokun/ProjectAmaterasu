@@ -78,7 +78,7 @@ public class TerminalController extends BaseController {
         }
 
         // The container half's own logins; VM-only logins leave the bastion container on its shared one
-        String user = runner ? null : PlayerLogins.docker(tracker)
+        String user = runner ? null : PlayerLogins.docker(tracker) && labAccountService.appliesTo(tracker)
                 ? labAccountService.ensure(tracker, currentUser.user()).username() : loginUser(tracker);
         if (!runner && user == null) {
             return unavailable(HttpStatus.CONFLICT, "The bastion's login is not known yet. Refresh the lab and try again.");
