@@ -20,6 +20,13 @@ services:
       AGENT_BASTION_PORTS: ${AGENT_BASTION_PORTS:-22000-22999}
       AGENT_TLS_SANS: ${AGENT_TLS_SANS:-}
       AGENT_VXLAN_PEERS: ${AGENT_VXLAN_PEERS:-}
+      # Every lab container's limits (API.md#resource-limits): defaults, and the most a lab may set
+      AGENT_DEFAULT_MEM: ${AGENT_DEFAULT_MEM:-512m}
+      AGENT_DEFAULT_PIDS: ${AGENT_DEFAULT_PIDS:-256}
+      AGENT_DEFAULT_CPUS: ${AGENT_DEFAULT_CPUS:-1.0}
+      AGENT_MAX_MEM: ${AGENT_MAX_MEM:-4g}
+      AGENT_MAX_PIDS: ${AGENT_MAX_PIDS:-4096}
+      AGENT_MAX_CPUS: ${AGENT_MAX_CPUS:-4}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path on both sides: bind sources are host paths the daemon resolves

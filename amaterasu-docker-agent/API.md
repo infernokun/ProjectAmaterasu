@@ -134,8 +134,11 @@ Checks a compose file the way `PUT /v1/labs/{project}` would, without creating a
 
 ```json
 {"valid": true, "errors": [], "warnings": ["service web: ports dropped; only the agent publishes ports"],
- "images": ["nginx:1.27-alpine"], "missingImages": []}
+ "images": ["nginx:1.27-alpine"], "missingImages": [],
+ "limits": {"web": {"memory": 536870912, "memorySwap": 536870912, "pids": 256, "cpus": 1.0}}}
 ```
+
+`limits` is each service's [resource limits](#resource-limits) after defaults (bytes, processes, CPUs).
 
 `valid` is false when the policy or `docker compose config` rejects the file; missing images are
 reported but do not make it invalid (they can be loaded later). Always `200` for a well-formed request.
@@ -182,7 +185,8 @@ Creates or replaces a copy's files. Does not start anything; call `up` next.
 - `segments` (optional): networks of this copy to stretch to Proxmox hosts over VXLAN, see
   [shared segments](#shared-segments).
 
-`200` with the same body as `GET /v1/labs/{project}` plus `warnings`. Replacing a running copy rewrites
+`200` with the same body as `GET /v1/labs/{project}` plus `warnings` and `limits` (per service, as in
+[validate](#post-v1composevalidate)). Replacing a running copy rewrites
 its files only; the running containers change at the next `up`. Images are not checked here.
 
 ### `POST /v1/labs/{project}/up`
@@ -220,7 +224,8 @@ Status. `404` when the agent knows nothing of the project.
   "services": [
     {"name": "3f6c…-web-1", "id": "9d2e…", "state": "running", "service": "web", "image": "nginx:1.27-alpine",
      "ports": ["80/tcp"], "volumes": [{"hostVolume": "/var/lib/amaterasu-agent/labs/3f6c…/files/site", "containerVolume": "/usr/share/nginx/html"}],
-     "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"], "health": null}
+     "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"], "health": null,
+     "limits": {"memory": 536870912, "memorySwap": 536870912, "pids": 256, "cpus": 1.0}}
   ],
   "bastion": {"service": "bastion", "address": "192.168.20.11", "port": 22004, "labSubnets": ["10.200.3.0/24"]},
   "segments": [{"network": "corp", "vni": 20001, "peers": ["192.168.10.11"], "device": "amvx3f0c1d2e4a", "bridge": "amlab9b1e0c55d2", "up": true}],
@@ -233,7 +238,8 @@ Status. `404` when the agent knows nothing of the project.
 - `services` has the shape of the Amaterasu API's `DockerServiceInfo` (`name`, `state`, `service`,
   `image`, `ports`, `volumes`, `ipAddresses`, `networks`), plus `health` (`healthy`, `unhealthy`,
   `starting` or `null`) and `id`, the full container id; a new id means the container was recreated
-  (accounts made in it are gone).
+  (accounts made in it are gone). `limits` is what the container really runs with, from `docker inspect`
+  (`memory`/`memorySwap` in bytes, `pids`, `cpus`; `null` for unlimited).
 - `state`: `created` (files only, never started), `running` (all running), `partial` (some running),
   `stopped` (containers exist, none running), `missing` (files but no containers after a start).
 
@@ -405,6 +411,27 @@ Like checks, it does not take the copy's lock.
 - Every network's host bridge is named `amlab` and ten hex digits of a hash of project and network
   (`com.docker.network.bridge.name`), so the [host rules](#isolation) match every copy.
 - The bastion service gets its port, its credentials and the access network (below).
+- Every service gets the default [resource limits](#resource-limits) it does not set itself.
+
+## Resource limits
+
+Every lab container gets a memory, process and CPU limit, so one player's fork bomb or memory hog stays
+inside its own container and cannot starve the host or the other copies.
+
+| Limit | Default | Maximum | Compose keys |
+| ----- | ------- | ------- | ------------ |
+| Memory | `AGENT_DEFAULT_MEM` `512m` | `AGENT_MAX_MEM` `4g` | `mem_limit`, `deploy.resources.limits.memory`, `memswap_limit` |
+| Processes | `AGENT_DEFAULT_PIDS` `256` | `AGENT_MAX_PIDS` `4096` | `pids_limit`, `deploy.resources.limits.pids` |
+| CPUs | `AGENT_DEFAULT_CPUS` `1.0` | `AGENT_MAX_CPUS` `4` | `cpus`, `deploy.resources.limits.cpus`, `cpu_quota`/`cpu_period` |
+
+- A service that sets none of a limit's keys gets the default. `memswap_limit` defaults to the memory
+  limit: no swap on top.
+- A lab may set its own, up to the maximum. A value over the maximum, or an unlimited one (`-1`, `0`), is
+  a [policy violation](#compose-policy) and the file is refused; nothing is cut down quietly.
+- A service with `deploy.resources.limits` gets its defaults there instead of in the short keys, since
+  Compose refuses the two when they differ. One with `cpu_quota` or `cpu_period` keeps them and gets no
+  `cpus` (Docker refuses both); `cpu_period` alone gets a `cpu_quota` of the default CPUs.
+- Defaults over their maximum stop the agent at start.
 
 ## Compose policy
 
@@ -432,6 +459,7 @@ listed in `details`; the file is refused as a whole.
 | `ipam` subnets that overlap `AGENT_RESERVED_SUBNETS` (default `192.168.10.0/24,192.168.20.0/24`) | The event's management and player networks |
 | `labels` that set `amaterasu.managed` or `amaterasu.tracker` | Reserved for the agent |
 | A service without `image` | Nothing to run |
+| A [resource limit](#resource-limits) over `AGENT_MAX_MEM`, `AGENT_MAX_PIDS` or `AGENT_MAX_CPUS`, or unlimited | One copy could starve the host |
 
 Not refused, worth knowing: `cap_add` within the allowlist, `sysctls` (Docker only allows namespaced
 ones), `tmpfs`, named volumes, fixed `ipam` subnets outside the reserved ranges (two copies of a lab with a
@@ -575,3 +603,5 @@ a VXLAN port to the copy's bridge for that network, so containers and VMs are on
 | `AGENT_RESERVED_SUBNETS` | `192.168.10.0/24,192.168.20.0/24` | |
 | `AGENT_UP_TIMEOUT` / `AGENT_DOWN_TIMEOUT` / `AGENT_CMD_TIMEOUT` / `AGENT_LOAD_TIMEOUT` | `300` / `180` / `60` / `1800` | Seconds |
 | `AGENT_MAX_JSON_MB` | `64` | |
+| `AGENT_DEFAULT_MEM` / `AGENT_DEFAULT_PIDS` / `AGENT_DEFAULT_CPUS` | `512m` / `256` / `1.0` | [Resource limits](#resource-limits) for a service that sets none |
+| `AGENT_MAX_MEM` / `AGENT_MAX_PIDS` / `AGENT_MAX_CPUS` | `4g` / `4096` / `4` | The most a lab may set; more is refused |

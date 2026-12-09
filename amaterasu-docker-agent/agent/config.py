@@ -4,6 +4,8 @@ import ipaddress
 import os
 from dataclasses import dataclass, field
 
+from .limits import format_bytes, parse_bytes
+
 DEFAULT_RESERVED = "192.168.10.0/24,192.168.20.0/24"
 
 
@@ -23,6 +25,42 @@ def _ports(value):
     if not (1 <= low <= high <= 65535):
         raise ValueError(f"AGENT_BASTION_PORTS must be LOW-HIGH within 1-65535, got {value!r}")
     return low, high
+
+
+def _size(env, key, default):
+    value = env.get(key) or default
+    size = parse_bytes(value)
+    if not size or size <= 0:
+        raise ValueError(f"{key} must be a size like 512m or 4g, got {value!r}")
+    return size
+
+
+def _positive(env, key, default, kind):
+    value = env.get(key) or default
+    try:
+        number = kind(value)
+    except ValueError:
+        number = 0
+    if number <= 0:
+        raise ValueError(f"{key} must be a positive number, got {value!r}")
+    return number
+
+
+def _limits(env):
+    limits = {
+        "default_mem": _size(env, "AGENT_DEFAULT_MEM", "512m"),
+        "default_pids": _positive(env, "AGENT_DEFAULT_PIDS", "256", int),
+        "default_cpus": _positive(env, "AGENT_DEFAULT_CPUS", "1.0", float),
+        "max_mem": _size(env, "AGENT_MAX_MEM", "4g"),
+        "max_pids": _positive(env, "AGENT_MAX_PIDS", "4096", int),
+        "max_cpus": _positive(env, "AGENT_MAX_CPUS", "4", float),
+    }
+    for name in ("mem", "pids", "cpus"):
+        if limits[f"default_{name}"] > limits[f"max_{name}"]:
+            shown = format_bytes if name == "mem" else str
+            raise ValueError(f"AGENT_DEFAULT_{name.upper()} {shown(limits[f'default_{name}'])} is over "
+                             f"AGENT_MAX_{name.upper()} {shown(limits[f'max_{name}'])}")
+    return limits
 
 
 @dataclass
@@ -54,6 +92,13 @@ class Config:
     vxlan_peers: list = field(default_factory=list)
     vxlan_local: str | None = None
     vxlan_port: int = 4789
+    # Every lab container's limits: defaults for what a lab leaves out, maxima for what it sets
+    default_mem: int = 512 << 20
+    default_pids: int = 256
+    default_cpus: float = 1.0
+    max_mem: int = 4 << 30
+    max_pids: int = 4096
+    max_cpus: float = 4.0
     revision: str = "unknown"
 
     @property
@@ -105,5 +150,6 @@ class Config:
             vxlan_peers=peers,
             vxlan_local=local,
             vxlan_port=int(env.get("AGENT_VXLAN_PORT", "4789")),
+            **_limits(env),
             revision=env.get("GIT_SHA", "unknown"),
         )

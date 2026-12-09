@@ -59,10 +59,12 @@ class StatusShapeTest(unittest.TestCase):
                        "ExposedPorts": {"80/tcp": {}}},
             "NetworkSettings": {"Networks": {"p1_default": {"IPAddress": "10.200.0.2"}}},
             "Mounts": [{"Source": "/d/files/site", "Destination": "/srv"}],
+            "HostConfig": {"Memory": 536870912, "MemorySwap": 536870912, "PidsLimit": 256, "NanoCpus": 1000000000},
         }
         self.assertEqual([{"name": "p1-web-1", "id": "c0ffee", "state": "running", "service": "web", "image": "nginx:1",
                            "ports": ["80/tcp"], "volumes": [{"hostVolume": "/d/files/site", "containerVolume": "/srv"}],
-                           "ipAddresses": ["10.200.0.2"], "networks": ["p1_default"], "health": "healthy"}],
+                           "ipAddresses": ["10.200.0.2"], "networks": ["p1_default"], "health": "healthy",
+                           "limits": {"memory": 536870912, "memorySwap": 536870912, "pids": 256, "cpus": 1.0}}],
                          parse_inspect([container]))
 
     def test_states(self):
