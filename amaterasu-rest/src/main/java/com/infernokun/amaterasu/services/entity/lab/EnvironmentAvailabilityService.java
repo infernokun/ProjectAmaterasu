@@ -93,13 +93,14 @@ public class EnvironmentAvailabilityService {
     private final Map<String, List<Reservation>> reservations = new HashMap<>();
 
     /**
-     * A node's templates by VMID with their configured memory, and each running VM's memory in use (mem) and
-     * what it may still claim (maxmem - mem), all in bytes; or why they could not be read.
+     * A node's templates by VMID with their configured memory, and each running VM's memory in use (mem), what it
+     * may still claim (maxmem - mem) and what its process holds on the host (memhost, else maxmem), all in bytes;
+     * or why they could not be read.
      */
     record Templates(Map<Integer, String> byId, Map<Integer, Long> memory, Map<Integer, Long> used,
-                     Map<Integer, Long> unclaimed, String problem, Instant readAt) {
+                     Map<Integer, Long> unclaimed, Map<Integer, Long> onHost, String problem, Instant readAt) {
         Templates(Map<Integer, String> byId, String problem, Instant readAt) {
-            this(byId, Map.of(), Map.of(), Map.of(), problem, readAt);
+            this(byId, Map.of(), Map.of(), Map.of(), Map.of(), problem, readAt);
         }
     }
 
@@ -125,7 +126,7 @@ public class EnvironmentAvailabilityService {
 
     /**
      * What a copy torn down for a rebuild still counts on its server, for the start that brings it back there only:
-     * what its server's stats count (its VMs' memory in use on a node, its Compose need on a host) until they are read
+     * what its server's stats count (its VMs' memory on the host on a node, its Compose need on a host) until they are read
      * after the teardown, its VMs' unclaimed memory while the node still lists them, and its own start's hold.
      */
     public static final class Credit {
@@ -266,7 +267,8 @@ public class EnvironmentAvailabilityService {
 
     /**
      * What a copy about to be torn down for a rebuild counts on its server. Read before the teardown: on a node its
-     * VMs' memory in use comes from the node's VM list.
+     * VMs' memory on the host comes from the node's VM list. Not their mem: with a balloon driver that is the
+     * guest's own figure, often half of what the node's available memory lost to them.
      */
     public Credit credit(Lab environment, RemoteServer server, LabTracker tracker) {
         Set<Integer> vmIds = tracker != null && tracker.getVms() != null
@@ -275,7 +277,7 @@ public class EnvironmentAvailabilityService {
         if (server.getServerType() == ServerType.PROXMOX) {
             Templates found = online(server) ? templates(server) : null;
             if (found != null && found.problem() == null) {
-                statsGb = vmIds.stream().mapToLong(vmid -> found.used().getOrDefault(vmid, 0L)).sum() / GIB;
+                statsGb = vmIds.stream().mapToLong(vmid -> found.onHost().getOrDefault(vmid, 0L)).sum() / GIB;
             }
         } else if (environment.getLabType() == LabType.DOCKER_COMPOSE && EnvironmentStatuses.isUp(tracker)) {
             // A paused copy's containers are stopped and use nothing
@@ -681,6 +683,7 @@ public class EnvironmentAvailabilityService {
             Map<Integer, Long> memory = new HashMap<>();
             Map<Integer, Long> used = new HashMap<>();
             Map<Integer, Long> unclaimed = new HashMap<>();
+            Map<Integer, Long> onHost = new HashMap<>();
             List<ProxmoxVM> listed = outside != null
                     ? outside.execute(status -> proxmoxService.getVMs(server))
                     : proxmoxService.getVMs(server);
@@ -691,9 +694,11 @@ public class EnvironmentAvailabilityService {
                 } else if ("running".equals(vm.getStatus())) {
                     used.put(vm.getVmid(), vm.getMem());
                     unclaimed.put(vm.getVmid(), Math.max(0, vm.getMaxmem() - vm.getMem()));
+                    // Without memhost, at most what it is configured for
+                    onHost.put(vm.getVmid(), vm.getMemhost() > 0 ? vm.getMemhost() : vm.getMaxmem());
                 }
             }
-            read = new Templates(byId, memory, used, unclaimed, null, now);
+            read = new Templates(byId, memory, used, unclaimed, onHost, null, now);
         } catch (RuntimeException e) {
             LOGGER.warn("Could not read the templates on {}: {}", server.getName(), e.getMessage());
             read = new Templates(Map.of(), e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), now);

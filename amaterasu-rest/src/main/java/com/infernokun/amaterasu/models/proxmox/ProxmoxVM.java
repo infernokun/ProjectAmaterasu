@@ -25,6 +25,8 @@ public class ProxmoxVM {
     private long uptime;
     private long mem;
     private long maxmem;
+    /** What the VM's process uses on the host (PVE 9); 0 when not reported. mem is the guest's own figure. */
+    private long memhost;
     private double cpu;
     private int cpus;
     @JsonProperty("template")
@@ -63,6 +65,7 @@ public class ProxmoxVM {
         this.uptime = proxmoxVM.uptime;
         this.mem = proxmoxVM.mem;
         this.maxmem = proxmoxVM.maxmem;
+        this.memhost = proxmoxVM.memhost;
         this.cpu = proxmoxVM.cpu;
         this.cpus = proxmoxVM.cpus;
         this.template = proxmoxVM.template;
