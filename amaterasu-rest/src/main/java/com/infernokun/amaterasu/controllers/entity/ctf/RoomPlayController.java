@@ -90,6 +90,14 @@ public class RoomPlayController {
                 "Environment stopped", "The environment did not stop");
     }
 
+    /** Destroys a copy and brings it back fresh on the same server; scores are kept. */
+    @PostMapping("/{roomId}/environment/rebuild")
+    public ResponseEntity<ApiResponse<EnvironmentActionResult>> rebuild(@PathVariable String roomId,
+                                                                        @RequestBody(required = false) CopyRequest request) {
+        return acted(roomId, labEnvironmentService.rebuild(runnable(roomId), target(request)),
+                "Copy rebuilt", "The copy was not rebuilt");
+    }
+
     private Room runnable(String roomId) {
         Room room = roomService.findByRoomId(roomId);
         currentUser.requireCanRun(room);

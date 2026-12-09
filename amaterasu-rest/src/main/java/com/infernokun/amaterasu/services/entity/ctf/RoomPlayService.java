@@ -419,7 +419,8 @@ public class RoomPlayService {
                 challenge.getDifficultyLevel() != null ? challenge.getDifficultyLevel().name() : null,
                 value(challenge.getPoints()),
                 challenge.getAuthor(),
-                challenge.getMaxAttempts(),
+                // Extra attempts staff gave this player count as their limit
+                CTFEntityAnswer.attemptLimit(challenge.getMaxAttempts(), answer != null ? answer.getExtraAttempts() : null),
                 solves,
                 state,
                 toInstant(challenge.getReleaseDate()),

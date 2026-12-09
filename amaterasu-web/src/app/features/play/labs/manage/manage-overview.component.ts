@@ -3,12 +3,14 @@ import { firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../../core/http-error';
 import { ago } from '../../../../shared/format';
 import { EmptyStateComponent } from '../../../../shared/ui/empty-state.component';
+import { IconComponent } from '../../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { ChartSeries, PointsChartComponent } from '../../scoreboard/points-chart.component';
 import { LabTracker } from '../../../../models/lab/lab-tracker.model';
 import { CopyLifetimeComponent } from '../copy-lifetime.component';
 import { ENVIRONMENT_STATUS_META } from '../environment-status';
 import { LabManageApi } from './lab-manage-api.service';
+import { EnvironmentCopy } from '../../data/play.models';
 import { ManageOverview } from './lab-manage.models';
 import { ManageActions } from './manage-actions.service';
 
@@ -18,7 +20,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
 @Component({
   selector: 'app-manage-overview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [EmptyStateComponent, SkeletonComponent, PointsChartComponent, CopyLifetimeComponent],
+  imports: [EmptyStateComponent, IconComponent, SkeletonComponent, PointsChartComponent, CopyLifetimeComponent],
   template: `
     @if (overview(); as o) {
       <div class="stack">
@@ -73,6 +75,12 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
                     }
                   }
                   <span class="chip" [class]="'chip s-' + statusMeta[copy.status].tone">{{ statusMeta[copy.status].label }}</span>
+                  @if (copy.server) {
+                    <button type="button" class="btn sm ghost" [disabled]="copy.serverOnline === false || rebuilding() === copy.target"
+                            [attr.aria-label]="'Rebuild ' + copy.label" (click)="rebuild(copy)">
+                      @if (rebuilding() === copy.target) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="refresh" size="sm" />}
+                      Rebuild</button>
+                  }
                 </span>
               </div>
             }
@@ -132,6 +140,13 @@ export class ManageOverviewComponent {
       this.actions.version();
       if (id) untracked(() => this.load(id));
     });
+  }
+
+  protected readonly rebuilding = signal<string | null>(null);
+
+  protected rebuild(copy: EnvironmentCopy): void {
+    this.actions.rebuild({ target: copy.target, label: copy.label, server: copy.server, members: copy.members },
+      running => this.rebuilding.set(running ? copy.target : null));
   }
 
   protected reload(): void {

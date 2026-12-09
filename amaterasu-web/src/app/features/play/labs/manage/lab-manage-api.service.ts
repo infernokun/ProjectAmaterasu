@@ -4,8 +4,8 @@ import { Observable, map } from 'rxjs';
 import { ApiResponse } from '../../../../models/api-response.model';
 import { EnvironmentService } from '../../../../services/environment.service';
 import {
-  Accepted, ActivityItem, Credited, LabControls, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, ResetResult,
-  SubmissionPage, SubmissionQuery, TeamCandidate, TeamMode,
+  Accepted, ActivityItem, AttemptsGiven, Credited, LabControls, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, ResetResult,
+  PlayerStatus, StartedOver, StatusChanged, SubmissionPage, SubmissionQuery, TeamCandidate, TeamMode,
 } from './lab-manage.models';
 
 /** HTTP for a lab's teams and its management. Admins and the lab's facilitators only; the API checks. */
@@ -115,6 +115,23 @@ export class LabManageApi {
 
   reset(labId: string, body: { userId: string; questionId?: string | null; reason: string }): Observable<{ data: ResetResult; message: string }> {
     return this.withMessage(this.http.post<ApiResponse<ResetResult>>(this.url(labId, '/manage/reset'), { ...body, confirm: true }));
+  }
+
+  /** More attempts on a question with an attempt limit; keeps the player's answers, hints and score. */
+  giveAttempts(labId: string, body: { userId: string; questionId: string; extra: number; reason: string }):
+    Observable<{ data: AttemptsGiven; message: string }> {
+    return this.withMessage(this.http.post<ApiResponse<AttemptsGiven>>(this.url(labId, '/manage/attempts'), body));
+  }
+
+  /** Resets the player's whole lab and, with rebuildCopy, rebuilds the copy they work in. */
+  startOver(labId: string, body: { userId: string; reason: string; rebuildCopy: boolean }): Observable<{ data: StartedOver; message: string }> {
+    return this.withMessage(this.http.post<ApiResponse<StartedOver>>(this.url(labId, '/manage/start-over'), { ...body, confirm: true }));
+  }
+
+  /** KICKED removes a player, BANNED bans them, JOINED lets them back in. */
+  setStatus(labId: string, userId: string, status: PlayerStatus, reason: string): Observable<{ data: StatusChanged; message: string }> {
+    return this.withMessage(this.http.put<ApiResponse<StatusChanged>>(this.url(labId, `/manage/players/${userId}/status`),
+      { status, reason }));
   }
 
   /** Whether submissions are paused, and the lab's clock, freeze and answer rate. */

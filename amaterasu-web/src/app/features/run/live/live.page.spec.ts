@@ -10,6 +10,7 @@ import { PlayApiService } from '../../play/data/play-api.service';
 import { RoomLive } from '../../play/data/play.models';
 import { LabManageApi } from '../../play/labs/manage/lab-manage-api.service';
 import { LabControls } from '../../play/labs/manage/lab-manage.models';
+import { ConfirmService } from '../../../shared/services/confirm.service';
 import { LivePage } from './live.page';
 
 const live = (roomId: string, roomName: string): RoomLive => ({
@@ -27,7 +28,8 @@ describe('LivePage room picker', () => {
   const auth = new FakeAuthService();
 
   function create(facilitated: { id: string; name: string }[], currentRoom?: { id: string }) {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['live', 'allTrackers', 'teams']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['live', 'allTrackers', 'teams', 'labEnvironment', 'environmentAction']);
+    api.labEnvironment.and.returnValue(of(null));
     api.live.and.callFake((id: string) => of(live(id, facilitated.find(room => room.id === id)?.name ?? id)));
     api.allTrackers.and.returnValue(of([]));
     api.teams.and.returnValue(of([]));
@@ -89,5 +91,28 @@ describe('LivePage room picker', () => {
     const bar = (fixture.nativeElement as HTMLElement).querySelector('app-manage-controls')!;
     expect(bar.textContent).toContain('Paused');
     expect(bar.textContent).toContain('Resume');
+  });
+
+  it('lists the lab\'s copies and rebuilds one after the confirm step', async () => {
+    auth.signIn({ id: 'f1', username: 'dkim' }, 'FACILITATOR');
+    const fixture = create([{ id: 'r1', name: 'Winter Range' }]);
+    const copies = [
+      { target: 'team:red', label: 'Red', teamId: 'red', solo: false, members: 2, status: 'RUNNING' as const, trackerId: 't1', tracker: null,
+        server: 'pve-a', serverOnline: true },
+      { target: 'solo', label: 'Solo copy', teamId: null, solo: true, members: 1, status: 'NOT_RUNNING' as const, trackerId: null, tracker: null },
+    ];
+    api.labEnvironment.and.returnValue(of({ copies } as never));
+    const confirm = TestBed.inject(ConfirmService);
+    spyOn(confirm, 'open').and.returnValue(of('confirm'));
+    api.environmentAction.and.returnValue(of({ successful: true, message: 'Copy rebuilt', environment: null }));
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const rows = [...el.querySelectorAll('.copy-row')];
+    expect(rows.map(row => row.querySelector('strong')!.textContent)).toEqual(['Red', 'Solo copy']);
+    expect(rows[1].querySelector('button')).toBeNull();
+    (rows[0].querySelector('button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(confirm.open).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Rebuild Red?' }));
+    expect(api.environmentAction).toHaveBeenCalledWith('r1', 'rebuild', 'team:red');
   });
 });

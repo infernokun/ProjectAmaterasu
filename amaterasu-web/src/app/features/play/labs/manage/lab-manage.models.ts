@@ -151,7 +151,12 @@ export interface PlayerRow {
   hintPoints: number;
   firstActivityAt: string | null;
   lastActivityAt: string | null;
+  /** KICKED (removed) and BANNED players are out of the lab until staff let them back in. */
+  status?: PlayerStatus;
 }
+
+/** A player's place in a lab: in it, removed, or banned. */
+export type PlayerStatus = 'JOINED' | 'KICKED' | 'BANNED';
 
 export interface TeamRow {
   teamId: string;
@@ -183,6 +188,24 @@ export interface QuestionProgress {
   creditedBy: string | null;
   /** Who solved it for a shared-solves team. */
   solvedByTeammate: string | null;
+  /** The question's attempt limit plus extra attempts staff gave; null without a limit. */
+  attemptLimit?: number | null;
+  extraAttempts?: number;
+  /** Out of attempts and not solved. */
+  lockedOut?: boolean;
+}
+
+/** The copy a player works in, and who else does. */
+export interface PlayerCopy {
+  target: string;
+  label: string;
+  status: EnvironmentStatus;
+  /** Something is deployed, so it can be rebuilt. */
+  deployed: boolean;
+  server: string | null;
+  /** Other accounts that use it; otherNames names some of them. */
+  others: number;
+  otherNames: string[];
 }
 
 export interface PointsHistoryEntry {
@@ -199,6 +222,8 @@ export interface PlayerDetail {
   questions: QuestionProgress[];
   submissions: Submission[];
   history: PointsHistoryEntry[];
+  /** Null in a lab without an environment. */
+  copy?: PlayerCopy | null;
 }
 
 export interface WrongAnswer {
@@ -223,7 +248,7 @@ export interface QuestionStats {
 }
 
 export type ActivityKind = 'FIRST_ACTIVITY' | 'HINT' | 'SOLVE' | 'CREDIT' | 'AWARD' | 'TEAM_AWARD' | 'RESET' | 'ACCEPTED_ANSWER'
-  | 'TEAMS' | 'ENVIRONMENT';
+  | 'TEAMS' | 'ENVIRONMENT' | 'PLAYER';
 
 export interface ActivityItem {
   kind: ActivityKind;
@@ -257,6 +282,31 @@ export interface ResetResult {
   questionId: string | null;
   questionsReset: number;
   pointsChange: number;
+}
+
+export interface AttemptsGiven {
+  userId: string;
+  username: string;
+  questionId: string;
+  extra: number;
+  attempts: number;
+  limit: number;
+  wasLockedOut: boolean;
+}
+
+export interface StartedOver {
+  reset: ResetResult;
+  /** The copy that was rebuilt, when asked; rebuilt is null when no rebuild was asked for. */
+  copy: string | null;
+  rebuilt: boolean | null;
+  rebuildMessage: string | null;
+}
+
+export interface StatusChanged {
+  userId: string;
+  username: string;
+  status: PlayerStatus;
+  before: string;
 }
 
 /** A lab's live controls, from GET /manage/controls. Times are ISO instants. */

@@ -178,7 +178,10 @@ public class RoomController {
     @GetMapping("/scoreboard/{roomId}/users")
     public ResponseEntity<ApiResponse<List<RoomUserResponse>>> getScoreboardUsersInfo(@PathVariable String roomId) {
         currentUser.requireCanSee(roomService.findByRoomId(roomId));
-        List<RoomUser> roomUsers = roomUserService.findByRoomIdOrderByPointsDesc(roomId);
+        // Removed and banned players are off the public boards
+        List<RoomUser> roomUsers = roomUserService.findByRoomIdOrderByPointsDesc(roomId).stream()
+                .filter(roomUser -> roomUser.getRoomUserStatus() == null || !roomUser.getRoomUserStatus().isOut())
+                .toList();
 
         if (roomUsers.isEmpty()) {
             return buildSuccessResponse("No users found in this room", Collections.emptyList(), HttpStatus.OK);

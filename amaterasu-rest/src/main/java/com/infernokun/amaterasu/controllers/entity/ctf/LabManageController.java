@@ -12,7 +12,9 @@ import com.infernokun.amaterasu.models.entities.ctf.TeamPointsAward;
 import com.infernokun.amaterasu.models.entities.ctf.dto.CTFEntityAnswerRequest;
 import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabManage;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
+import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.services.entity.ctf.LabManageService;
+import com.infernokun.amaterasu.services.entity.ctf.PlayerActionsService;
 import com.infernokun.amaterasu.services.entity.ctf.RoomPointsService;
 import com.infernokun.amaterasu.services.entity.ctf.RoomService;
 import lombok.RequiredArgsConstructor;
@@ -51,6 +53,7 @@ public class LabManageController {
     private final RoomService roomService;
     private final LabManageService labManageService;
     private final RoomPointsService roomPointsService;
+    private final PlayerActionsService playerActions;
     private final CTFAnswerRepository answerRepository;
     private final CurrentUser currentUser;
     private final AuditService auditService;
@@ -77,6 +80,18 @@ public class LabManageController {
 
     /** Resets one question, or the whole lab when {@code questionId} is left out. {@code confirm} must be true. */
     public record ResetRequest(String userId, String questionId, String reason, Boolean confirm) {
+    }
+
+    /** More attempts for a player on a question with an attempt limit; {@code extra} defaults to 1. */
+    public record AttemptsRequest(String userId, String questionId, Integer extra, String reason) {
+    }
+
+    /** Resets the player's whole lab and, with {@code rebuildCopy}, rebuilds the copy they work in. */
+    public record StartOverRequest(String userId, String reason, Boolean rebuildCopy, Boolean confirm) {
+    }
+
+    /** JOINED lets a player back in; KICKED removes them; BANNED bans them. */
+    public record StatusRequest(RoomUserStatus status, String reason) {
     }
 
     /** What an award did: the player's new total, or the team award. */
@@ -268,6 +283,63 @@ public class LabManageController {
         RoomPointsService.Reset reset = roomPointsService.reset(room, user, question, reason);
         return buildSuccessResponse("Reset " + (question != null ? question.getQuestion() : "the whole lab") + " for "
                 + user.getUsername(), reset, HttpStatus.OK);
+    }
+
+    @PostMapping("/attempts")
+    public ResponseEntity<ApiResponse<PlayerActionsService.AttemptsGiven>> attempts(@PathVariable String roomId,
+                                                                                   @RequestBody AttemptsRequest request) {
+        Room room = runnable(roomId);
+        if (request == null || request.userId() == null || request.questionId() == null) {
+            throw new IllegalArgumentException("Say who gets more attempts and on which question");
+        }
+        String reason = RoomPointsService.requireReason(request.reason());
+        User user = roomPointsService.requireUser(request.userId());
+        CTFEntity question = roomPointsService.requireQuestion(room, request.questionId());
+        PlayerActionsService.AttemptsGiven given = playerActions.giveAttempts(room, user, question,
+                request.extra() == null ? 1 : request.extra(), reason);
+        return buildSuccessResponse(user.getUsername() + " has " + (given.limit() - given.attempts()) + " more "
+                + (given.limit() - given.attempts() == 1 ? "attempt" : "attempts") + " on " + question.getQuestion(), given, HttpStatus.OK);
+    }
+
+    @PostMapping("/start-over")
+    public ResponseEntity<ApiResponse<PlayerActionsService.StartedOver>> startOver(@PathVariable String roomId,
+                                                                                  @RequestBody StartOverRequest request) {
+        Room room = runnable(roomId);
+        if (request == null || request.userId() == null) {
+            throw new IllegalArgumentException("Say who starts over");
+        }
+        if (!Boolean.TRUE.equals(request.confirm())) {
+            throw new IllegalArgumentException("Starting over cannot be undone. Send confirm: true to go ahead.");
+        }
+        String reason = RoomPointsService.requireReason(request.reason());
+        User user = roomPointsService.requireUser(request.userId());
+        PlayerActionsService.StartedOver done = playerActions.startOver(room, user, reason, Boolean.TRUE.equals(request.rebuildCopy()));
+        String message = user.getUsername() + " starts over in " + room.getName();
+        if (Boolean.TRUE.equals(done.rebuilt())) {
+            message += "; their copy was rebuilt";
+        } else if (Boolean.FALSE.equals(done.rebuilt())) {
+            message += ", but their copy was not rebuilt: " + done.rebuildMessage();
+        }
+        return buildSuccessResponse(message, done, HttpStatus.OK);
+    }
+
+    @PutMapping("/players/{userId}/status")
+    public ResponseEntity<ApiResponse<PlayerActionsService.StatusChanged>> status(@PathVariable String roomId,
+                                                                                 @PathVariable String userId,
+                                                                                 @RequestBody StatusRequest request) {
+        Room room = runnable(roomId);
+        if (request == null || request.status() == null) {
+            throw new IllegalArgumentException("Pick JOINED, KICKED or BANNED");
+        }
+        String reason = RoomPointsService.requireReason(request.reason());
+        User user = roomPointsService.requireUser(userId);
+        PlayerActionsService.StatusChanged changed = playerActions.setStatus(room, user, request.status(), reason);
+        String message = switch (changed.status()) {
+            case KICKED -> user.getUsername() + " was removed from " + room.getName();
+            case BANNED -> user.getUsername() + " was banned from " + room.getName();
+            default -> user.getUsername() + " is back in " + room.getName();
+        };
+        return buildSuccessResponse(message, changed, HttpStatus.OK);
     }
 
     private record Located(CTFEntityAnswer answer, int index, CTFEntityAnswerRequest attempt) {

@@ -15,7 +15,10 @@ import { DIALOG_DEFAULTS } from '../../../shared/ui/dialog';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
-import { FeedKind } from '../../play/data/play.models';
+import { PlayApiService } from '../../play/data/play-api.service';
+import { EnvironmentCopy, FeedKind } from '../../play/data/play.models';
+import { CopyRebuild } from '../../play/labs/copy-rebuild';
+import { ENVIRONMENT_STATUS_META } from '../../play/labs/environment-status';
 import { ManageControlsComponent } from '../../play/labs/manage/manage-controls.component';
 import { AwardDialogComponent, AwardDialogData, AwardResult } from './award-dialog.component';
 import { FeedFilter, LiveStore } from './live.store';
@@ -38,12 +41,18 @@ export class LivePage {
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
   private readonly crumbs = inject(CrumbsService);
+  private readonly playApi = inject(PlayApiService);
+  private readonly rebuilder = inject(CopyRebuild);
 
   /** ?room= picks the room; otherwise the current room, then the first one. */
   readonly room = input<string>();
 
   protected readonly fmt = { ago, clock, signed };
   protected readonly composing = signal(false);
+  protected readonly statusMeta = ENVIRONMENT_STATUS_META;
+  /** The lab's environment copies, for Rebuild; empty without an environment. */
+  protected readonly copies = signal<EnvironmentCopy[]>([]);
+  protected readonly rebuilding = signal<string | null>(null);
   protected readonly filters: { value: FeedFilter; label: string }[] = [
     { value: 'all', label: 'All' }, { value: 'SOLVE', label: 'Solves' }, { value: 'HINT', label: 'Hints' }, { value: 'AWARD', label: 'Awards' },
   ];
@@ -66,6 +75,14 @@ export class LivePage {
       const id = this.roomId();
       if (id) untracked(() => this.store.load(id));
     });
+    // Copies follow tracker changes; a burst of them is read once
+    effect(onCleanup => {
+      const id = this.roomId();
+      const first = !this.store.updatedAt();
+      if (!id) return;
+      const timer = setTimeout(() => this.loadCopies(id), first ? 0 : 1000);
+      onCleanup(() => clearTimeout(timer));
+    });
     effect(() => {
       const name = this.store.live()?.roomName;
       if (name) untracked(() => this.crumbs.set([{ label: 'Run' }, { label: name }]));
@@ -80,6 +97,23 @@ export class LivePage {
 
   protected pickRoom(id: string): void {
     this.router.navigate([], { queryParams: { room: id }, replaceUrl: true });
+  }
+
+  protected async rebuild(copy: EnvironmentCopy): Promise<void> {
+    const id = this.roomId();
+    if (!id) return;
+    const result = await this.rebuilder.run(id, { target: copy.target, label: copy.label, server: copy.server, members: copy.members },
+      running => this.rebuilding.set(running ? copy.target : null));
+    if (result?.environment?.copies) this.copies.set(result.environment.copies);
+  }
+
+  private async loadCopies(id: string): Promise<void> {
+    try {
+      const environment = await firstValueFrom(this.playApi.labEnvironment(id));
+      if (id === this.roomId()) this.copies.set(environment?.copies ?? []);
+    } catch {
+      if (id === this.roomId()) this.copies.set([]);
+    }
   }
 
   protected async openAward(): Promise<void> {

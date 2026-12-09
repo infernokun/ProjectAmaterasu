@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import com.infernokun.amaterasu.models.PointsHistoryEntry;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.EnvironmentView.EnvironmentCopy;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
+import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 
@@ -99,7 +101,9 @@ public final class LabManage {
             int hintsUsed,
             int hintPoints,
             @JsonFormat(shape = JsonFormat.Shape.STRING) Instant firstActivityAt,
-            @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastActivityAt) {
+            @JsonFormat(shape = JsonFormat.Shape.STRING) Instant lastActivityAt,
+            /* JOINED, or KICKED (removed) and BANNED: out of the lab until staff let them back in. */
+            RoomUserStatus status) {
     }
 
     /** {@code points} adds the members' points and awards to the team as a whole ({@code awardPoints}). */
@@ -110,15 +114,28 @@ public final class LabManage {
     public record Players(List<PlayerRow> players, List<TeamRow> teams) {
     }
 
-    /** A player's state on one question. {@code solvedByTeammate} names who solved it for a shared-solves team. */
+    /**
+     * A player's state on one question. {@code solvedByTeammate} names who solved it for a shared-solves team.
+     * {@code attemptLimit} is the question's limit plus the {@code extraAttempts} staff gave; null without one.
+     * {@code lockedOut}: out of attempts and not solved.
+     */
     public record QuestionProgress(String questionId, String title, int points, boolean solved,
                                    @JsonFormat(shape = JsonFormat.Shape.STRING) Instant solvedAt, int score,
                                    int attempts, int hintsUsed, int hintPoints, String creditedBy,
-                                   String solvedByTeammate) {
+                                   String solvedByTeammate, Integer attemptLimit, int extraAttempts, boolean lockedOut) {
     }
 
+    /**
+     * The copy a player works in. {@code others} counts the other accounts that use it; {@code otherNames}
+     * names some of them. {@code deployed}: there is something to rebuild.
+     */
+    public record PlayerCopy(String target, String label, EnvironmentStatus status, boolean deployed, String server,
+                             int others, List<String> otherNames) {
+    }
+
+    /** {@code copy} is null in a lab without an environment. */
     public record PlayerDetail(PlayerRow player, List<QuestionProgress> questions, List<Submission> submissions,
-                               List<PointsHistoryEntry> history) {
+                               List<PointsHistoryEntry> history, PlayerCopy copy) {
     }
 
     /** A wrong answer, how often it was given and by how many players. */
@@ -129,7 +146,7 @@ public final class LabManage {
                                 int solves, int solveRate, int hintsUsed, int nearMisses, List<WrongAnswer> wrongAnswers) {
     }
 
-    public enum ActivityKind { FIRST_ACTIVITY, HINT, SOLVE, CREDIT, AWARD, TEAM_AWARD, RESET, ACCEPTED_ANSWER, TEAMS, ENVIRONMENT }
+    public enum ActivityKind { FIRST_ACTIVITY, HINT, SOLVE, CREDIT, AWARD, TEAM_AWARD, RESET, ACCEPTED_ANSWER, TEAMS, ENVIRONMENT, PLAYER }
 
     public record ActivityItem(ActivityKind kind, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant at, String who,
                                String team, String text, String detail, Integer points) {

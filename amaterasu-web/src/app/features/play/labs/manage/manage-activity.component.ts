@@ -12,12 +12,12 @@ type ActivityFilter = 'all' | 'play' | 'staff' | 'environment';
 
 const GROUP: Record<ActivityKind, Exclude<ActivityFilter, 'all'>> = {
   FIRST_ACTIVITY: 'play', HINT: 'play', SOLVE: 'play', CREDIT: 'staff', AWARD: 'staff', TEAM_AWARD: 'staff', RESET: 'staff',
-  ACCEPTED_ANSWER: 'staff', TEAMS: 'staff', ENVIRONMENT: 'environment',
+  ACCEPTED_ANSWER: 'staff', TEAMS: 'staff', ENVIRONMENT: 'environment', PLAYER: 'staff',
 };
 
 const TONE: Record<ActivityKind, string> = {
   FIRST_ACTIVITY: 's-off', HINT: 's-warn', SOLVE: 's-active', CREDIT: 's-accent', AWARD: 's-accent', TEAM_AWARD: 's-accent',
-  RESET: 's-bad', ACCEPTED_ANSWER: 's-accent', TEAMS: 's-work', ENVIRONMENT: 's-work',
+  RESET: 's-bad', ACCEPTED_ANSWER: 's-accent', TEAMS: 's-work', ENVIRONMENT: 's-work', PLAYER: 's-warn',
 };
 
 /** The lab's own feed: first activity, hints, solves, credit and awards, resets, team changes and the environment. */
