@@ -1,5 +1,7 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { placeholdersIn } from '../../../shared/markdown';
 import { MarkdownComponent } from '../../../shared/ui/markdown.component';
+import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentView } from '../data/play.models';
 import { environmentStatus, trackerOf } from './environment-status';
 import { bastionOf, loginUser } from './lab-view';
@@ -7,7 +9,8 @@ import { PasswordChipComponent } from './password-chip.component';
 
 /**
  * Lab Markdown: a scenario or a question. {{address}}, {{port}}, {{username}} and {{subnet}} come from
- * the running environment; {{password}} is a masked chip that reveals on request.
+ * the running environment; {{password}} is a masked chip that reveals on request. On a copy with player logins,
+ * {{username}} is the viewer's own login, so it matches the password the chip shows.
  */
 @Component({
   selector: 'app-lab-markdown',
@@ -44,7 +47,12 @@ export class LabMarkdownComponent {
   /** The viewer may see how to get in: it is the copy they work in. */
   readonly canSeeLogin = input(false);
 
+  private readonly api = inject(PlayApiService);
   private readonly tracker = computed(() => trackerOf(this.environment()));
+  /** The viewer's own login name, on a copy with player logins; null until the API has it. */
+  private readonly ownUser = signal<string | null>(null);
+  private readonly wantsOwnUser = computed(() => this.live() && !!this.tracker()?.playerLogins
+    && placeholdersIn(this.source()).includes('username'));
   protected readonly trackerId = computed(() => this.tracker()?.id ?? null);
   protected readonly live = computed(() => !!this.trackerId() && this.canSeeLogin()
     && environmentStatus(this.tracker()) === 'RUNNING');
@@ -53,13 +61,29 @@ export class LabMarkdownComponent {
     return environmentStatus(this.tracker()) === 'RUNNING' && !this.canSeeLogin()
       ? 'shown to the copy\'s players' : 'available once the environment is running';
   });
+
+  constructor() {
+    effect(() => {
+      const trackerId = this.trackerId();
+      const wanted = this.wantsOwnUser();
+      untracked(() => {
+        this.ownUser.set(null);
+        if (!wanted || !trackerId) return;
+        this.api.access(trackerId).subscribe({
+          next: access => { if (this.trackerId() === trackerId) this.ownUser.set(access.username ?? null); },
+          error: () => { /* stays "not reported yet"; the access panel shows why */ },
+        });
+      });
+    });
+  }
+
   protected readonly values = computed<Record<string, string | null>>(() => {
     const tracker = this.tracker();
     const bastion = bastionOf(tracker);
     return {
       address: bastion?.accessAddress ?? null,
       port: bastion ? String(bastion.accessPort ?? 22) : null,
-      username: loginUser(tracker),
+      username: this.wantsOwnUser() ? this.ownUser() : loginUser(tracker),
       subnet: bastion?.labSubnet ?? null,
     };
   });

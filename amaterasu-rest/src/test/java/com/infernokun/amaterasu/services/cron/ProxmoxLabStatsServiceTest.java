@@ -9,6 +9,7 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.accounts.CopyStartedEvent;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import com.infernokun.amaterasu.utils.AESUtil;
@@ -45,6 +46,7 @@ class ProxmoxLabStatsServiceTest {
     private MockRestServiceServer node;
     private LabTrackerService trackers;
     private ProxmoxLabStatsService stats;
+    private ProxmoxService proxmox;
     private LabTracker tracker;
 
     @BeforeEach
@@ -54,7 +56,8 @@ class ProxmoxLabStatsServiceTest {
         AESUtil aes = mock(AESUtil.class);
         when(aes.decrypt("encrypted")).thenReturn("amaterasu@pve!labs=secret");
         trackers = mock(LabTrackerService.class);
-        stats = new ProxmoxLabStatsService(new ProxmoxService(aes, restTemplate), trackers, new LabActionGuard());
+        proxmox = new ProxmoxService(aes, restTemplate);
+        stats = new ProxmoxLabStatsService(proxmox, trackers, new LabActionGuard());
 
         RemoteServer server = RemoteServer.builder().name("pve-a").ipAddress("10.0.0.205").nodeName("proxmox2")
                 .serverType(ServerType.PROXMOX).apiToken("encrypted").build();
@@ -175,5 +178,22 @@ class ProxmoxLabStatsServiceTest {
         stats.updateActiveProxmoxLabStats();
 
         verify(trackers).updateVmsIfStatus(eq(tracker), argThat(vms -> vms.size() == 2), eq(LabStatus.ACTIVE), eq(LabStatus.ACTIVE));
+    }
+
+    @Test
+    void aLoginVmWhoseAgentAnswersAtLastSyncsTheCopysPlayerLogins() {
+        List<Object> published = new ArrayList<>();
+        stats = new ProxmoxLabStatsService(proxmox, trackers, new LabActionGuard(), published::add);
+        tracker.setVms(new ArrayList<>(List.of(
+                ProxmoxVM.builder().vmid(105).status("running").guestAgent(true).ready(false).accounts(true).build())));
+        node.expect(requestTo(NODE + "/qemu/105/status/current")).andRespond(withSuccess(running(105), MediaType.APPLICATION_JSON));
+        node.expect(requestTo(NODE + "/qemu/105/agent/network-get-interfaces"))
+                .andRespond(withSuccess(AGENT_INTERFACES, MediaType.APPLICATION_JSON));
+        when(trackers.updateVmsIfStatus(any(), anyList(), any(), any())).thenReturn(true);
+
+        stats.updateActiveProxmoxLabStats();
+
+        node.verify();
+        assertThat(published).singleElement().isEqualTo(new CopyStartedEvent("lt1"));
     }
 }

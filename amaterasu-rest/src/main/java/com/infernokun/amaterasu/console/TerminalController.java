@@ -12,6 +12,7 @@ import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.services.accounts.LabAccountService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
 import com.infernokun.amaterasu.utils.ComposeFacts;
+import com.infernokun.amaterasu.utils.PlayerLogins;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -76,7 +77,8 @@ public class TerminalController extends BaseController {
                     ? container.get().getState() : "not running") + ". Start or resume the lab first.");
         }
 
-        String user = runner ? null : labAccountService.appliesTo(tracker)
+        // The container half's own logins; VM-only logins leave the bastion container on its shared one
+        String user = runner ? null : PlayerLogins.docker(tracker)
                 ? labAccountService.ensure(tracker, currentUser.user()).username() : loginUser(tracker);
         if (!runner && user == null) {
             return unavailable(HttpStatus.CONFLICT, "The bastion's login is not known yet. Refresh the lab and try again.");

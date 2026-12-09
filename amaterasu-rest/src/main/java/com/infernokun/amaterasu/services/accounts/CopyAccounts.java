@@ -4,7 +4,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 
 /**
  * Where players' own logins are made in a copy. The Docker agent runs amaterasu-account in the copy's labelled
- * containers; a Proxmox guest-agent implementation can slot in for VM labs.
+ * containers; Proxmox guest agents run it in VMs cloned from templates tagged accounts. A mixed copy uses both.
  */
 public interface CopyAccounts {
     enum Action { ADD, LOCK, UNLOCK, REMOVE, KILL }
@@ -14,6 +14,11 @@ public interface CopyAccounts {
 
     /** Whether the copy's hosts are up, so an action can run now. */
     boolean running(LabTracker tracker);
+
+    /** The longest login name every host of the copy takes (Windows: 20). */
+    default int maxNameLength(LabTracker tracker) {
+        return 32;
+    }
 
     /**
      * Runs one action for one login on every host of the copy that takes accounts. {@code password} is only for

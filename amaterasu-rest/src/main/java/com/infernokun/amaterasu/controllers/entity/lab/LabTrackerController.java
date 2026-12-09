@@ -141,29 +141,28 @@ public class LabTrackerController extends BaseController {
                 .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
         currentUser.requireTrackerAccess(labTracker);
         DockerBastion docker = labTracker.getDockerBastion();
+        List<ProxmoxVM> vms = labTracker.getVms() != null ? labTracker.getVms() : List.of();
+        ProxmoxVM bastion = docker != null ? null : vms.stream().filter(ProxmoxVM::isBastion).findFirst().orElse(null);
+        String address = docker != null ? docker.accessAddress() : bastion != null ? bastion.getAccessAddress() : null;
+        Integer port = docker != null ? docker.accessPort()
+                : bastion != null ? (bastion.getAccessPort() != null ? bastion.getAccessPort() : 22) : null;
+        String subnet = docker != null ? docker.labSubnet() : bastion != null ? bastion.getLabSubnet() : null;
+        String name = docker != null ? docker.name() : bastion != null ? bastion.getName() : null;
         if (!currentUser.canControl(labTracker) && labAccountService.appliesTo(labTracker)) {
             LabAccountService.Login login = labAccountService.ensure(labTracker, currentUser.user());
-            return createSuccessResponse(new LabAccess(login.username(), login.password(),
-                    docker != null ? docker.accessAddress() : null, docker != null ? docker.accessPort() : null,
-                    docker != null ? docker.labSubnet() : null, docker != null ? docker.name() : null, true), "Your lab login");
+            return createSuccessResponse(new LabAccess(login.username(), login.password(), address, port, subnet, name, true),
+                    "Your lab login");
         }
         String password = labTracker.getAccessPassword() != null ? aesUtil.decrypt(labTracker.getAccessPassword()) : null;
         if (docker != null) {
-            return createSuccessResponse(new LabAccess(docker.username(), password, docker.accessAddress(),
-                    docker.accessPort(), docker.labSubnet(), docker.name()), "Lab access");
+            return createSuccessResponse(new LabAccess(docker.username(), password, address, port, subnet, name), "Lab access");
         }
-        List<ProxmoxVM> vms = labTracker.getVms() != null ? labTracker.getVms() : List.of();
-        ProxmoxVM bastion = vms.stream().filter(ProxmoxVM::isBastion).findFirst().orElse(null);
         if (bastion == null && labTracker.getAccessPassword() == null) {
             throw new ResourceNotFoundException("This lab has no login");
         }
         String username = bastion != null && bastion.getCiuser() != null ? bastion.getCiuser()
                 : vms.stream().map(ProxmoxVM::getCiuser).filter(Objects::nonNull).findFirst().orElse(null);
-        return createSuccessResponse(new LabAccess(username, password,
-                bastion != null ? bastion.getAccessAddress() : null,
-                bastion != null ? (bastion.getAccessPort() != null ? bastion.getAccessPort() : 22) : null,
-                bastion != null ? bastion.getLabSubnet() : null,
-                bastion != null ? bastion.getName() : null), "Lab access");
+        return createSuccessResponse(new LabAccess(username, password, address, port, subnet, name), "Lab access");
     }
 
     @PostMapping

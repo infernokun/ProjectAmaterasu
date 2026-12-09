@@ -8,6 +8,7 @@ import lombok.*;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -21,6 +22,8 @@ import java.util.regex.Pattern;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ProxmoxVMConfig {
     public static final String BASTION_TAG = "bastion";
+    /** Players get their own login in clones of a template with this tag (it has amaterasu-account baked in). */
+    public static final String ACCOUNTS_TAG = "accounts";
     /** On a bastion template this NIC keeps its own bridge: the uplink players SSH in through. */
     public static final String UPLINK_NIC = "net0";
 
@@ -31,6 +34,8 @@ public class ProxmoxVMConfig {
     private String ciuser;
     /** "1", "0" or a property string such as "enabled=1,fstrim_cloned_disks=1". */
     private String agent;
+    /** "l26", "win11", ...; Windows templates take the PowerShell account script. */
+    private String ostype;
     private Map<String, String> networks = new HashMap<>();
     private Map<String, String> ipconfigs = new HashMap<>();
 
@@ -57,6 +62,17 @@ public class ProxmoxVMConfig {
     @JsonIgnore
     public boolean isBastion() {
         return getTagList().stream().anyMatch(BASTION_TAG::equalsIgnoreCase);
+    }
+
+    /** Players get their own login here; it needs the guest agent, which runs the account script. */
+    @JsonIgnore
+    public boolean isAccounts() {
+        return isAgentEnabled() && getTagList().stream().anyMatch(ACCOUNTS_TAG::equalsIgnoreCase);
+    }
+
+    @JsonIgnore
+    public boolean isWindows() {
+        return ostype != null && ostype.toLowerCase(Locale.ROOT).startsWith("win");
     }
 
     private static final Pattern SSH_PORT_TAG = Pattern.compile("(?i)ssh-port-(\\d{1,5})");

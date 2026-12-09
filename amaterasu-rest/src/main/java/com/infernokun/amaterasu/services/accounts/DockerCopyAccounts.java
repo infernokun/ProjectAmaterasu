@@ -21,7 +21,7 @@ public class DockerCopyAccounts implements CopyAccounts {
 
     @Override
     public boolean supports(LabTracker tracker) {
-        return PlayerLogins.on(tracker);
+        return PlayerLogins.docker(tracker);
     }
 
     @Override

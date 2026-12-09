@@ -26,6 +26,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -111,9 +112,46 @@ public class LabAccountService {
         return accountLocks[Math.floorMod(Objects.hash(trackerId, userId), STRIPES)];
     }
 
-    /** The implementation that makes players' logins on this copy, when it gives them their own. */
+    /**
+     * The implementation that makes players' logins on this copy, when it gives them their own. A mixed copy whose
+     * containers and VMs both take logins gets both, with the same name and password.
+     */
     public Optional<CopyAccounts> backendFor(LabTracker tracker) {
-        return backends.stream().filter(backend -> backend.supports(tracker)).findFirst();
+        List<CopyAccounts> found = backends.stream().filter(backend -> backend.supports(tracker)).toList();
+        return found.isEmpty() ? Optional.empty() : Optional.of(found.size() == 1 ? found.getFirst() : new All(found));
+    }
+
+    /** Every implementation that takes the copy, as one: each runs the action, and any failure fails it. */
+    private record All(List<CopyAccounts> parts) implements CopyAccounts {
+        @Override
+        public boolean supports(LabTracker tracker) {
+            return parts.stream().allMatch(part -> part.supports(tracker));
+        }
+
+        @Override
+        public boolean running(LabTracker tracker) {
+            return parts.stream().allMatch(part -> part.running(tracker));
+        }
+
+        @Override
+        public int maxNameLength(LabTracker tracker) {
+            return parts.stream().mapToInt(part -> part.maxNameLength(tracker)).min().orElse(MAX_NAME);
+        }
+
+        @Override
+        public void apply(LabTracker tracker, Action action, String username, String password, String group) {
+            List<String> failed = new ArrayList<>();
+            for (CopyAccounts part : parts) {
+                try {
+                    part.apply(tracker, action, username, password, group);
+                } catch (Failed e) {
+                    failed.add(e.getMessage());
+                }
+            }
+            if (!failed.isEmpty()) {
+                throw new Failed(String.join("; ", failed));
+            }
+        }
     }
 
     public boolean appliesTo(LabTracker tracker) {
@@ -144,7 +182,7 @@ public class LabAccountService {
             boolean created = account == null || account.getState() == LabAccountState.REMOVED;
             boolean wasLocked = account != null && account.getState() == LabAccountState.LOCKED;
             if (account == null) {
-                account = reserve(tracker, user);
+                account = reserve(tracker, user, backend.maxNameLength(tracker));
             } else if (account.getState() == LabAccountState.REMOVED) {
                 if (!account.isApplied() && Objects.equals(account.getGeneration(), tracker.currentGeneration())) {
                     // The old home is still in the copy: a start over gets a fresh one
@@ -163,10 +201,10 @@ public class LabAccountService {
     }
 
     /** A new row with a free name, saved before anything runs in the copy so the name stays this player's. */
-    private LabAccount reserve(LabTracker tracker, User user) {
+    private LabAccount reserve(LabTracker tracker, User user, int maxName) {
         synchronized (trackerLocks[Math.floorMod(tracker.getId().hashCode(), STRIPES)]) {
             for (int attempt = 0; attempt < 3; attempt++) {
-                String username = freeName(tracker.getId(), user.getUsername());
+                String username = freeName(tracker.getId(), user.getUsername(), maxName);
                 try {
                     return repository.saveAndFlush(LabAccount.builder()
                             .trackerId(tracker.getId())
@@ -189,14 +227,14 @@ public class LabAccountService {
         }
     }
 
-    private String freeName(String trackerId, String playerName) {
-        String base = loginName(playerName);
+    private String freeName(String trackerId, String playerName, int maxName) {
+        String base = loginName(playerName, maxName);
         if (!repository.existsByTrackerIdAndUsername(trackerId, base)) {
             return base;
         }
         for (int n = 2; ; n++) {
             String suffix = String.valueOf(n);
-            String candidate = base.substring(0, Math.min(base.length(), MAX_NAME - suffix.length())) + suffix;
+            String candidate = base.substring(0, Math.min(base.length(), maxName - suffix.length())) + suffix;
             if (!repository.existsByTrackerIdAndUsername(trackerId, candidate)) {
                 return candidate;
             }
@@ -205,13 +243,18 @@ public class LabAccountService {
 
     /** "p-" and the player's name in what Linux accepts: lowercase letters, digits, '-' and '_', at most 32. */
     static String loginName(String playerName) {
+        return loginName(playerName, MAX_NAME);
+    }
+
+    /** As above, at most {@code maxName} long (Windows takes 20). */
+    static String loginName(String playerName, int maxName) {
         String cleaned = (playerName == null ? "" : playerName).toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9_-]+", "-").replaceAll("-{2,}", "-").replaceAll("^-|-$", "");
         if (cleaned.isEmpty()) {
             cleaned = "player";
         }
         String name = PREFIX + cleaned;
-        return name.length() > MAX_NAME ? name.substring(0, MAX_NAME).replaceAll("-$", "") : name;
+        return name.length() > maxName ? name.substring(0, maxName).replaceAll("-$", "") : name;
     }
 
     /** Makes the login in the copy with its stored name and password; ADD unlocks and resets an existing one. */
@@ -276,8 +319,14 @@ public class LabAccountService {
     @Scheduled(fixedDelayString = "${AMATERASU_ACCOUNTS_SWEEP_MS:300000}", initialDelayString = "${AMATERASU_ACCOUNTS_SWEEP_MS:300000}")
     public void sweep() {
         Set<String> userIds = new LinkedHashSet<>();
-        repository.findAll().forEach(account -> userIds.add(account.getUserId()));
+        Set<String> trackerIds = new LinkedHashSet<>();
+        repository.findAll().forEach(account -> {
+            userIds.add(account.getUserId());
+            trackerIds.add(account.getTrackerId());
+        });
         userIds.forEach(this::reconcile);
+        // What waited for a host: a VM still booting at the start, a lock on a paused copy, a failed call
+        trackerIds.forEach(this::sync);
     }
 
     /** Locks the user's logins on copies they can no longer use and unlocks those they can use again. */

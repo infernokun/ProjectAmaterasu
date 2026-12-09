@@ -42,4 +42,21 @@ class ProxmoxLabCopyTest {
     void onlyBastionsGetAPort() {
         assertThat(ProxmoxService.labCopy(106, template(), config("amaterasu;ssh-port-2022")).getAccessPort()).isNull();
     }
+
+    @Test
+    void aTemplateTaggedAccountsGivesItsClonesPlayerLogins() {
+        ProxmoxVMConfig windows = config("accounts");
+        windows.setAgent("enabled=1");
+        windows.setOstype("win11");
+        ProxmoxVM copy = ProxmoxService.labCopy(107, template(), windows);
+        assertThat(copy.isAccounts()).isTrue();
+        assertThat(copy.isWindows()).isTrue();
+
+        ProxmoxVMConfig linux = config("bastion;accounts");
+        linux.setOstype("l26");
+        assertThat(ProxmoxService.labCopy(108, template(), linux).isAccounts()).as("no guest agent, no logins").isFalse();
+        linux.setAgent("1");
+        assertThat(ProxmoxService.labCopy(108, template(), linux).isWindows()).isFalse();
+        assertThat(ProxmoxService.labCopy(109, template(), config("bastion")).isAccounts()).isFalse();
+    }
 }
