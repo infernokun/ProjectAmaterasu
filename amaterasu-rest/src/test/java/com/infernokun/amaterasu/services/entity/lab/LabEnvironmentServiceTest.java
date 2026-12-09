@@ -18,13 +18,19 @@ import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.entity.AuditService;
+import com.infernokun.amaterasu.services.alt.DockerHosts;
+import com.infernokun.amaterasu.services.alt.ProxmoxService;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Credit;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService.Placement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 
+import java.time.Clock;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -127,7 +133,7 @@ class LabEnvironmentServiceTest {
     void aNewCopyHoldsItsServerUntilTheStartIsDone() {
         shared.setLabStatus(LabStatus.STOPPED);
         Placement placement = new Placement(mockNode, null, null);
-        when(availability.reserve(room.getEnvironment(), null)).thenReturn(placement);
+        when(availability.reserve(room.getEnvironment(), null, null)).thenReturn(placement);
         LabTracker started = LabTracker.builder().vms(List.of(ProxmoxVM.builder().vmid(200).build(),
                 ProxmoxVM.builder().vmid(201).build())).build();
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, started, "started"));
@@ -141,7 +147,7 @@ class LabEnvironmentServiceTest {
     void aFailedStartGivesItsHoldBack() {
         shared.setLabStatus(LabStatus.STOPPED);
         Placement placement = new Placement(mockNode, null, null);
-        when(availability.reserve(room.getEnvironment(), null)).thenReturn(placement);
+        when(availability.reserve(room.getEnvironment(), null, null)).thenReturn(placement);
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(false, shared, "clone failed"));
 
         assertThat(service.start(room, "shared", null, false).isSuccessful()).isFalse();
@@ -152,7 +158,7 @@ class LabEnvironmentServiceTest {
     void withNoRoomItSaysWhyAndStartsNothing() {
         shared.setLabStatus(LabStatus.STOPPED);
         String why = "No Proxmox node has room for Linux Box Hunt: it needs 3 GB, the most free is 1.4 GB on proxmox-mock.";
-        when(availability.reserve(room.getEnvironment(), null)).thenReturn(new Placement(null, why, null));
+        when(availability.reserve(room.getEnvironment(), null, null)).thenReturn(new Placement(null, why, null));
 
         LabActionResult result = service.start(room, "shared", null, false);
         assertThat(result.isSuccessful()).isFalse();
@@ -169,14 +175,87 @@ class LabEnvironmentServiceTest {
             shared.setLabStatus(LabStatus.STOPPED);
             return new LabActionResult(true, shared, "torn down");
         });
+        Credit credit = new Credit("s1", 2.25, Set.of(200, 201), null);
+        when(availability.credit(room.getEnvironment(), mockNode, shared)).thenReturn(credit);
         Placement placement = new Placement(mockNode, null, null);
-        when(availability.reserve(room.getEnvironment(), mockNode)).thenReturn(placement);
+        when(availability.reserve(room.getEnvironment(), mockNode, credit)).thenReturn(placement);
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
 
         assertThat(service.rebuild(room, "shared").isSuccessful()).isTrue();
         verify(labs).stopLab("l1", null, "t1", null);
+        verify(availability).tornDown(credit);
         verify(labs).startLab("l1", null, "t1", mockNode);
         verify(audit).record(eq("LAB_REBUILT"), eq("LAB_TRACKER"), eq("t1"), any(), any(), any());
+    }
+
+    /** The availability service for real, on proxmox-mock: Linux Box Hunt needs 3 GB and the copy runs there. */
+    private LabEnvironmentService withRealAvailability(float statsFreeGb) {
+        ProxmoxService proxmox = mock(ProxmoxService.class);
+        EnvironmentAvailabilityService real = new EnvironmentAvailabilityService(servers, labs, trackers, proxmox,
+                mock(DockerHosts.class), Clock.systemUTC(), null, 1, true);
+        mockNode.getRemoteServerStats().setAvailableRam(statsFreeGb);
+        mockNode.getRemoteServerStats().setUpdatedAt(LocalDateTime.now().minusSeconds(30));
+        // Its VMs use 2.25 GB of 3: the stats count that, and the rest is still unclaimed
+        List<ProxmoxVM> vms = List.of(vm(200, 1, 0.75), vm(201, 2, 1.5));
+        when(proxmox.getVMs(mockNode)).thenReturn(List.of(
+                ProxmoxVM.builder().vmid(9003).template(true).maxmem(GIB).build(),
+                ProxmoxVM.builder().vmid(9004).template(true).maxmem(2 * GIB).build(), vms.get(0), vms.get(1)));
+        shared.setRemoteServer(mockNode);
+        shared.setLabStatus(LabStatus.ACTIVE);
+        shared.setVms(vms);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(shared));
+        when(servers.findServerById("s1")).thenReturn(mockNode);
+        when(labs.stopLab(any(), any(), eq("t1"), any())).thenAnswer(call -> {
+            shared.setLabStatus(LabStatus.STOPPED);
+            return new LabActionResult(true, shared, "torn down");
+        });
+        when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
+        return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
+                guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class));
+    }
+
+    private static final long GIB = 1024L * 1024 * 1024;
+
+    private static ProxmoxVM vm(int vmid, double maxGib, double usedGib) {
+        return ProxmoxVM.builder().vmid(vmid).status("running").maxmem((long) (maxGib * GIB)).mem((long) (usedGib * GIB)).build();
+    }
+
+    @Test
+    void aRebuildCountsTheMemoryItsOwnCopyFreesBeforeTheStatsAreReadAgain() {
+        // 2 GB available less 0.75 GB unclaimed, 1 GB kept: 0.25 GB usable as the numbers stand, 3.25 GB with the copy gone
+        LabEnvironmentService rebuilding = withRealAvailability(2);
+
+        LabActionResult result = rebuilding.rebuild(room, "shared");
+
+        assertThat(result.isSuccessful()).as(result.getOutput()).isTrue();
+        verify(labs).stopLab("l1", null, "t1", null);
+        verify(labs).startLab("l1", null, "t1", mockNode);
+    }
+
+    @Test
+    void aRebuildOnANodeThatTrulyLacksRoomIsRefusedBeforeAnythingIsTornDown() {
+        LabEnvironmentService rebuilding = withRealAvailability(0.5f);
+
+        LabActionResult result = rebuilding.rebuild(room, "shared");
+
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).isEqualTo("The shared copy was left as it was: proxmox-mock does not have room"
+                + " for Linux Box Hunt: it needs 3 GB and proxmox-mock has 1.8 GB free (keeping 1 GB free).");
+        verify(labs, never()).stopLab(any(), any(), any(), any());
+        verify(labs, never()).startLab(any(), any(), any(), any());
+    }
+
+    @Test
+    void aRestartThatStillFailsSaysTheCopyIsDown() {
+        LabEnvironmentService rebuilding = withRealAvailability(2);
+        when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(false, shared, "clone failed"));
+
+        LabActionResult result = rebuilding.rebuild(room, "shared");
+
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).isEqualTo("The shared copy was taken down but did not start again on proxmox-mock:"
+                + " clone failed. Start it again from its row.");
     }
 
     @Test

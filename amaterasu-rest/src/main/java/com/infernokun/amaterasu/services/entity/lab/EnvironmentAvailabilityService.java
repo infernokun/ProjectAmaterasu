@@ -32,6 +32,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,6 +44,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Which environments each server can start. A VM environment fits a Proxmox node that has every one of its
@@ -57,6 +59,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * progress hold; a Docker host's is its available memory less what starts in progress hold.
  * Those holds live here, in memory: the app runs as one instance. A Docker host missing one of a Compose
  * environment's images is never picked or held, whatever its free memory.
+ * <p>
+ * A rebuild tears a copy down and starts it again on the same server before that server's numbers are read again;
+ * its start alone is given a {@link Credit} for what the torn-down copy still counts there.
  */
 @Service
 public class EnvironmentAvailabilityService {
@@ -115,6 +120,27 @@ public class EnvironmentAvailabilityService {
             this.serverId = serverId;
             this.gb = gb;
             this.at = at;
+        }
+    }
+
+    /**
+     * What a copy torn down for a rebuild still counts on its server, for the start that brings it back there only:
+     * what its server's stats count (its VMs' memory in use on a node, its Compose need on a host) until they are read
+     * after the teardown, its VMs' unclaimed memory while the node still lists them, and its own start's hold.
+     */
+    public static final class Credit {
+        final String serverId;
+        final double statsGb;
+        final Set<Integer> vmIds;
+        /** When the copy's own start hold ended: the stats count the copy once read after this. Null without one. */
+        final Instant upSince;
+        Instant tornDownAt;
+
+        Credit(String serverId, double statsGb, Set<Integer> vmIds, Instant upSince) {
+            this.serverId = serverId;
+            this.statsGb = statsGb;
+            this.vmIds = vmIds;
+            this.upSince = upSince;
         }
     }
 
@@ -217,12 +243,12 @@ public class EnvironmentAvailabilityService {
 
     /** Where a new copy would start now, counting copies still starting. Holds nothing. */
     public Optional<RemoteServer> placement(Lab environment) {
-        return Optional.ofNullable(place(environment, null, false).server());
+        return Optional.ofNullable(place(environment, null, false, null).server());
     }
 
     /** Why no server can take a new copy, for the start button. Null when one can. */
     public String whyNoServer(Lab environment) {
-        return place(environment, null, false).problem();
+        return place(environment, null, false, null).problem();
     }
 
     /**
@@ -230,7 +256,51 @@ public class EnvironmentAvailabilityService {
      * until {@link #release}. Two starts cannot both take the last room.
      */
     public Placement reserve(Lab environment, RemoteServer requested) {
-        return place(environment, requested, true);
+        return place(environment, requested, true, null);
+    }
+
+    /** As {@link #reserve(Lab, RemoteServer)}, counting what a rebuilt copy gave back on its server. */
+    public Placement reserve(Lab environment, RemoteServer requested, Credit credit) {
+        return place(environment, requested, true, credit);
+    }
+
+    /**
+     * What a copy about to be torn down for a rebuild counts on its server. Read before the teardown: on a node its
+     * VMs' memory in use comes from the node's VM list.
+     */
+    public Credit credit(Lab environment, RemoteServer server, LabTracker tracker) {
+        Set<Integer> vmIds = tracker != null && tracker.getVms() != null
+                ? tracker.getVms().stream().map(ProxmoxVM::getVmid).collect(Collectors.toUnmodifiableSet()) : Set.of();
+        double statsGb = 0;
+        if (server.getServerType() == ServerType.PROXMOX) {
+            Templates found = online(server) ? templates(server) : null;
+            if (found != null && found.problem() == null) {
+                statsGb = vmIds.stream().mapToLong(vmid -> found.used().getOrDefault(vmid, 0L)).sum() / GIB;
+            }
+        } else if (environment.getLabType() == LabType.DOCKER_COMPOSE && EnvironmentStatuses.isUp(tracker)) {
+            // A paused copy's containers are stopped and use nothing
+            Double need = composeNeed(environment);
+            statsGb = need != null ? need : 0;
+        }
+        Instant upSince;
+        synchronized (reservations) {
+            upSince = reservations.getOrDefault(server.getId(), List.of()).stream()
+                    .filter(reservation -> owns(vmIds, reservation) && reservation.finishedAt != null)
+                    .map(reservation -> reservation.finishedAt).max(Comparator.naturalOrder()).orElse(null);
+        }
+        return new Credit(server.getId(), statsGb, vmIds, upSince);
+    }
+
+    /** The copy is gone: the credit's stats part lasts until the server's stats are read after now. */
+    public void tornDown(Credit credit) {
+        if (credit != null) {
+            credit.tornDownAt = clock.instant();
+        }
+    }
+
+    /** Why a rebuilt copy could not start again on its server once torn down, or null when it could. Holds nothing. */
+    public String whyNoRoom(Lab environment, RemoteServer server, Credit credit) {
+        return place(environment, server, false, credit).problem();
     }
 
     /** A start is over. A failed one gives its memory back now; a started one once its server is read again. */
@@ -257,7 +327,7 @@ public class EnvironmentAvailabilityService {
      * missing a template or an image, and never one known to fit but short of memory. A server asked for by name
      * is refused when it lacks an image or room.
      */
-    private Placement place(Lab environment, RemoteServer requested, boolean hold) {
+    private Placement place(Lab environment, RemoteServer requested, boolean hold, Credit credit) {
         ServerType wanted = serverTypeFor(environment);
         String kind = wanted == ServerType.PROXMOX ? "Proxmox node" : "Docker host";
         List<RemoteServer> open = requested != null ? List.of(requested) : remoteServerService.findAllServers().stream()
@@ -289,7 +359,7 @@ public class EnvironmentAvailabilityService {
             prune(open);
             Map<RemoteServer, FreeMemory> rooms = new LinkedHashMap<>();
             open.forEach(server -> rooms.put(server, room(environment, server, found.get(server),
-                    labVms.getOrDefault(server.getId(), Set.of()))));
+                    labVms.getOrDefault(server.getId(), Set.of()), credit)));
             if (requested != null) {
                 FreeMemory room = rooms.get(requested);
                 if (!fits(room)) {
@@ -362,7 +432,7 @@ public class EnvironmentAvailabilityService {
     }
 
     /** One environment's need on one server, and that server's free memory after starts in progress. */
-    FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms) {
+    FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms, Credit credit) {
         RemoteServerStats stats = server.getRemoteServerStats();
         double free = stats != null ? stats.getAvailableRam() : 0;
         Double need = null;
@@ -377,9 +447,37 @@ public class EnvironmentAvailabilityService {
         if (environment.getLabType() == LabType.DOCKER_COMPOSE) {
             need = composeNeed(environment);
         }
-        List<Reservation> held = reservations.getOrDefault(server.getId(), List.of());
+        boolean credited = active(credit, server);
+        List<Reservation> held = reservations.getOrDefault(server.getId(), List.of()).stream()
+                .filter(reservation -> !credited || !owns(credit.vmIds, reservation)).toList();
         free -= held.stream().mapToDouble(reservation -> holding(reservation, found)).sum();
+        if (credited) {
+            free += credited(credit, server, found, labVms);
+        }
         return new FreeMemory(need, free, held.size());
+    }
+
+    private boolean active(Credit credit, RemoteServer server) {
+        return credit != null && credit.serverId.equals(server.getId())
+                && (credit.tornDownAt == null || !credit.tornDownAt.plus(REFRESH_TIMEOUT).isBefore(clock.instant()));
+    }
+
+    /** A finished start of the copy with these VMs. */
+    private static boolean owns(Set<Integer> vmIds, Reservation reservation) {
+        return !reservation.vmIds.isEmpty() && !Collections.disjoint(reservation.vmIds, vmIds);
+    }
+
+    /** GiB a credit gives back: exactly what room() still counts for the torn-down copy, no more. */
+    private static double credited(Credit credit, RemoteServer server, Templates found, Set<Integer> labVms) {
+        boolean inStats = (credit.upSince == null || statsReadSince(server, credit.upSince))
+                && (credit.tornDownAt == null || !statsReadSince(server, credit.tornDownAt));
+        double gb = inStats ? credit.statsGb : 0;
+        if (found != null && found.problem() == null) {
+            // Taken off above while the node still lists the VMs; gone once it is read again
+            gb += credit.vmIds.stream().filter(labVms::contains)
+                    .mapToLong(vmid -> found.unclaimed().getOrDefault(vmid, 0L)).sum() / GIB;
+        }
+        return gb;
     }
 
     /**
@@ -434,8 +532,7 @@ public class EnvironmentAvailabilityService {
 
     /** Both the server's stats and, on a node, its VM list were read after the given moment. */
     private boolean readSince(RemoteServer server, Instant moment) {
-        LocalDateTime updated = server.getRemoteServerStats() != null ? server.getRemoteServerStats().getUpdatedAt() : null;
-        if (updated == null || !updated.atZone(ZoneId.systemDefault()).toInstant().isAfter(moment)) {
+        if (!statsReadSince(server, moment)) {
             return false;
         }
         if (server.getServerType() != ServerType.PROXMOX) {
@@ -443,6 +540,11 @@ public class EnvironmentAvailabilityService {
         }
         Templates found = templates.get(server.getId());
         return found != null && found.readAt().isAfter(moment);
+    }
+
+    private static boolean statsReadSince(RemoteServer server, Instant moment) {
+        LocalDateTime updated = server.getRemoteServerStats() != null ? server.getRemoteServerStats().getUpdatedAt() : null;
+        return updated != null && updated.atZone(ZoneId.systemDefault()).toInstant().isAfter(moment);
     }
 
     private String keptFree(String where) {
