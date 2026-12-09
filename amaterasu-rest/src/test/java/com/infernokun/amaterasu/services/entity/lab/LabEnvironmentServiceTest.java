@@ -28,6 +28,7 @@ import org.springframework.context.ApplicationEventPublisher;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -39,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -218,7 +220,71 @@ class LabEnvironmentServiceTest {
     private static final long GIB = 1024L * 1024 * 1024;
 
     private static ProxmoxVM vm(int vmid, double maxGib, double usedGib) {
-        return ProxmoxVM.builder().vmid(vmid).status("running").maxmem((long) (maxGib * GIB)).mem((long) (usedGib * GIB)).build();
+        return ProxmoxVM.builder().vmid(vmid).status("running").maxmem((long) (maxGib * GIB)).mem((long) (usedGib * GIB))
+                .memhost((long) (usedGib * GIB)).build();
+    }
+
+    /**
+     * As seen live on a 15.4 GB node keeping 1 GB free: two copies of a 4.5 GB Windows environment, the node 11 GB
+     * used. Each guest reports half its memory in use (balloon driver), while the node lost all of it to them.
+     */
+    private LabEnvironmentService fullNodeOfWindowsCopies(boolean memhostReported) {
+        ProxmoxService proxmox = mock(ProxmoxService.class);
+        EnvironmentAvailabilityService real = new EnvironmentAvailabilityService(servers, labs, trackers, proxmox,
+                mock(DockerHosts.class), Clock.systemUTC(), null, 1, true);
+        mockNode.getRemoteServerStats().setAvailableRam(4.4f);
+        // Read long before the rebuild
+        mockNode.getRemoteServerStats().setUpdatedAt(LocalDateTime.now().minusMinutes(10));
+        List<ProxmoxVM> ours = List.of(windows(200, memhostReported), windows(201, memhostReported));
+        List<ProxmoxVM> theirs = List.of(windows(300, memhostReported), windows(301, memhostReported));
+        List<ProxmoxVM> listed = new ArrayList<>(List.of(
+                ProxmoxVM.builder().vmid(9003).template(true).maxmem(GIB * 3 / 2).build(),
+                ProxmoxVM.builder().vmid(9004).template(true).maxmem(GIB * 3).build()));
+        listed.addAll(ours);
+        listed.addAll(theirs);
+        when(proxmox.getVMs(mockNode)).thenReturn(listed);
+        room.setEnvironmentMode(EnvironmentMode.PER_TEAM);
+        shared.setRoomId(null);
+        shared.setSolo(true);
+        shared.setRemoteServer(mockNode);
+        shared.setLabStatus(LabStatus.ACTIVE);
+        shared.setVms(ours);
+        when(trackers.findSoloCopy(room.getEnvironment())).thenReturn(Optional.of(shared));
+        LabTracker team = LabTracker.builder().labStarted(room.getEnvironment()).remoteServer(mockNode)
+                .labStatus(LabStatus.ACTIVE).vms(theirs).build();
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(shared, team));
+        when(servers.findServerById("s1")).thenReturn(mockNode);
+        when(labs.stopLab(any(), any(), eq("t1"), any())).thenAnswer(call -> {
+            shared.setLabStatus(LabStatus.STOPPED);
+            return new LabActionResult(true, shared, "torn down");
+        });
+        when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
+        return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
+                guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class));
+    }
+
+    /** 1.5 or 3 GB configured, half of it in use as the guest reports it, all of it held on the host. */
+    private static ProxmoxVM windows(int vmid, boolean memhostReported) {
+        double max = vmid % 2 == 0 ? 1.5 : 3;
+        ProxmoxVM vm = vm(vmid, max, max / 2);
+        vm.setMemhost(memhostReported ? (long) (max * GIB) : 0);
+        return vm;
+    }
+
+    @Test
+    void aRebuildOnANodeFullOnlyBecauseOfItsOwnCopyGoesAhead() {
+        // 4.4 - 2.25 - 2.25 unclaimed: the node looks full. Its own copy back, 4.5 on the host + 2.25: 5.65 usable.
+        // Crediting what the guests report (2.25) left 3.4 and refused it
+        for (boolean memhostReported : List.of(true, false)) {
+            LabEnvironmentService rebuilding = fullNodeOfWindowsCopies(memhostReported);
+
+            LabActionResult result = rebuilding.rebuild(room, "solo");
+
+            assertThat(result.isSuccessful()).as(result.getOutput()).isTrue();
+        }
+        verify(labs, times(2)).stopLab("l1", null, "t1", null);
+        verify(labs, times(2)).startLab("l1", null, "t1", mockNode);
     }
 
     @Test

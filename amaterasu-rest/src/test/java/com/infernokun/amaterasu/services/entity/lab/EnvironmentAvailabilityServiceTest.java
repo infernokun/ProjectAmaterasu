@@ -276,13 +276,18 @@ class EnvironmentAvailabilityServiceTest {
         assertThat(availability.whyNoServer(hunt)).isNull();
     }
 
+    private static ProxmoxVM onHost(ProxmoxVM vm, double gib) {
+        vm.setMemhost((long) (gib * GIB));
+        return vm;
+    }
+
     /**
-     * A Linux Box Hunt copy on proxmox-mock, its VMs using 2.25 of their 3 GB, and stats that count it: 0.75 GB of
-     * them is unclaimed and comes off the stats' free memory too.
+     * A Linux Box Hunt copy on proxmox-mock, its VMs using 2.25 of their 3 GB on the host as in the guest, and stats
+     * that count it: 0.75 GB of them is unclaimed and comes off the stats' free memory too.
      */
     private LabTracker runningCopy(float statsFreeGb) {
         proxmox2.setNoNewLabs(true);
-        sizedTemplates(running(200, 1, 0.75), running(201, 2, 1.5));
+        sizedTemplates(onHost(running(200, 1, 0.75), 0.75), onHost(running(201, 2, 1.5), 1.5));
         free(mock, statsFreeGb);
         mock.getRemoteServerStats().setUpdatedAt(local(now.get().minusSeconds(30)));
         LabTracker copy = LabTracker.builder().remoteServer(mock).labStatus(LabStatus.ACTIVE)
@@ -312,6 +317,28 @@ class EnvironmentAvailabilityServiceTest {
         now.set(now.get().plusSeconds(5));
 
         assertThat(availability.reserve(hunt, mock, credit).server()).isEqualTo(mock);
+    }
+
+    @Test
+    void aBallooningGuestIsCreditedWhatItHoldsOnTheHostNotWhatItReports() {
+        // The guests say 2.25 GB; the node lost 3 GB to them (memhost), or reports no memhost at all
+        proxmox2.setNoNewLabs(true);
+        free(mock, 2);
+        mock.getRemoteServerStats().setUpdatedAt(local(now.get().minusSeconds(600)));
+        LabTracker copy = LabTracker.builder().remoteServer(mock).labStatus(LabStatus.ACTIVE)
+                .vms(List.of(running(200, 1, 0.75), running(201, 2, 1.5))).build();
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(copy));
+        for (boolean reported : List.of(true, false)) {
+            availability.forget("s1");
+            sizedTemplates(reported ? onHost(running(200, 1, 0.75), 1) : running(200, 1, 0.75),
+                    reported ? onHost(running(201, 2, 1.5), 2) : running(201, 2, 1.5));
+            // 2 - 0.75 unclaimed + 3 on the host + 0.75 - 1 kept = 4
+            EnvironmentAvailabilityService.Credit credit = availability.credit(hunt, mock, copy);
+            assertThat(availability.whyNoRoom(hunt, mock, credit)).isNull();
+            free(mock, 0.9f);
+            assertThat(availability.whyNoRoom(hunt, mock, credit)).isEqualTo(NO_ROOM + "2.9 GB free (keeping 1 GB free).");
+            free(mock, 2);
+        }
     }
 
     @Test
