@@ -6,6 +6,7 @@ import { EnvironmentView } from '../data/play.models';
 import { environmentStatus, trackerOf } from './environment-status';
 import { bastionOf, loginUser } from './lab-view';
 import { PasswordChipComponent } from './password-chip.component';
+import { ACCESS_VERSION } from './access-version';
 
 /**
  * Lab Markdown: a scenario or a question. {{address}}, {{port}}, {{username}} and {{subnet}} come from
@@ -48,6 +49,7 @@ export class LabMarkdownComponent {
   readonly canSeeLogin = input(false);
 
   private readonly api = inject(PlayApiService);
+  private readonly version = inject(ACCESS_VERSION, { optional: true });
   private readonly tracker = computed(() => trackerOf(this.environment()));
   /** The viewer's own login name, on a copy with player logins; null until the API has it. */
   private readonly ownUser = signal<string | null>(null);
@@ -63,11 +65,15 @@ export class LabMarkdownComponent {
   });
 
   constructor() {
+    let showing: string | null | undefined;
     effect(() => {
       const trackerId = this.trackerId();
       const wanted = this.wantsOwnUser();
+      this.version?.();
       untracked(() => {
-        this.ownUser.set(null);
+        // The same copy keeps its name on screen while it is read again
+        if (trackerId !== showing || !wanted) this.ownUser.set(null);
+        showing = trackerId;
         if (!wanted || !trackerId) return;
         this.api.access(trackerId).subscribe({
           next: access => { if (this.trackerId() === trackerId) this.ownUser.set(access.username ?? null); },

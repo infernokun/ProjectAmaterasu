@@ -1,6 +1,7 @@
 package com.infernokun.amaterasu.services.entity.lab;
 
 import com.infernokun.amaterasu.components.LabActionGuard;
+import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
@@ -21,10 +22,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 
 /**
- * Slots and the waiting line of per-player labs. A slot is a player copy that is running, or one admitted to start
- * and not finished starting yet; paused copies hold none. Admission happens under one lock per environment, so two
- * starts, or two slots freeing at once, never put more copies up than the lab's limit and never make a player two
- * copies. The line is stored, first come first served, one place per player and lab.
+ * Slots and the waiting line of labs with a copy per team or player. A slot is such a copy that is running, or one
+ * admitted to start and not finished starting yet; paused copies hold none, and a team's copy is one slot however many
+ * members it has. Admission happens under one lock per environment, so two starts, or two slots freeing at once,
+ * never put more copies up than the lab's limit and never make an owner two copies. The line is stored, first come
+ * first served, one place per copy and lab. A shared copy is admitted the same way, without limit or line, so two
+ * arrivals never start it twice.
  */
 @Component
 @RequiredArgsConstructor
@@ -33,13 +36,14 @@ public class PlayerCopyLine {
     private final LabTrackerService labTrackerService;
     private final LabActionGuard labActionGuard;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
-    /** Admitted copies still starting, by tracker id, with their environment's id. */
+    /** Admitted copies still starting, by tracker id, with their environment's id (or SHARED_SLOT and it). */
     private final Map<String, String> admitted = new ConcurrentHashMap<>();
+    private static final String SHARED_SLOT = "shared:";
 
     public enum Outcome {
         /** A slot is the caller's: start the copy, then release it. */
         ADMITTED,
-        /** No slot; the player is in line at {@code position}. */
+        /** No slot; the copy is in line at {@code position}. */
         WAITING,
         /** No slot and the caller does not queue. */
         FULL,
@@ -47,6 +51,25 @@ public class PlayerCopyLine {
         BUSY,
         /** Already running, so it already holds a slot. */
         RUNNING
+    }
+
+    /** Whose copy: the lab's shared one, a team's, or a player's own. */
+    public record Owner(String target, Team team, String playerId) {
+        public static Owner shared() {
+            return new Owner(LabEnvironmentService.SHARED, null, null);
+        }
+
+        public static Owner team(Team team) {
+            return new Owner(LabEnvironmentService.TEAM + team.getId(), team, null);
+        }
+
+        public static Owner player(String userId) {
+            return new Owner(LabEnvironmentService.PLAYER + userId, null, userId);
+        }
+
+        public boolean isShared() {
+            return team == null && playerId == null;
+        }
     }
 
     public record Ticket(Outcome outcome, LabTracker tracker, int position, Integer limit, int running) {
@@ -62,52 +85,80 @@ public class PlayerCopyLine {
         return lock != null && Thread.holdsLock(lock);
     }
 
-    /**
-     * Gives the player a slot for their copy, making the copy on first use. With {@code join}, a player without a
-     * slot takes a place in line, or keeps theirs; players ahead in line are served first.
-     */
-    public Ticket admit(Room room, String userId, boolean join) {
+    /** The owner's copy, if it exists. */
+    public Optional<LabTracker> find(Room room, Owner owner) {
         Lab environment = room.getEnvironment();
-        Integer limit = room.playerCopyLimit();
+        if (owner.isShared()) {
+            return labTrackerService.findSharedCopy(room.getId(), environment);
+        }
+        return owner.team() != null ? labTrackerService.findTeamCopy(environment, owner.team())
+                : labTrackerService.findPlayerCopy(environment, owner.playerId());
+    }
+
+    /**
+     * Gives the owner's copy a slot, making the copy on first use. With {@code join}, a copy without a slot takes a
+     * place in line for {@code queuedBy}, or keeps its place; copies ahead in line are served first.
+     */
+    public Ticket admit(Room room, Owner owner, String queuedBy, boolean join) {
+        Lab environment = room.getEnvironment();
+        Integer limit = owner.isShared() ? null : room.playerCopyLimit();
         synchronized (lock(environment)) {
-            LabTracker tracker = labTrackerService.findPlayerCopy(environment, userId).orElse(null);
-            int running = running(environment);
+            LabTracker tracker = find(room, owner).orElse(null);
+            int running = owner.isShared() ? 0 : running(environment);
             if (tracker != null && (admitted.containsKey(tracker.getId()) || labActionGuard.isBusy(tracker.getId()))) {
                 return new Ticket(Outcome.BUSY, tracker, 0, limit, running);
             }
             if (tracker != null && EnvironmentStatuses.isUp(tracker)) {
-                waits.leave(room.getId(), userId);
+                if (!owner.isShared()) {
+                    waits.leaveTarget(room.getId(), owner.target());
+                }
                 return new Ticket(Outcome.RUNNING, tracker, 0, limit, running);
             }
+            if (owner.isShared()) {
+                return new Ticket(Outcome.ADMITTED, take(room, tracker, owner), 0, null, 0);
+            }
             List<PlayerCopyWait> line = waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId());
-            int ahead = indexOf(line, userId);
+            int ahead = indexOf(line, owner.target());
             if (ahead < 0) {
                 ahead = line.size();
             }
             if (limit == null || limit - running > ahead) {
-                tracker = take(environment, tracker, userId);
-                waits.leave(room.getId(), userId);
+                tracker = take(room, tracker, owner);
+                waits.leaveTarget(room.getId(), owner.target());
                 return new Ticket(Outcome.ADMITTED, tracker, 0, limit, running);
             }
             if (!join) {
                 return new Ticket(Outcome.FULL, tracker, 0, limit, running);
             }
-            if (indexOf(line, userId) < 0) {
-                try {
-                    waits.save(PlayerCopyWait.builder().roomId(room.getId()).userId(userId).joinedAt(Instant.now()).build());
-                } catch (DataIntegrityViolationException alreadyThere) {
-                    // Another instance put them in line first
-                }
+            if (indexOf(line, owner.target()) < 0) {
+                enqueue(room, owner, queuedBy);
             }
             return new Ticket(Outcome.WAITING, tracker, ahead + 1, limit, running);
         }
     }
 
+    /** Puts the copy in line, behind everyone there, unless it already has a place. */
+    public void enqueue(Room room, Owner owner, String queuedBy) {
+        if (indexOf(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId()), owner.target()) >= 0) {
+            return;
+        }
+        String userId = queuedBy != null ? queuedBy : owner.playerId();
+        // One place per player: an older place for another copy of theirs goes
+        waits.leave(room.getId(), userId);
+        try {
+            waits.save(PlayerCopyWait.builder().roomId(room.getId()).userId(userId).target(owner.target())
+                    .joinedAt(Instant.now()).build());
+        } catch (DataIntegrityViolationException alreadyThere) {
+            // Another instance put it in line first
+        }
+    }
+
     /**
-     * The next player in line while a slot is free, admitted; null when there is no slot or nobody waits. Players
-     * {@code eligible} turns down (removed, banned, disabled) lose their place; those already running leave the line.
+     * The next copy in line while a slot is free, admitted; null when there is no slot or nothing waits. Entries
+     * {@code eligible} turns down (a player removed, banned, disabled or now on a team; a team with nobody left) lose
+     * their place; copies already running leave the line.
      */
-    public Ticket admitNext(Room room, Predicate<String> eligible) {
+    public Admitted admitNext(Room room, Predicate<PlayerCopyWait> eligible, java.util.function.Function<PlayerCopyWait, Owner> owners) {
         Lab environment = room.getEnvironment();
         Integer limit = room.playerCopyLimit();
         synchronized (lock(environment)) {
@@ -116,22 +167,28 @@ public class PlayerCopyLine {
                 return null;
             }
             for (PlayerCopyWait wait : waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())) {
-                if (!eligible.test(wait.getUserId())) {
-                    waits.leave(room.getId(), wait.getUserId());
+                Owner owner = eligible.test(wait) ? owners.apply(wait) : null;
+                if (owner == null) {
+                    waits.delete(wait);
                     continue;
                 }
-                LabTracker tracker = labTrackerService.findPlayerCopy(environment, wait.getUserId()).orElse(null);
+                LabTracker tracker = find(room, owner).orElse(null);
                 if (tracker != null && (admitted.containsKey(tracker.getId()) || labActionGuard.isBusy(tracker.getId()))) {
                     continue;
                 }
-                waits.leave(room.getId(), wait.getUserId());
+                waits.delete(wait);
                 if (tracker != null && EnvironmentStatuses.isUp(tracker)) {
                     continue;
                 }
-                return new Ticket(Outcome.ADMITTED, take(environment, tracker, wait.getUserId()), 0, limit, running + 1);
+                return new Admitted(new Ticket(Outcome.ADMITTED, take(room, tracker, owner), 0, limit, running + 1),
+                        owner, wait.getUserId());
             }
             return null;
         }
+    }
+
+    /** A copy admitted from the line, with its owner and the player whose arrival queued it. */
+    public record Admitted(Ticket ticket, Owner owner, String queuedBy) {
     }
 
     /** Keeps a running copy's slot while it is taken down and started again, as in a rebuild. */
@@ -148,10 +205,10 @@ public class PlayerCopyLine {
         }
     }
 
-    /** Player copies of the environment holding a slot: running, or admitted and starting. */
+    /** Team and player copies of the environment holding a slot: running, or admitted and starting. */
     public int running(Lab environment) {
         Set<String> ids = new HashSet<>();
-        labTrackerService.findPlayerCopies(environment).stream().filter(EnvironmentStatuses::isUp)
+        labTrackerService.findOwnedCopies(environment).stream().filter(EnvironmentStatuses::isUp)
                 .forEach(tracker -> ids.add(tracker.getId()));
         admitted.forEach((trackerId, environmentId) -> {
             if (environmentId.equals(environment.getId())) {
@@ -165,9 +222,9 @@ public class PlayerCopyLine {
         return trackerId != null && admitted.containsKey(trackerId);
     }
 
-    /** The player's place in line, from 1; empty when not waiting. */
-    public Optional<Integer> position(Room room, String userId) {
-        int index = indexOf(line(room), userId);
+    /** The copy's place in line, from 1; empty when not waiting. */
+    public Optional<Integer> position(Room room, String target) {
+        int index = indexOf(line(room), target);
         return index < 0 ? Optional.empty() : Optional.of(index + 1);
     }
 
@@ -179,33 +236,41 @@ public class PlayerCopyLine {
         return waits.existsByRoomId(room.getId());
     }
 
-    /** Takes the player out of line; false when they were not in it. */
-    public boolean leave(Room room, String userId) {
-        return waits.leave(room.getId(), userId) > 0;
+    /** Takes the copy out of line; false when it was not in it. */
+    public boolean leave(Room room, String target) {
+        return waits.leaveTarget(room.getId(), target) > 0;
     }
 
     public void clear(String roomId) {
         waits.clear(roomId);
     }
 
-    private LabTracker take(Lab environment, LabTracker tracker, String userId) {
+    private LabTracker take(Room room, LabTracker tracker, Owner owner) {
+        Lab environment = room.getEnvironment();
         if (tracker == null) {
             tracker = labTrackerService.createLabTracker(LabTracker.builder()
                     .labStarted(environment)
-                    .ownerUserId(userId)
+                    .labOwner(owner.team())
+                    .roomId(owner.isShared() ? room.getId() : null)
+                    .ownerUserId(owner.playerId())
                     .labStatus(LabStatus.NONE)
                     .build());
         }
-        admitted.put(tracker.getId(), environment.getId());
+        admitted.put(tracker.getId(), owner.isShared() ? SHARED_SLOT + environment.getId() : environment.getId());
         return tracker;
     }
 
-    private static int indexOf(List<PlayerCopyWait> line, String userId) {
+    static int indexOf(List<PlayerCopyWait> line, String target) {
         for (int i = 0; i < line.size(); i++) {
-            if (line.get(i).getUserId().equals(userId)) {
+            if (target.equals(targetOf(line.get(i)))) {
                 return i;
             }
         }
         return -1;
+    }
+
+    /** Entries from before team copies queued name only their player. */
+    public static String targetOf(PlayerCopyWait wait) {
+        return wait.getTarget() != null ? wait.getTarget() : LabEnvironmentService.PLAYER + wait.getUserId();
     }
 }

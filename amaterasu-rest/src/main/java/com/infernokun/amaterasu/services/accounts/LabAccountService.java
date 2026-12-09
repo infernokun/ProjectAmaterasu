@@ -1,6 +1,8 @@
 package com.infernokun.amaterasu.services.accounts;
 
 import com.infernokun.amaterasu.components.CurrentUser;
+import com.infernokun.amaterasu.components.TeamResolver;
+import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.exceptions.ResourceInUseException;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.lab.LabAccount;
@@ -13,10 +15,14 @@ import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.utils.AESUtil;
+import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
+import com.infernokun.amaterasu.websocket.RoomActivityEvent;
+import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -27,6 +33,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -36,12 +43,15 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * Each player's own login on a shared copy, so players on one copy cannot read each other's files. A login is made
  * the first time the player asks for access, made again with the same name and password when the copy is deployed
  * fresh, locked when the player can no longer use the copy (team move, removal, ban) and unlocked when they can
- * again, and removed when they start over. Staff keep the copy's shared login. Passwords are never logged.
+ * again, and removed when they start over. A team's copy has one login for all its members instead ("t-" and the
+ * team's name); when a member leaves (moved, removed, banned, disabled) its password changes and its sessions end.
+ * Staff keep the copy's shared login. Passwords are never logged.
  */
 @Service
 public class LabAccountService {
@@ -49,11 +59,16 @@ public class LabAccountService {
     /** The group a team copy's logins share, with its folder /srv/team. */
     public static final String TEAM_GROUP = "team";
     static final String PREFIX = "p-";
+    static final String TEAM_PREFIX = "t-";
+    /** The userId of a team login's row: this and the team's id. */
+    public static final String TEAM_KEY = "team:";
     static final int MAX_NAME = 32;
     public static final String CREATED = "PLAYER_LOGIN_CREATED";
     public static final String LOCKED = "PLAYER_LOGIN_LOCKED";
     public static final String UNLOCKED = "PLAYER_LOGIN_UNLOCKED";
     public static final String REMOVED = "PLAYER_LOGIN_REMOVED";
+    public static final String TEAM_CREATED = "TEAM_LOGIN_CREATED";
+    public static final String TEAM_ROTATED = "TEAM_LOGIN_ROTATED";
     private static final int STRIPES = 64;
 
     private final LabAccountRepository repository;
@@ -61,6 +76,9 @@ public class LabAccountService {
     private final UserRepository users;
     private final List<CopyAccounts> backends;
     private final CurrentUser currentUser;
+    private final TeamResolver teamResolver;
+    private final RoomRepository rooms;
+    private final ApplicationEventPublisher events;
     private final AESUtil aesUtil;
     private final AuditService auditService;
     private final TransactionTemplate readOnly;
@@ -69,7 +87,8 @@ public class LabAccountService {
     private final Object[] trackerLocks = stripes();
 
     public LabAccountService(LabAccountRepository repository, LabTrackerRepository trackers, UserRepository users,
-                             List<CopyAccounts> backends, CurrentUser currentUser, AESUtil aesUtil,
+                             List<CopyAccounts> backends, CurrentUser currentUser, TeamResolver teamResolver,
+                             RoomRepository rooms, ApplicationEventPublisher events, AESUtil aesUtil,
                              AuditService auditService, PlatformTransactionManager transactionManager,
                              @Value("${amaterasu.accounts.async:true}") boolean async) {
         this.repository = repository;
@@ -77,6 +96,9 @@ public class LabAccountService {
         this.users = users;
         this.backends = backends;
         this.currentUser = currentUser;
+        this.teamResolver = teamResolver;
+        this.rooms = rooms;
+        this.events = events;
         this.aesUtil = aesUtil;
         this.auditService = auditService;
         this.readOnly = new TransactionTemplate(transactionManager);
@@ -113,11 +135,11 @@ public class LabAccountService {
     }
 
     /**
-     * The implementation that makes players' logins on this copy, when it gives them their own. A mixed copy whose
+     * The implementation that makes managed logins on this copy: shared and team copies. A mixed copy whose
      * containers and VMs both take logins gets both, with the same name and password.
      */
     public Optional<CopyAccounts> backendFor(LabTracker tracker) {
-        if (tracker.isPlayerCopy()) {
+        if (!tracker.isShared() && !tracker.isTeamCopy()) {
             return Optional.empty();
         }
         List<CopyAccounts> found = backends.stream().filter(backend -> backend.supports(tracker)).toList();
@@ -167,10 +189,24 @@ public class LabAccountService {
      * for one player and copy make the login once.
      */
     public Login ensure(LabTracker tracker, User user) {
+        if (tracker.isTeamCopy()) {
+            return ensureTeam(tracker);
+        }
+        return ensure(tracker, user.getId(), user.getUsername(), PREFIX, null);
+    }
+
+    /** The team's one login on its copy, made on the first member's access. */
+    public Login ensureTeam(LabTracker tracker) {
+        Team team = tracker.getLabOwner();
+        return ensure(tracker, TEAM_KEY + team.getId(), team.getName(), TEAM_PREFIX, () -> memberIds(tracker));
+    }
+
+    private Login ensure(LabTracker tracker, String key, String who, String prefix,
+                         java.util.function.Supplier<Set<String>> members) {
         CopyAccounts backend = backendFor(tracker)
                 .orElseThrow(() -> new IllegalStateException("Players share this copy's login"));
-        synchronized (lockFor(tracker.getId(), user.getId())) {
-            LabAccount account = repository.findByTrackerIdAndUserId(tracker.getId(), user.getId()).orElse(null);
+        synchronized (lockFor(tracker.getId(), key)) {
+            LabAccount account = repository.findByTrackerIdAndUserId(tracker.getId(), key).orElse(null);
             if (account != null && account.getState() == LabAccountState.ACTIVE && account.isApplied()
                     && Objects.equals(account.getGeneration(), tracker.currentGeneration())) {
                 return login(account);
@@ -185,7 +221,10 @@ public class LabAccountService {
             boolean created = account == null || account.getState() == LabAccountState.REMOVED;
             boolean wasLocked = account != null && account.getState() == LabAccountState.LOCKED;
             if (account == null) {
-                account = reserve(tracker, user, backend.maxNameLength(tracker));
+                account = reserve(tracker, key, who, prefix, backend.maxNameLength(tracker));
+                if (members != null) {
+                    account.setMembers(join(members.get()));
+                }
             } else if (account.getState() == LabAccountState.REMOVED) {
                 if (!account.isApplied() && Objects.equals(account.getGeneration(), tracker.currentGeneration())) {
                     // The old home is still in the copy: a start over gets a fresh one
@@ -195,23 +234,23 @@ public class LabAccountService {
             }
             account = provision(account, tracker, backend);
             if (created) {
-                audit(CREATED, account, tracker, user.getUsername(), "Made on first access");
+                audit(members != null ? TEAM_CREATED : CREATED, account, tracker, who, "Made on first access");
             } else if (wasLocked) {
-                audit(UNLOCKED, account, tracker, user.getUsername(), "Can use the copy again");
+                audit(UNLOCKED, account, tracker, who, "Can use the copy again");
             }
             return login(account);
         }
     }
 
     /** A new row with a free name, saved before anything runs in the copy so the name stays this player's. */
-    private LabAccount reserve(LabTracker tracker, User user, int maxName) {
+    private LabAccount reserve(LabTracker tracker, String key, String who, String prefix, int maxName) {
         synchronized (trackerLocks[Math.floorMod(tracker.getId().hashCode(), STRIPES)]) {
             for (int attempt = 0; attempt < 3; attempt++) {
-                String username = freeName(tracker.getId(), user.getUsername(), maxName);
+                String username = freeName(tracker.getId(), loginName(prefix, who, maxName), maxName);
                 try {
                     return repository.saveAndFlush(LabAccount.builder()
                             .trackerId(tracker.getId())
-                            .userId(user.getId())
+                            .userId(key)
                             .username(username)
                             .password(aesUtil.encrypt(ProxmoxService.newPassword()))
                             .generation(tracker.currentGeneration())
@@ -220,18 +259,17 @@ public class LabAccountService {
                             .build());
                 } catch (DataIntegrityViolationException e) {
                     // Another instance took the name or made this player's row first
-                    Optional<LabAccount> mine = repository.findByTrackerIdAndUserId(tracker.getId(), user.getId());
+                    Optional<LabAccount> mine = repository.findByTrackerIdAndUserId(tracker.getId(), key);
                     if (mine.isPresent()) {
                         return mine.get();
                     }
                 }
             }
-            throw new IllegalStateException("Could not pick a login name for " + user.getUsername());
+            throw new IllegalStateException("Could not pick a login name for " + who);
         }
     }
 
-    private String freeName(String trackerId, String playerName, int maxName) {
-        String base = loginName(playerName, maxName);
+    private String freeName(String trackerId, String base, int maxName) {
         if (!repository.existsByTrackerIdAndUsername(trackerId, base)) {
             return base;
         }
@@ -251,12 +289,21 @@ public class LabAccountService {
 
     /** As above, at most {@code maxName} long (Windows takes 20). */
     static String loginName(String playerName, int maxName) {
-        String cleaned = (playerName == null ? "" : playerName).toLowerCase(Locale.ROOT)
+        return loginName(PREFIX, playerName, maxName);
+    }
+
+    /** A team login: "t-" and the team's name. */
+    static String teamLoginName(String teamName, int maxName) {
+        return loginName(TEAM_PREFIX, teamName, maxName);
+    }
+
+    private static String loginName(String prefix, String owner, int maxName) {
+        String cleaned = (owner == null ? "" : owner).toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9_-]+", "-").replaceAll("-{2,}", "-").replaceAll("^-|-$", "");
         if (cleaned.isEmpty()) {
-            cleaned = "player";
+            cleaned = TEAM_PREFIX.equals(prefix) ? "team" : "player";
         }
-        String name = PREFIX + cleaned;
+        String name = prefix + cleaned;
         return name.length() > maxName ? name.substring(0, maxName).replaceAll("-$", "") : name;
     }
 
@@ -275,9 +322,9 @@ public class LabAccountService {
         return repository.save(account);
     }
 
-    /** Teammates share a group and its folder; the solo and shared copies have none. */
+    /** A team login keeps the team group and its folder; shared copies have none. */
     static String groupFor(LabTracker tracker) {
-        return tracker.getLabOwner() != null && !tracker.isShared() && !tracker.isSolo() ? TEAM_GROUP : null;
+        return tracker.isTeamCopy() ? TEAM_GROUP : null;
     }
 
     private Login login(LabAccount account) {
@@ -288,7 +335,21 @@ public class LabAccountService {
 
     @TransactionalEventListener(fallbackExecution = true)
     public void onAccessChanged(PlayerAccessChangedEvent event) {
-        later(event.everyone() ? ignored -> sweep() : ignored -> event.userIds().forEach(this::reconcile));
+        later(event.everyone() ? ignored -> sweep() : ignored -> {
+            event.userIds().forEach(this::reconcile);
+            reconcileTeams();
+        });
+    }
+
+    /** Every team login matches its team's members now. */
+    public void reconcileTeams() {
+        for (LabAccount account : repository.findByUserIdStartingWith(TEAM_KEY)) {
+            try {
+                reconcileTeam(account.getId());
+            } catch (RuntimeException e) {
+                LOGGER.warn("Could not update team login {} on {}: {}", account.getUsername(), account.getTrackerId(), e.getMessage());
+            }
+        }
     }
 
     @TransactionalEventListener(fallbackExecution = true)
@@ -327,7 +388,8 @@ public class LabAccountService {
             userIds.add(account.getUserId());
             trackerIds.add(account.getTrackerId());
         });
-        userIds.forEach(this::reconcile);
+        userIds.stream().filter(id -> !isTeamKey(id)).forEach(this::reconcile);
+        reconcileTeams();
         // What waited for a host: a VM still booting at the start, a lock on a paused copy, a failed call
         trackerIds.forEach(this::sync);
     }
@@ -346,17 +408,21 @@ public class LabAccountService {
     private record Seen(LabTracker tracker, User user, boolean plays) {
     }
 
-    /** The copy and the player as they are now, read in one transaction. */
+    /** The copy and the player as they are now, read in one transaction. Own logins exist on shared copies only. */
     private Seen look(LabAccount account) {
         return readOnly.execute(status -> {
             LabTracker tracker = trackers.findById(account.getTrackerId()).orElse(null);
             User user = users.findById(account.getUserId()).orElse(null);
-            boolean plays = tracker != null && user != null && currentUser.playsIn(user, tracker);
+            boolean plays = tracker != null && user != null && tracker.isShared() && currentUser.playsIn(user, tracker);
             return new Seen(tracker, user, plays);
         });
     }
 
     private void reconcile(LabAccount snapshot) {
+        if (isTeamKey(snapshot.getUserId())) {
+            reconcileTeam(snapshot.getId());
+            return;
+        }
         synchronized (lockFor(snapshot.getTrackerId(), snapshot.getUserId())) {
             LabAccount account = repository.findById(snapshot.getId()).orElse(null);
             if (account == null || account.getState() == LabAccountState.REMOVED) {
@@ -468,6 +534,10 @@ public class LabAccountService {
     }
 
     private void sync(LabAccount snapshot) {
+        if (isTeamKey(snapshot.getUserId())) {
+            syncTeam(snapshot.getId());
+            return;
+        }
         synchronized (lockFor(snapshot.getTrackerId(), snapshot.getUserId())) {
             LabAccount account = repository.findById(snapshot.getId()).orElse(null);
             if (account == null) {
@@ -503,6 +573,125 @@ public class LabAccountService {
                                 .ifPresent(backend -> provision(account, tracker, backend));
                     }
                 }
+            }
+        }
+    }
+
+    // --- Team logins ----------------------------------------------------------------------------------------------
+
+    static boolean isTeamKey(String userId) {
+        return userId != null && userId.startsWith(TEAM_KEY);
+    }
+
+    /** Who may use a team's copy now: its members that are enabled and not removed or banned. */
+    private Set<String> memberIds(LabTracker tracker) {
+        Set<String> ids = readOnly.execute(status -> {
+            LabTracker current = trackers.findById(tracker.getId()).orElse(tracker);
+            if (current.getLabOwner() == null) {
+                return Set.<String>of();
+            }
+            return teamResolver.members(current.getLabOwner()).stream()
+                    .filter(user -> currentUser.playsIn(user, current))
+                    .map(User::getId).collect(Collectors.toCollection(java.util.TreeSet::new));
+        });
+        return ids == null ? Set.of() : ids;
+    }
+
+    private static String join(Set<String> ids) {
+        return String.join(",", ids);
+    }
+
+    private static Set<String> split(String ids) {
+        return ids == null || ids.isBlank() ? Set.of()
+                : Arrays.stream(ids.split(",")).filter(id -> !id.isBlank()).collect(Collectors.toCollection(java.util.TreeSet::new));
+    }
+
+    /**
+     * A member left since the login was last given out: a new password, made in the copy at once when it runs (and
+     * its open sessions ended), or on its next start. Members who joined only widen the list.
+     */
+    private void reconcileTeam(String accountId) {
+        LabAccount snapshot = repository.findById(accountId).orElse(null);
+        if (snapshot == null) {
+            return;
+        }
+        synchronized (lockFor(snapshot.getTrackerId(), snapshot.getUserId())) {
+            LabAccount account = repository.findById(accountId).orElse(null);
+            if (account == null) {
+                return;
+            }
+            LabTracker tracker = readOnly.execute(status -> trackers.findById(account.getTrackerId()).orElse(null));
+            if (tracker == null || tracker.getLabStatus() == LabStatus.DELETED || !tracker.isTeamCopy()) {
+                repository.delete(account);
+                return;
+            }
+            Set<String> before = split(account.getMembers());
+            Set<String> now = memberIds(tracker);
+            Set<String> left = new java.util.TreeSet<>(before);
+            left.removeAll(now);
+            if (left.isEmpty()) {
+                if (!now.equals(before)) {
+                    account.setMembers(join(now));
+                    repository.save(account);
+                }
+                return;
+            }
+            rotate(account, tracker, now, left);
+        }
+    }
+
+    private void rotate(LabAccount account, LabTracker tracker, Set<String> now, Set<String> left) {
+        account.setPassword(aesUtil.encrypt(ProxmoxService.newPassword()));
+        account.setMembers(join(now));
+        account.setState(LabAccountState.ACTIVE);
+        account.setApplied(false);
+        account.setUpdatedAt(LocalDateTime.now());
+        LabAccount saved = repository.save(account);
+        String outcome;
+        Optional<CopyAccounts> backend = backendFor(tracker);
+        if (!Objects.equals(saved.getGeneration(), tracker.currentGeneration())) {
+            outcome = "made with it on the copy's next start";
+        } else if (backend.isPresent() && backend.get().running(tracker)) {
+            try {
+                provision(saved, tracker, backend.get());
+                backend.get().apply(tracker, CopyAccounts.Action.KILL, saved.getUsername(), null, null);
+                outcome = "changed in the copy and its sessions ended";
+            } catch (CopyAccounts.Failed e) {
+                LOGGER.warn("Rotating {} on {} failed: {}", saved.getUsername(), tracker.getId(), e.getMessage());
+                outcome = "changed in the copy when it runs again (" + e.getMessage() + ")";
+            }
+        } else {
+            outcome = "changed in the copy when it runs again";
+        }
+        String names = left.stream().map(id -> users.findById(id).map(User::getUsername).orElse(id))
+                .sorted(String.CASE_INSENSITIVE_ORDER).collect(Collectors.joining(", "));
+        audit(TEAM_ROTATED, saved, tracker, tracker.getLabOwner().getName(), "New password after " + names
+                + (left.size() == 1 ? " left the team; " : " left the team; ") + outcome);
+        // Members' pages show the new password
+        events.publishEvent(new LabTrackerChangedEvent(tracker, false));
+        String environmentId = tracker.getLabStarted() != null ? tracker.getLabStarted().getId() : null;
+        rooms.findAll().stream().filter(room -> room.effectiveMode().ownsCopies() && environmentId != null
+                        && environmentId.equals(room.getEnvironmentId()))
+                .forEach(room -> events.publishEvent(new RoomActivityEvent(room.getId())));
+    }
+
+    /** After a start: a team login made on an older generation, or not made yet, is made again. */
+    private void syncTeam(String accountId) {
+        reconcileTeam(accountId);
+        LabAccount snapshot = repository.findById(accountId).orElse(null);
+        if (snapshot == null) {
+            return;
+        }
+        synchronized (lockFor(snapshot.getTrackerId(), snapshot.getUserId())) {
+            LabAccount account = repository.findById(accountId).orElse(null);
+            LabTracker tracker = account == null ? null : readOnly.execute(status -> trackers.findById(account.getTrackerId()).orElse(null));
+            if (account == null || tracker == null) {
+                return;
+            }
+            boolean current = Objects.equals(account.getGeneration(), tracker.currentGeneration());
+            if (!current || !account.isApplied()) {
+                backendFor(tracker).filter(backend -> backend.running(tracker))
+                        .ifPresent(backend -> provision(account, tracker, backend));
             }
         }
     }

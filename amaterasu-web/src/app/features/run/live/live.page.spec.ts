@@ -28,7 +28,8 @@ describe('LivePage room picker', () => {
   const auth = new FakeAuthService();
 
   function create(facilitated: { id: string; name: string }[], currentRoom?: { id: string }) {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['live', 'allTrackers', 'teams', 'labEnvironment', 'environmentAction']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['live', 'allTrackers', 'teams', 'labEnvironment', 'environmentAction',
+      'pauseLab']);
     api.labEnvironment.and.returnValue(of(null));
     api.live.and.callFake((id: string) => of(live(id, facilitated.find(room => room.id === id)?.name ?? id)));
     api.allTrackers.and.returnValue(of([]));
@@ -114,5 +115,23 @@ describe('LivePage room picker', () => {
     await fixture.whenStable();
     expect(confirm.open).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Rebuild Red?' }));
     expect(api.environmentAction).toHaveBeenCalledWith('r1', 'rebuild', 'team:red');
+  });
+
+  it('shows the lab run controls with the copies, and pauses the lab', async () => {
+    auth.signIn({ id: 'f1', username: 'dkim' }, 'FACILITATOR');
+    const fixture = create([{ id: 'r1', name: 'Winter Range' }]);
+    api.labEnvironment.and.returnValue(of({
+      labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null, tracker: null,
+      canControl: true, note: null, copiesRunning: 0, copies: [], ownedCopies: true, labState: 'RUNNING', labStartedAt: '2026-12-09T09:00:00Z',
+      labRun: { state: 'RUNNING', changedAt: '2026-12-09T09:00:00Z', changedBy: 'dkim', autoRun: false, opensAt: null, closesAt: null,
+        prepareLeadMinutes: 10, roster: null, prepare: null, choices: { teams: [], players: [] } },
+    }));
+    api.pauseLab.and.returnValue(of({ successful: true, message: 'Lab paused', environment: null }));
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('app-lab-run .state')!.textContent).toContain('Running');
+    [...el.querySelectorAll<HTMLButtonElement>('app-lab-run button')].find(b => b.textContent!.trim() === 'Pause lab')!.click();
+    await fixture.whenStable();
+    expect(api.pauseLab).toHaveBeenCalledWith('r1');
   });
 });

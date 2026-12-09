@@ -7,6 +7,7 @@ import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { MonoIdComponent } from '../../../shared/ui/mono-id.component';
 import { PlayApiService } from '../data/play-api.service';
+import { ACCESS_VERSION } from './access-version';
 import { bastionOf, loginUser } from './lab-view';
 
 /**
@@ -87,6 +88,7 @@ import { bastionOf, loginUser } from './lab-view';
 export class LabAccessComponent {
   private readonly api = inject(PlayApiService);
   private readonly clipboard = inject(Clipboard);
+  private readonly version = inject(ACCESS_VERSION, { optional: true });
 
   readonly tracker = input.required<LabTracker>();
   /** Card size: the command and password, no tips. */
@@ -131,25 +133,32 @@ export class LabAccessComponent {
   private timer?: ReturnType<typeof setTimeout>;
 
   constructor() {
-    // A fresh copy has a new password
+    // A fresh copy has a new password; the same copy may have a rotated one
+    let showing: string | undefined;
     effect(() => {
-      this.trackerId();
+      const key = `${this.trackerId()}|${this.playerLogins()}`;
+      this.version?.();
       const own = this.playerLogins();
       untracked(() => {
-        this.password.set(null);
-        this.ownUser.set(null);
-        this.shown.set(false);
-        this.error.set('');
-        if (own) void this.load();
+        if (key !== showing) {
+          showing = key;
+          this.password.set(null);
+          this.ownUser.set(null);
+          this.shown.set(false);
+          this.error.set('');
+          if (own) void this.load();
+        } else if (this.password() !== null || this.ownUser() !== null) {
+          void this.load(true);
+        }
       });
     });
   }
 
-  private async load(): Promise<string | null> {
-    if (this.password()) return this.password();
+  private async load(fresh = false): Promise<string | null> {
+    if (!fresh && this.password()) return this.password();
     const trackerId = this.tracker().id;
     // One request per copy at a time: the first one for a player's own login makes it
-    if (this.pending?.trackerId !== trackerId) {
+    if (fresh || this.pending?.trackerId !== trackerId) {
       const request = { trackerId, reply: this.fetch() };
       this.pending = request;
       void request.reply.finally(() => {

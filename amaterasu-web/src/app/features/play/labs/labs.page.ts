@@ -74,11 +74,10 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
               @if (card.view.meta; as meta) {
                 <app-status-badge [tone]="meta.tone" [label]="meta.label" />
                 <span class="tag">{{ modeTag(card.environmentMode) }}</span>
-                @if (card.environmentMode === 'PER_TEAM' && card.canRun && card.environment!.copiesRunning) {
-                  <span class="tag">{{ card.environment!.copiesRunning }} running</span>
-                }
-                @if (card.environmentMode === 'PER_PLAYER' && card.environment!.copyLimit) {
+                @if (card.environmentMode !== 'SHARED' && card.environment!.copyLimit) {
                   <span class="tag">{{ card.environment!.copiesRunning }} of {{ card.environment!.copyLimit }} running</span>
+                } @else if (card.environmentMode !== 'SHARED' && card.canRun && card.environment!.copiesRunning) {
+                  <span class="tag">{{ card.environment!.copiesRunning }} running</span>
                 }
               } @else {
                 <span class="tag accent">No setup needed</span>
@@ -118,8 +117,7 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
                     <button type="button" class="btn sm" (click)="startShared(card)"><app-icon name="play" size="sm" />{{ card.view.status === 'FAILED' ? 'Start fresh' : 'Start' }}</button>
                   }
                 } @else if (card.environmentMode === 'PER_TEAM' || card.environmentMode === 'PER_PLAYER') {
-                  <a class="btn sm ghost" [routerLink]="['/labs', card.id]"
-                     [title]="card.environmentMode === 'PER_TEAM' ? 'Start and stop each team copy' : 'Start and stop each player copy'">Manage</a>
+                  <a class="btn sm ghost" [routerLink]="['/labs', card.id]" title="Start the lab and manage its copies">Manage</a>
                 }
               }
             </div>
@@ -285,7 +283,7 @@ export class LabsPage {
   }
 
   protected modeTag(mode: EnvironmentMode): string {
-    return mode === 'SHARED' ? 'Shared environment' : mode === 'PER_PLAYER' ? 'Your own copy' : 'Team copies';
+    return mode === 'SHARED' ? 'Shared environment' : 'Copy per team or player';
   }
 
   /** Admins' and facilitators' quick Start for a shared lab. */

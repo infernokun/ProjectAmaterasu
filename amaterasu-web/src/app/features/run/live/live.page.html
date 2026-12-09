@@ -103,6 +103,12 @@
         }
       </section>
 
+      @if (environment()?.labRun) {
+        <section class="card run-card" aria-label="Lab run">
+          <app-lab-run [labId]="live.roomId" [environment]="environment()!" (changed)="environment.set($event)" />
+        </section>
+      }
+
       @if (copies().length) {
         <section class="card flush" aria-labelledby="cp-h">
           <div class="card-head"><h2 class="h2" id="cp-h">Environment copies</h2><span class="small muted">{{ live.roomName }}</span></div>

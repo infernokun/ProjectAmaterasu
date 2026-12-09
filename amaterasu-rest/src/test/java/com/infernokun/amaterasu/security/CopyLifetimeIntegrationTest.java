@@ -189,9 +189,12 @@ class CopyLifetimeIntegrationTest extends IntegrationSupport {
         assertThat(paused.getExpiresAt()).isNull();
         assertThat(events("LAB_AUTO_PAUSED", redCopy)).singleElement()
                 .satisfies(event -> assertThat(event.getDetail()).startsWith("Paused after 1 h 15 m on "));
+        Room running = roomRepository.findById(room.getId()).orElseThrow();
+        running.setLabState(com.infernokun.amaterasu.models.enums.LabRunState.RUNNING);
+        roomRepository.save(running);
         JsonNode env = data(call(get("/api/room/" + room.getId() + "/environment"), redPlayer).andExpect(status().isOk()).andReturn());
         assertThat(env.get("status").asText()).isEqualTo("PAUSED");
-        assertThat(env.get("note").asText()).isEqualTo("Paused after 1 h 15 m. An admin resumes this environment.");
+        assertThat(env.get("note").asText()).isEqualTo("Paused after 1 h 15 m. Open the lab again to resume it.");
 
         // A resume starts a new deadline and clears the reason, but the run's extends stay used
         start(room, "team:" + red.getId());

@@ -10,7 +10,7 @@ import { ChallengeFormComponent } from '../../../build/rooms/challenge-form.comp
 import { RoomEditorStore } from '../../../build/rooms/room-editor.store';
 import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from '../../../build/rooms/scenario-field.component';
 import { LabRulesFieldsComponent } from '../../../build/rooms/lab-rules-fields.component';
-import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem } from '../../../build/rooms/lab-rules';
+import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem, runFrom } from '../../../build/rooms/lab-rules';
 import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LeavesEdits } from './leave-edit.guard';
 
@@ -202,7 +202,7 @@ export class LabQuickEditPage implements LeavesEdits {
   protected async saveRules(): Promise<void> {
     this.savingRules.set(true);
     try {
-      await this.store.saveRoom({ rules: rulesFrom(this.rules()) });
+      await this.store.saveRoom({ rules: rulesFrom(this.rules()), ...runFrom(this.rules()) });
       this.toast.success('Schedule and rules saved');
       await this.lab?.reload();
     } catch (error) {

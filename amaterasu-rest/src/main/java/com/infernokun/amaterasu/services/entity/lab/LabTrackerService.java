@@ -107,6 +107,20 @@ public class LabTrackerService extends BaseService {
                 .toList();
     }
 
+    /** Every team's copy of the environment that was not removed. */
+    public List<LabTracker> findTeamCopies(Lab environment) {
+        return labTrackerRepository.findByLabStarted(environment).stream()
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && tracker.isTeamCopy())
+                .toList();
+    }
+
+    /** Copies a team or a player owns, which the lab's running limit counts. */
+    public List<LabTracker> findOwnedCopies(Lab environment) {
+        return labTrackerRepository.findByLabStarted(environment).stream()
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && (tracker.isTeamCopy() || tracker.isPlayerCopy()))
+                .toList();
+    }
+
     public List<LabTracker> findLabTrackerByLabStatus(LabStatus labStatus) {
         return labTrackerRepository.findByLabStatus(labStatus);
     }

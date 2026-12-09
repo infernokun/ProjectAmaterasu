@@ -1,17 +1,19 @@
 package com.infernokun.amaterasu.services.entity.lab;
 
 import com.infernokun.amaterasu.components.CurrentUser;
+import com.infernokun.amaterasu.components.TeamResolver;
+import com.infernokun.amaterasu.models.entities.Team;
+import com.infernokun.amaterasu.models.entities.lab.PlayerCopyWait;
+import com.infernokun.amaterasu.repositories.TeamRepository;
+import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Owner;
 import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
-import com.infernokun.amaterasu.models.enums.EnvironmentMode;
-import com.infernokun.amaterasu.models.enums.LabPhase;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService.PlayerSlotFreedEvent;
-import com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Ticket;
 import com.infernokun.amaterasu.services.notification.NotificationService;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
 import jakarta.annotation.PreDestroy;
@@ -22,7 +24,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionalEventListener;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -30,10 +31,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Moves per-player waiting lines. When a player copy stops holding a slot (it paused, stopped, failed, was removed,
- * or its start failed) the next players in line get the free slots and their copies start, each on its own; they are
- * notified when it is up or did not start. A minute job catches anything no event reported, such as a server that
- * can take copies again. Lines only move while the lab is live and open and a server can take the environment.
+ * Moves the waiting lines of labs with a copy per team or player. When such a copy stops holding a slot (it paused,
+ * stopped, failed, was removed, or its start failed) the next copies in line get the free slots and start, each on
+ * its own; the player whose arrival queued one is notified when it is up or did not start. A minute job catches
+ * anything no event reported, such as a server that can take copies again. Lines only move while the lab is live and
+ * started and a server can take the environment.
  */
 @Service
 public class PlayerCopyStarter {
@@ -43,6 +45,8 @@ public class PlayerCopyStarter {
 
     private final RoomRepository roomRepository;
     private final UserRepository userRepository;
+    private final TeamRepository teamRepository;
+    private final TeamResolver teamResolver;
     private final CurrentUser currentUser;
     private final PlayerCopyLine line;
     private final LabEnvironmentService labEnvironmentService;
@@ -51,12 +55,15 @@ public class PlayerCopyStarter {
     private final ExecutorService executor;
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
 
-    public PlayerCopyStarter(RoomRepository roomRepository, UserRepository userRepository, CurrentUser currentUser,
+    public PlayerCopyStarter(RoomRepository roomRepository, UserRepository userRepository, TeamRepository teamRepository,
+                             TeamResolver teamResolver, CurrentUser currentUser,
                              PlayerCopyLine line, LabEnvironmentService labEnvironmentService,
                              EnvironmentAvailabilityService availability, NotificationService notifications,
                              @Value("${amaterasu.player-copies.async:true}") boolean async) {
         this.roomRepository = roomRepository;
         this.userRepository = userRepository;
+        this.teamRepository = teamRepository;
+        this.teamResolver = teamResolver;
         this.currentUser = currentUser;
         this.line = line;
         this.labEnvironmentService = labEnvironmentService;
@@ -76,11 +83,11 @@ public class PlayerCopyStarter {
         }
     }
 
-    /** A player copy that no longer runs frees its slot. */
+    /** A team or player copy that no longer runs frees its slot. */
     @TransactionalEventListener(fallbackExecution = true)
     public void onTrackerChanged(LabTrackerChangedEvent event) {
         LabTracker tracker = event.labTracker();
-        if (tracker == null || !tracker.isPlayerCopy() || tracker.getLabStarted() == null) {
+        if (tracker == null || !(tracker.isPlayerCopy() || tracker.isTeamCopy()) || tracker.getLabStarted() == null) {
             return;
         }
         if (!event.removed() && (EnvironmentStatuses.isUp(tracker) || tracker.getLabStatus() == LabStatus.NONE)) {
@@ -135,7 +142,7 @@ public class PlayerCopyStarter {
     }
 
     private void drain(Room room) {
-        if (!room.isLive() || room.phaseAt(Instant.now()) != LabPhase.OPEN || !LabService.isPublished(room.getEnvironment())) {
+        if (!room.isLive() || !room.isRunning() || !LabService.isPublished(room.getEnvironment())) {
             return;
         }
         while (line.waiting(room)) {
@@ -143,11 +150,11 @@ public class PlayerCopyStarter {
             if (availability.placement(room.getEnvironment()).isEmpty()) {
                 return;
             }
-            Ticket ticket = line.admitNext(room, userId -> eligible(room, userId));
-            if (ticket == null) {
+            PlayerCopyLine.Admitted admitted = line.admitNext(room, wait -> true, wait -> ownerOf(room, wait));
+            if (admitted == null) {
                 return;
             }
-            Runnable start = () -> start(room, ticket);
+            Runnable start = () -> start(room, admitted);
             if (executor != null) {
                 executor.execute(start);
             } else {
@@ -156,14 +163,18 @@ public class PlayerCopyStarter {
         }
     }
 
-    private void start(Room room, Ticket ticket) {
-        String userId = ticket.tracker().getOwnerUserId();
+    private void start(Room room, PlayerCopyLine.Admitted admitted) {
+        LabTracker tracker = admitted.ticket().tracker();
+        String userId = admitted.queuedBy();
         LabActionResult result;
         try {
-            result = labEnvironmentService.startFromLine(room, ticket);
+            result = labEnvironmentService.startFromLine(room, admitted);
         } catch (RuntimeException e) {
-            line.release(ticket.tracker().getId());
-            result = new LabActionResult(false, ticket.tracker(), e.getMessage());
+            line.release(tracker.getId());
+            result = new LabActionResult(false, tracker, e.getMessage());
+        }
+        if (userId == null) {
+            return;
         }
         LOGGER.info("Started {}'s copy of {} from the line: {}", userId, room.getName(), result.isSuccessful() ? "ok" : result.getOutput());
         try {
@@ -181,15 +192,27 @@ public class PlayerCopyStarter {
         }
     }
 
-    /** Still allowed to start a copy here: the account exists, is enabled and is not removed or banned. */
-    private boolean eligible(Room room, String userId) {
+    /**
+     * Whose copy a place in line is for, while it may still start: a player who is enabled, not removed or banned and
+     * still without a team; a team in the lab with someone left to use it. Null loses the place.
+     */
+    private Owner ownerOf(Room room, PlayerCopyWait wait) {
+        String target = PlayerCopyLine.targetOf(wait);
+        if (target.startsWith(LabEnvironmentService.TEAM)) {
+            Team team = teamRepository.findById(target.substring(LabEnvironmentService.TEAM.length())).orElse(null);
+            boolean used = team != null && teamResolver.playsIn(room, team) && teamResolver.members(room, team).stream()
+                    .anyMatch(user -> user.isEnabled() && !currentUser.isOut(user, room));
+            return used ? Owner.team(team) : null;
+        }
+        String userId = target.substring(LabEnvironmentService.PLAYER.length());
         User user = userRepository.findById(userId).orElse(null);
-        return user != null && user.isEnabled() && !currentUser.isOut(user, room);
+        boolean eligible = user != null && user.isEnabled() && !currentUser.isOut(user, room) && teamResolver.teamOf(room, user) == null;
+        return eligible ? Owner.player(userId) : null;
     }
 
     private List<Room> perPlayerRooms(String environmentId) {
         return roomRepository.findAll().stream()
-                .filter(room -> room.effectiveMode() == EnvironmentMode.PER_PLAYER)
+                .filter(room -> room.effectiveMode().ownsCopies())
                 .filter(room -> environmentId == null || environmentId.equals(room.getEnvironmentId()))
                 .toList();
     }

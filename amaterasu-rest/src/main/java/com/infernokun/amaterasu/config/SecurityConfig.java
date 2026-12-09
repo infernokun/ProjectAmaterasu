@@ -108,8 +108,11 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/labs/start", "/api/labs/pause", "/api/labs/stop")
                                 .hasAnyRole(runners)
                         .requestMatchers(HttpMethod.POST, "/api/labs/delete", "/api/labs/delete-lab-from-team").hasRole(admin)
-                        // Players run their own copy in a per-player lab; RoomPlayController checks the rest
-                        .requestMatchers(HttpMethod.POST, "/api/room/*/environment/**").authenticated()
+                        // Players only arrive (their copy comes up once staff started the lab) and leave the line;
+                        // starting, pausing, stopping and rebuilding copies and the lab itself stay with its staff
+                        .requestMatchers(HttpMethod.POST, "/api/room/*/environment/arrive", "/api/room/*/environment/leave-line")
+                                .authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/room/*/environment/**").hasAnyRole(runners)
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/restart/*").hasAnyRole(runners)
                         .requestMatchers("/api/lab-tracker/settings/**", "/api/lab-tracker/logs/**").hasAnyRole(runners)
 

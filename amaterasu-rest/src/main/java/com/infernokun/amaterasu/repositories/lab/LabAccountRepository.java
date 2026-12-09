@@ -13,5 +13,7 @@ public interface LabAccountRepository extends JpaRepository<LabAccount, String> 
 
     List<LabAccount> findByUserId(String userId);
 
+    List<LabAccount> findByUserIdStartingWith(String prefix);
+
     boolean existsByTrackerIdAndUsername(String trackerId, String username);
 }

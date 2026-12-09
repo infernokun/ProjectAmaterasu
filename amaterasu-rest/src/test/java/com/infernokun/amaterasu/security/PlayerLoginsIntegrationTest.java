@@ -87,6 +87,7 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
     private RemoteServer server;
     private Lab lab;
     private Room room;
+    private Room other;
     private Team red;
     private Team blue;
     private LabTracker redCopy;
@@ -108,13 +109,28 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
         server = server(ServerType.DOCKER_HOST, true);
         server.setDockerConnection(DockerConnection.AGENT);
         server = remoteServerRepository.save(server);
+        // Own logins are on shared copies: redCopy is this lab's, blueCopy another lab's
         room = roomRepository.save(Room.builder().name(unique("room")).environment(lab)
-                .environmentMode(EnvironmentMode.PER_TEAM).teamMode(TeamMode.SITE)
+                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE)
                 .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+        other = roomRepository.save(Room.builder().name(unique("room")).environment(lab)
+                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE).published(false).build());
         red = team();
         blue = team();
-        redCopy = running(tracker(lab, red, LabStatus.ACTIVE, server));
-        blueCopy = running(tracker(lab, blue, LabStatus.ACTIVE, server));
+        redCopy = running(sharedCopy(room));
+        blueCopy = running(sharedCopy(other));
+    }
+
+    private LabTracker sharedCopy(Room of) {
+        return labTrackerRepository.save(LabTracker.builder().labStarted(lab).roomId(of.getId())
+                .labStatus(LabStatus.ACTIVE).remoteServer(server).build());
+    }
+
+    /** A team's copy in a lab with a copy per team or player. */
+    private LabTracker teamCopy(Team team) {
+        roomRepository.save(Room.builder().name(unique("room")).environment(lab)
+                .environmentMode(EnvironmentMode.PER_TEAM).teamMode(TeamMode.SITE).build());
+        return running(tracker(lab, team, LabStatus.ACTIVE, server));
     }
 
     private LabTracker running(LabTracker tracker) {
@@ -152,7 +168,7 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
         assertThat(first.get("password").asText()).isNotBlank().isNotEqualTo(SHARED);
         assertThat(first.get("port").asInt()).isEqualTo(22004);
         assertThat(calls).containsExactly(new Call(redCopy.getId(), "add", first.get("username").asText(),
-                first.get("password").asText(), LabAccountService.TEAM_GROUP));
+                first.get("password").asText(), null));
 
         JsonNode again = access(redCopy, token);
         assertThat(again.get("username").asText()).isEqualTo(first.get("username").asText());
@@ -164,7 +180,7 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void teammatesEachGetTheirOwnAndNeverSeeAnothers() throws Exception {
+    void playersOnASharedCopyEachGetTheirOwnAndNeverSeeAnothers() throws Exception {
         User ana = user(Role.MEMBER, red);
         User bob = user(Role.MEMBER, red);
         JsonNode anas = access(redCopy, token(ana));
@@ -177,9 +193,8 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
                 .andReturn().getResponse().getContentAsString();
         assertThat(tracker).contains("\"playerLogins\":true").doesNotContain(anas.get("password").asText())
                 .doesNotContain("generation").doesNotContain("containersMark");
-        // Another team's player reads nobody's login on this copy
-        call(get("/api/lab-tracker/" + redCopy.getId() + "/access"), token(user(Role.MEMBER, blue)))
-                .andExpect(status().isForbidden());
+        // Nobody reads a login on a copy of a lab they cannot see
+        call(get("/api/lab-tracker/" + blueCopy.getId() + "/access"), token(bob)).andExpect(status().isForbidden());
     }
 
     @Test
@@ -285,49 +300,76 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void aSoloCopyHasNoSharedGroup() throws Exception {
+    void theOldSoloCopyHasNoManagedLogin() throws Exception {
         LabTracker solo = running(labTrackerRepository.save(LabTracker.builder().labStarted(lab).solo(true)
                 .labStatus(LabStatus.ACTIVE).remoteServer(server).build()));
-        User loner = user(Role.MEMBER, null);
-        access(solo, token(loner));
-        assertThat(calls).singleElement().satisfies(call -> assertThat(call.group()).isNull());
+        assertThat(labAccountService.appliesTo(solo)).isFalse();
+        assertThat(calls).isEmpty();
     }
 
     @Test
-    void aSiteTeamMoveLocksTheOldLoginAndMovingBackUnlocksIt() throws Exception {
+    void aTeamCopyHasOneLoginForTheTeamInItsGroup() throws Exception {
+        LabTracker copy = teamCopy(red);
         User ana = user(Role.MEMBER, red);
-        JsonNode login = access(redCopy, token(ana));
+        User bob = user(Role.MEMBER, red);
+        JsonNode anas = access(copy, token(ana));
+        JsonNode bobs = access(copy, token(bob));
+        assertThat(anas.get("username").asText()).isEqualTo(bobs.get("username").asText())
+                .isEqualTo("t-" + red.getName().toLowerCase());
+        assertThat(anas.get("password").asText()).isEqualTo(bobs.get("password").asText()).isNotEqualTo(SHARED);
+        assertThat(calls).containsExactly(new Call(copy.getId(), "add", anas.get("username").asText(),
+                anas.get("password").asText(), LabAccountService.TEAM_GROUP));
+        assertThat(accounts.findByTrackerId(copy.getId())).singleElement()
+                .satisfies(account -> assertThat(account.getUserId()).isEqualTo(LabAccountService.TEAM_KEY + red.getId()));
+        assertThat(events(LabAccountService.TEAM_CREATED, copy.getId())).hasSize(1);
+        call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(user(Role.MEMBER, blue)))
+                .andExpect(status().isForbidden());
+        // The browser terminal logs members in as the team
+        JsonNode session = data(call(post("/api/lab-tracker/" + copy.getId() + "/services/bastion/terminal"), token(bob))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(session.get("user").asText()).isEqualTo(anas.get("username").asText());
+    }
+
+    @Test
+    void aSiteTeamMoveChangesTheTeamPasswordAndEndsItsSessions() throws Exception {
+        LabTracker copy = teamCopy(red);
+        User ana = user(Role.MEMBER, red);
+        User bob = user(Role.MEMBER, red);
+        JsonNode before = access(copy, token(ana));
+        String username = before.get("username").asText();
 
         userService.updateUserTeam(ana.getId(), blue.getId());
-        assertThat(calls("lock")).containsExactly(new Call(redCopy.getId(), "lock", login.get("username").asText(), null, null));
-        assertThat(account(redCopy, ana).getState()).isEqualTo(LabAccountState.LOCKED);
-        call(get("/api/lab-tracker/" + redCopy.getId() + "/access"), token(ana)).andExpect(status().isForbidden());
-        assertThat(access(blueCopy, token(ana)).get("username").asText()).isEqualTo(login.get("username").asText());
 
-        userService.updateUserTeam(ana.getId(), red.getId());
-        assertThat(account(redCopy, ana).getState()).isEqualTo(LabAccountState.ACTIVE);
-        assertThat(account(blueCopy, ana).getState()).isEqualTo(LabAccountState.LOCKED);
-        // Unlocked with the same details, so what the player saved still works
-        assertThat(calls("add")).filteredOn(call -> call.trackerId().equals(redCopy.getId()))
-                .hasSize(2).extracting(Call::password).containsOnly(login.get("password").asText());
-        assertThat(events(LabAccountService.LOCKED, redCopy.getId())).hasSize(1);
-        assertThat(events(LabAccountService.UNLOCKED, redCopy.getId())).hasSize(1);
+        JsonNode after = access(copy, token(bob));
+        assertThat(after.get("username").asText()).isEqualTo(username);
+        assertThat(after.get("password").asText()).isNotEqualTo(before.get("password").asText());
+        assertThat(calls("add")).filteredOn(call -> call.trackerId().equals(copy.getId())).extracting(Call::password)
+                .containsExactly(before.get("password").asText(), after.get("password").asText());
+        assertThat(calls("kill")).containsExactly(new Call(copy.getId(), "kill", username, null, null));
+        call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(ana)).andExpect(status().isForbidden());
+        assertThat(events(LabAccountService.TEAM_ROTATED, copy.getId())).hasSize(1)
+                .allSatisfy(event -> assertThat(event.getDetail()).contains(ana.getUsername())
+                        .doesNotContain(after.get("password").asText()));
     }
 
     @Test
-    void leavingALabTeamLocksTheLogin() throws Exception {
+    void leavingALabTeamChangesItsPassword() throws Exception {
         room.setTeamMode(TeamMode.LAB);
+        room.setEnvironmentMode(EnvironmentMode.PER_TEAM);
         room = roomRepository.save(room);
         Team labTeam = labTeamService.create(room, "Gators", null);
         LabTracker copy = running(tracker(lab, labTeam, LabStatus.ACTIVE, server));
         User ana = user(Role.MEMBER, null);
-        labTeamService.addMembers(room, labTeam.getId(), List.of(ana.getId()));
-        access(copy, token(ana));
+        User bob = user(Role.MEMBER, null);
+        labTeamService.addMembers(room, labTeam.getId(), List.of(ana.getId(), bob.getId()));
+        JsonNode before = access(copy, token(ana));
+        assertThat(before.get("username").asText()).isEqualTo("t-gators");
 
         labTeamService.removeMember(room, labTeam.getId(), ana.getId());
 
-        assertThat(account(copy, ana).getState()).isEqualTo(LabAccountState.LOCKED);
-        assertThat(calls("lock")).extracting(Call::trackerId).containsExactly(copy.getId());
+        assertThat(access(copy, token(bob)).get("password").asText()).isNotEqualTo(before.get("password").asText());
+        assertThat(calls("kill")).extracting(Call::trackerId).containsExactly(copy.getId());
+        call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(ana)).andExpect(status().isForbidden());
     }
 
     @Test

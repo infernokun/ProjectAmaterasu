@@ -9,7 +9,8 @@ import lombok.*;
 import java.time.LocalDateTime;
 
 /**
- * One player's own login on one copy (tracker), made the first time they ask for access. The username and password
+ * One player's own login on one copy (tracker), made the first time they ask for access, or a team's one login on
+ * its team copy ({@code userId} is "team:" and the team's id; {@code members} who it was last given to). The username and password
  * stay the same for the life of the row, so a player's saved details keep working when the copy is rebuilt.
  * Never sent to clients; GET /api/lab-tracker/{id}/access returns the caller's own username and password.
  */
@@ -45,6 +46,9 @@ public class LabAccount extends StoredObject {
     /** The shared group on a team copy, or null. */
     private String groupName;
     private LocalDateTime lockedAt;
+    /** A team login: the member ids it was last given to, comma separated; one leaving rotates its password. */
+    @Column(columnDefinition = "TEXT")
+    private String members;
 
     public boolean isApplied() {
         return Boolean.TRUE.equals(applied);

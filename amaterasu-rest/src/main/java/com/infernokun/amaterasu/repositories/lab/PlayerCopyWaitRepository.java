@@ -22,6 +22,11 @@ public interface PlayerCopyWaitRepository extends JpaRepository<PlayerCopyWait, 
 
     @Modifying
     @Transactional
+    @Query("delete from PlayerCopyWait w where w.roomId = :roomId and w.target = :target")
+    int leaveTarget(@Param("roomId") String roomId, @Param("target") String target);
+
+    @Modifying
+    @Transactional
     @Query("delete from PlayerCopyWait w where w.roomId = :roomId")
     int clear(@Param("roomId") String roomId);
 }

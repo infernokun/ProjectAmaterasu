@@ -6,6 +6,7 @@ import { ApiResponse } from '../../../models/api-response.model';
 import { EnvironmentService } from '../../../services/environment.service';
 
 export type EnvironmentMode = 'NONE' | 'SHARED' | 'PER_TEAM' | 'PER_PLAYER';
+export const DEFAULT_PREPARE_LEAD_MINUTES = 10;
 export type TeamCredit = 'SEE_TEAMMATES' | 'SHARED_SOLVES';
 /** STATIC matches the text; REGEX matches the whole answer against a pattern. */
 export type FlagType = 'STATIC' | 'REGEX';
@@ -41,8 +42,12 @@ export interface AuthorRoom {
   submissionsPaused?: boolean;
   /** Labels players filter the Labs list by, in this order. */
   categories?: string[];
-  /** PER_PLAYER: how many player copies run at once; null for no lab limit. */
+  /** PER_TEAM and PER_PLAYER: how many copies run at once, a team's counting once; null for no lab limit. */
   maxPlayerCopies?: number | null;
+  /** Starts the lab at opensAt and stops it at closesAt. */
+  autoRun?: boolean;
+  /** How many minutes before opensAt the saved roster is prepared. */
+  prepareLeadMinutes?: number;
 }
 
 /** Fields a lab edit can send; left out ones stay as they are. */
@@ -60,8 +65,10 @@ export interface RoomChanges {
   rules?: RoomRules;
   /** Replaces the categories; empty clears them. */
   categories?: string[];
-  /** PER_PLAYER: the running copy limit; 0 clears it. */
+  /** PER_TEAM and PER_PLAYER: the running copy limit; 0 clears it. */
   maxPlayerCopies?: number;
+  autoRun?: boolean;
+  prepareLeadMinutes?: number;
 }
 
 export interface AuthorFlag {
@@ -308,6 +315,8 @@ export function toRoom(raw: any): AuthorRoom {
     submissionsPaused: raw.submissionsPaused === true,
     categories: Array.isArray(raw.categories) ? raw.categories : [],
     maxPlayerCopies: raw.maxPlayerCopies ?? null,
+    autoRun: raw.autoRun !== false,
+    prepareLeadMinutes: raw.prepareLeadMinutes ?? DEFAULT_PREPARE_LEAD_MINUTES,
   };
 }
 

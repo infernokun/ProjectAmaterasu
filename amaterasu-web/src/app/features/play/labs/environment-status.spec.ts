@@ -46,11 +46,21 @@ describe('withTrackerChange', () => {
     expect(withTrackerChange(perTeam, 'lab1', theirs, false, 'blue').trackerId).toBe('t2');
   });
 
-  it('follows the Solo copy for a viewer without a team', () => {
-    const perTeam: EnvironmentView = { ...shared, mode: 'PER_TEAM' };
+  it('follows their own copy for a viewer without a team, in either owned-copy mode', () => {
     const solo = new LabTracker({ id: 't3', labStatus: LabStatus.ACTIVE, labStarted: { id: 'def1' }, solo: true });
-    expect(withTrackerChange(perTeam, 'lab1', solo, false, 'red')).toBe(perTeam);
-    expect(withTrackerChange(perTeam, 'lab1', solo, false, null).trackerId).toBe('t3');
+    const mine = new LabTracker({ id: 't5', labStatus: LabStatus.ACTIVE, labStarted: { id: 'def1' }, ownerUserId: 'u1' });
+    for (const mode of ['PER_TEAM', 'PER_PLAYER'] as const) {
+      const view: EnvironmentView = { ...shared, mode };
+      expect(withTrackerChange(view, 'lab1', solo, false, null, 'u1')).toBe(view);
+      expect(withTrackerChange(view, 'lab1', mine, false, 'red', 'u1')).toBe(view);
+      expect(withTrackerChange(view, 'lab1', mine, false, null, 'u1').trackerId).toBe('t5');
+    }
+  });
+
+  it("follows the team's copy for a player on a team in a per-player lab", () => {
+    const view: EnvironmentView = { ...shared, mode: 'PER_PLAYER' };
+    const red = new LabTracker({ id: 't6', labStatus: LabStatus.ACTIVE, labStarted: { id: 'def1' }, labOwner: { id: 'red' } });
+    expect(withTrackerChange(view, 'lab1', red, false, 'red', 'u1').trackerId).toBe('t6');
   });
 
   it("updates the matching copy in the list for those who run the lab", () => {

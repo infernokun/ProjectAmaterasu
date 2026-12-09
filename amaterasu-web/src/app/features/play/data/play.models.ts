@@ -108,14 +108,62 @@ export interface EnvironmentCopy {
   userId?: string | null;
 }
 
-/** One player waiting for a free copy in a per-player lab. */
-export interface WaitingPlayer {
-  userId: string;
-  username: string;
+/** One copy waiting for a free place in a lab with a copy per team or player. */
+export interface WaitingCopy {
+  /** 'team:<id>' or 'player:<userId>'. */
+  target: string;
+  /** The team's or the player's name. */
+  label: string;
+  userId: string | null;
+  teamId: string | null;
   since: string;
 }
 
-/** A lab's environment as the viewer sees it: the shared copy, their team's, or the Solo copy. */
+/** Whether staff have started the lab: players get copies only while it runs. */
+export type LabState = 'STOPPED' | 'RUNNING' | 'PAUSED';
+
+/** Who gets a copy prepared: everyone who can see the lab, or chosen teams and players. */
+export interface Roster {
+  everyone: boolean;
+  teamIds: string[];
+  playerIds: string[];
+}
+
+/** The last or ongoing prepare run. */
+export interface PrepareProgress {
+  total: number;
+  ready: number;
+  starting: number;
+  waiting: number;
+  failed: number;
+  done: boolean;
+  cancelled: boolean;
+  startedAt: string;
+  by: string | null;
+  failures: string[];
+}
+
+export interface RosterChoices {
+  teams: { id: string; name: string; members: number }[];
+  players: { id: string; username: string; teamId: string | null }[];
+}
+
+/** The lab's run state and schedule, for those who run it. */
+export interface LabRunView {
+  state: LabState;
+  changedAt: string | null;
+  changedBy: string | null;
+  autoRun: boolean;
+  opensAt: string | null;
+  closesAt: string | null;
+  prepareLeadMinutes: number;
+  /** The saved roster, prepared before the lab opens; null when none. */
+  roster: Roster | null;
+  prepare: PrepareProgress | null;
+  choices: RosterChoices;
+}
+
+/** A lab's environment as the viewer sees it: the shared copy, their team's, or their own. */
 export interface EnvironmentView {
   labId: string;
   labName: string;
@@ -125,11 +173,11 @@ export interface EnvironmentView {
   trackerId: string | null;
   /** The copy, as a raw lab tracker; null until one exists. */
   tracker: unknown | null;
-  /** Which copy the viewer works in, such as "Solo copy". */
+  /** Which copy the viewer works in, such as "Red's copy". */
   copyLabel?: string | null;
   /** The viewer runs this lab: an admin, or one of its facilitators. */
   canControl: boolean;
-  /** A calm line for players when there is nothing to use yet. */
+  /** A calm line for players, such as why they have no copy. */
   note: string | null;
   copiesRunning: number;
   /** Every copy, for those who run the lab; empty for players and in the Labs list. */
@@ -139,16 +187,20 @@ export interface EnvironmentView {
   cannotStart?: string | null;
   /** For those who run the lab: every server of its kind, each with this environment's fit there. */
   servers?: ServerAvailability[];
-  /** PER_PLAYER: the viewer starts, pauses, stops and rebuilds their own copy. */
-  ownCopy?: boolean;
-  /** PER_PLAYER: how many player copies run at once; null for no lab limit. */
+  /** PER_TEAM and PER_PLAYER: a team works in its copy, a player without a team in their own. */
+  ownedCopies?: boolean;
+  /** How many copies run at once; null for no lab limit. */
   copyLimit?: number | null;
-  /** PER_PLAYER: the viewer's place in the waiting line, from 1; null when not waiting. */
+  /** The viewer's copy's place in the waiting line, from 1; null when not waiting. */
   linePosition?: number | null;
-  /** PER_PLAYER: how many wait. */
   lineLength?: number;
-  /** PER_PLAYER, for those who run the lab: the waiting line in order. */
-  line?: WaitingPlayer[];
+  /** For those who run the lab: the waiting line in order. */
+  line?: WaitingCopy[];
+  labState?: LabState;
+  /** When the lab was last started; a new value is a new start. */
+  labStartedAt?: string | null;
+  /** For those who run the lab; null for players. */
+  labRun?: LabRunView | null;
 }
 
 /** One lab in the Labs list, from GET /api/room/cards. */

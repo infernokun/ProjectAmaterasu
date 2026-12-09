@@ -13,7 +13,10 @@ import lombok.Setter;
 
 import java.time.Instant;
 
-/** A player waiting for a free slot to start their own copy in a per-player lab; one per player and lab. */
+/**
+ * A copy waiting for a free slot in a lab with a copy per team or player: {@code target} is "team:" or "player:" and
+ * an id, {@code userId} the player whose arrival queued it (told when it starts). One place per copy and lab.
+ */
 @Entity
 @Getter
 @Setter
@@ -24,6 +27,7 @@ import java.time.Instant;
 public class PlayerCopyWait extends StoredObject {
     private String roomId;
     private String userId;
+    private String target;
     @JsonFormat(shape = JsonFormat.Shape.STRING)
     private Instant joinedAt;
 }

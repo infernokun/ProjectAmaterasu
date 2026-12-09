@@ -134,7 +134,7 @@ class LabEnvironmentIntegrationTest extends IntegrationSupport {
 
         assertThat(environment(room, playerToken).get("status").asText()).isEqualTo("NOT_RUNNING");
         assertThat(environment(room, playerToken).get("canControl").asBoolean()).isFalse();
-        assertThat(environment(room, playerToken).get("note").asText()).isEqualTo("Not running yet: an admin starts this environment.");
+        assertThat(environment(room, playerToken).get("note").asText()).isEqualTo("Waiting for your instructor to start this lab.");
         assertThat(environment(room, playerToken).get("copies").size()).isZero();
         assertThat(environment(room, facilitatorToken).get("canControl").asBoolean()).isTrue();
         assertThat(environment(room, facilitatorToken).get("copies").get(0).get("target").asText()).isEqualTo("shared");
@@ -194,27 +194,25 @@ class LabEnvironmentIntegrationTest extends IntegrationSupport {
         User redPlayer = user(Role.MEMBER, red);
         User redMate = user(Role.MEMBER, red);
         User bluePlayer = user(Role.MEMBER, blue);
-        String solo = token(user(Role.MEMBER, null));
+        User soloPlayer = user(Role.MEMBER, null);
+        String solo = token(soloPlayer);
         String start = "/api/room/" + room.getId() + "/environment/start";
         String stop = "/api/room/" + room.getId() + "/environment/stop";
 
         JsonNode before = environment(room, token(redPlayer));
         assertThat(before.get("canControl").asBoolean()).isFalse();
-        assertThat(before.get("note").asText()).isEqualTo("Not running yet: an admin starts this environment.");
+        assertThat(before.get("note").asText()).isEqualTo("Waiting for your instructor to start this lab.");
         assertThat(before.get("copies").size()).isZero();
         assertThat(before.get("copyLabel").asText()).isEqualTo(red.getName() + "'s copy");
-        assertThat(environment(room, solo).get("copyLabel").asText()).isEqualTo("Solo copy");
+        assertThat(environment(room, solo).get("copyLabel").asText()).isEqualTo("Your copy");
 
         // Players never run a copy, not even their own team's
         send(post(start), Map.of("target", "team:" + red.getId()), token(redPlayer)).andExpect(status().isForbidden());
-        send(post(start), Map.of("target", "solo"), solo).andExpect(status().isForbidden());
-        // Per-team labs need to be told which copy
-        send(post(start), Map.of(), admin()).andExpect(status().isBadRequest());
+        send(post(start), Map.of("target", "player:" + soloPlayer.getId()), solo).andExpect(status().isForbidden());
 
         List<String> targets = new ArrayList<>();
         environment(room, token(facilitator)).get("copies").forEach(copy -> targets.add(copy.get("target").asText()));
-        assertThat(targets).contains("team:" + red.getId(), "team:" + blue.getId());
-        assertThat(targets.getLast()).isEqualTo("solo");
+        assertThat(targets).contains("team:" + red.getId(), "team:" + blue.getId()).doesNotContain("solo");
 
         JsonNode started = data(send(post(start), Map.of("target", "team:" + red.getId(), "remoteServerId", pve.getId()),
                 token(facilitator)).andExpect(status().isOk()).andReturn());
@@ -235,21 +233,22 @@ class LabEnvironmentIntegrationTest extends IntegrationSupport {
         call(get("/api/lab-tracker/" + redCopy + "/access"), token(bluePlayer)).andExpect(status().isForbidden());
         call(get("/api/lab-tracker/" + redCopy + "/access"), solo).andExpect(status().isForbidden());
 
-        // Players without a team share the solo copy
-        JsonNode soloStarted = data(send(post(start), Map.of("target", "solo", "remoteServerId", pve.getId()), admin())
+        // A player without a team gets a copy of their own
+        String own = "player:" + soloPlayer.getId();
+        JsonNode soloStarted = data(send(post(start), Map.of("target", own, "remoteServerId", pve.getId()), admin())
                 .andExpect(status().isOk()).andReturn());
-        String soloCopy = copy(soloStarted.get("environment"), "solo").get("trackerId").asText();
+        String soloCopy = copy(soloStarted.get("environment"), own).get("trackerId").asText();
         LabTracker soloTracker = labTrackerRepository.findById(soloCopy).orElseThrow();
-        assertThat(soloTracker.isSolo()).isTrue();
+        assertThat(soloTracker.isPlayerCopy()).isTrue();
         assertThat(soloTracker.getLabOwner()).isNull();
         assertThat(environment(room, solo).get("trackerId").asText()).isEqualTo(soloCopy);
         assertThat(environment(room, solo).get("status").asText()).isEqualTo("RUNNING");
         call(get("/api/lab-tracker/" + soloCopy + "/access"), solo).andExpect(status().isOk());
         call(get("/api/lab-tracker/" + soloCopy + "/access"), token(redPlayer)).andExpect(status().isForbidden());
 
-        send(post(stop), Map.of("target", "solo"), solo).andExpect(status().isForbidden());
+        send(post(stop), Map.of("target", own), solo).andExpect(status().isForbidden());
         send(post("/api/labs/stop"), Map.of("labTrackerId", soloCopy), solo).andExpect(status().isForbidden());
-        send(post(stop), Map.of("target", "solo"), token(facilitator)).andExpect(status().isOk());
+        send(post(stop), Map.of("target", own), token(facilitator)).andExpect(status().isOk());
         send(post(stop), Map.of("target", "team:" + red.getId()), admin()).andExpect(status().isOk());
         assertThat(labTrackerRepository.findById(redCopy).orElseThrow().getLabStatus()).isEqualTo(LabStatus.STOPPED);
         assertThat(labTrackerRepository.findById(soloCopy).orElseThrow().getLabStatus()).isEqualTo(LabStatus.STOPPED);

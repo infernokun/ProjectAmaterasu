@@ -9,7 +9,7 @@ import { Team } from '../../../models/team.model';
 import { EnvironmentService } from '../../../services/environment.service';
 import {
   AnswerResult, ChallengeSolve, EnvironmentActionResult, EnvironmentView, LabAccess, LabCard, LabChallenge, LabFiles, RoomLive, RoomOverview,
-  RoomStandings, RunResult,
+  Roster, RoomStandings, RunResult,
 } from './play.models';
 
 /** HTTP for the Play and Run screens. */
@@ -38,7 +38,7 @@ export class PlayApiService {
   }
 
   /**
-   * Starts, pauses, stops or rebuilds one copy of the lab's environment: 'shared', 'solo' or 'team:<id>'.
+   * Starts, pauses, stops or rebuilds one copy of the lab's environment: 'shared', 'solo', 'team:<id>' or 'player:<id>'.
    * Only admins and the lab's facilitators may. fresh: start a new copy on another server, as the copy's
    * own server is offline. rebuild: destroy the copy and start it fresh on the same server; scores stay.
    */
@@ -47,10 +47,42 @@ export class PlayApiService {
       { ...(target ? { target } : {}), ...(fresh ? { fresh } : {}) }));
   }
 
-  /** Leaves a per-player lab's waiting line; staff may name someone else's copy. */
+  /** Leaves the waiting line; staff may name someone else's copy. */
   leaveLine(roomId: string, target?: string): Observable<EnvironmentActionResult> {
     return this.data(this.http.post<ApiResponse<EnvironmentActionResult>>(this.url(`/room/${roomId}/environment/leave-line`),
       target ? { target } : {}));
+  }
+
+  /** A player opened a running lab: the API starts or queues their copy. Does nothing while the lab is not running. */
+  arrive(roomId: string): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'arrive');
+  }
+
+  /** Starts or resumes the lab for players; a roster prepares those copies too, and save keeps it as the lab's roster. */
+  startLab(roomId: string, roster?: Roster & { save?: boolean }): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'lab/start', roster ? { roster } : {});
+  }
+
+  pauseLab(roomId: string): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'lab/pause');
+  }
+
+  /** Stops every copy and empties the line. */
+  stopLab(roomId: string): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'lab/stop');
+  }
+
+  prepareCopies(roomId: string, roster: Roster & { save: boolean }): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'lab/prepare', roster);
+  }
+
+  /** Saves the lab's roster; an empty one clears it. */
+  saveRoster(roomId: string, roster: Roster): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'lab/roster', roster);
+  }
+
+  private envPost(roomId: string, path: string, body: object = {}): Observable<EnvironmentActionResult> {
+    return this.data(this.http.post<ApiResponse<EnvironmentActionResult>>(this.url(`/room/${roomId}/environment/${path}`), body));
   }
 
   /** Pushes a copy's automatic pause back by its environment's extend step; returns the copy as a raw tracker. */

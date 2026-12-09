@@ -224,6 +224,7 @@ public class RoomController {
         room.setPublished(!Boolean.FALSE.equals(request.published()));
         room.setCategories(RoomCategories.normalize(request.categories()));
         roomService.applyPlayerCopyLimit(room, request.maxPlayerCopies());
+        roomService.applyRunSettings(room, request.autoRun(), request.prepareLeadMinutes());
         room.setCreator(currentUser.user());
         Room savedRoom = this.roomService.saveRoom(room);
         auditService.record("ROOM_CREATED", "ROOM", savedRoom.getId(), savedRoom.getName(), null, null);
@@ -302,14 +303,15 @@ public class RoomController {
             existingRoom.setCategories(RoomCategories.normalize(request.categories()));
         }
         roomService.applyPlayerCopyLimit(existingRoom, request.maxPlayerCopies());
+        roomService.applyRunSettings(existingRoom, request.autoRun(), request.prepareLeadMinutes());
         existingRoom.setUpdatedAt(LocalDateTime.now());
         Room updatedRoom = this.roomService.saveRoom(existingRoom);
         auditService.record("ROOM_UPDATED", "ROOM", id, updatedRoom.getName(), null, null);
-        if (request.rules() != null || request.maxPlayerCopies() != null) {
+        if (request.rules() != null || request.maxPlayerCopies() != null || request.autoRun() != null) {
             // Boards reload, so a new clock or freeze shows without a refresh
             events.publishEvent(new RoomActivityEvent(id));
         }
-        if (request.maxPlayerCopies() != null && updatedRoom.effectiveMode() == EnvironmentMode.PER_PLAYER) {
+        if (request.maxPlayerCopies() != null && updatedRoom.effectiveMode().ownsCopies()) {
             // A higher limit lets the line move
             events.publishEvent(new LabEnvironmentService.PlayerSlotFreedEvent(updatedRoom.getEnvironmentId()));
         }

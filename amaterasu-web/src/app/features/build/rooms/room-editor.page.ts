@@ -24,7 +24,7 @@ import { ChallengeFormComponent } from './challenge-form.component';
 import { ADMIN_SCENARIO_HELP, ScenarioFieldComponent } from './scenario-field.component';
 import { LabRulesFieldsComponent } from './lab-rules-fields.component';
 import { CategoriesFieldComponent } from './categories-field.component';
-import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem } from './lab-rules';
+import { RulesDraft, rulesChanged, rulesDraft, rulesFrom, rulesProblem, runFrom } from './lab-rules';
 
 export { DIFFICULTIES, wrapperParts } from './difficulties';
 
@@ -83,7 +83,7 @@ export class RoomEditorPage {
   protected readonly categories = linkedSignal<string[]>(() => this.store.room()?.categories ?? []);
   protected readonly envMode = linkedSignal<EnvironmentMode>(() => this.store.room()?.environmentMode ?? 'NONE');
   protected readonly envId = linkedSignal(() => this.store.room()?.environmentId ?? '');
-  /** PER_PLAYER: the running copy limit as typed; empty for none. */
+  /** A copy per team or player (PER_TEAM, PER_PLAYER): the running copy limit as typed; empty for none. */
   protected readonly copyLimit = linkedSignal(() => this.store.room()?.maxPlayerCopies?.toString() ?? '');
   protected readonly teamCredit = linkedSignal<TeamCredit>(() => this.store.room()?.teamCredit ?? 'SEE_TEAMMATES');
   protected readonly rules = linkedSignal<RulesDraft>(() => rulesDraft(this.store.room()));
@@ -94,7 +94,7 @@ export class RoomEditorPage {
       || this.scenario().trim() !== room.scenario.trim() || this.adminScenario().trim() !== room.adminScenario.trim()
       || this.envMode() !== room.environmentMode
       || (this.envMode() !== 'NONE' && this.envId() !== (room.environmentId ?? ''))
-      || (this.envMode() === 'PER_PLAYER' && this.copyLimit().trim() !== (room.maxPlayerCopies?.toString() ?? ''))
+      || (this.ownedCopies() && this.copyLimit().trim() !== (room.maxPlayerCopies?.toString() ?? ''))
       || this.teamCredit() !== room.teamCredit
       || this.categories().join('\n') !== (room.categories ?? []).join('\n'));
   });
@@ -107,17 +107,21 @@ export class RoomEditorPage {
     if (!this.roomName().trim()) return 'Give the lab a name.';
     if (!this.scenario().trim()) return 'Write the scenario players read first.';
     if (this.envMode() !== 'NONE' && !this.envId()) return 'Pick the environment players work in.';
-    if (this.envMode() === 'PER_PLAYER' && copyLimitProblem(this.copyLimit())) return copyLimitProblem(this.copyLimit());
+    if (this.ownedCopies() && copyLimitProblem(this.copyLimit())) return copyLimitProblem(this.copyLimit());
     return this.rulesDirty() ? rulesProblem(this.rules()) : null;
   });
+  /** PER_TEAM and PER_PLAYER now work the same way, so they are one choice; a new pick is PER_PLAYER. */
   protected readonly envModes: { value: EnvironmentMode; label: string; help: string }[] = [
     { value: 'NONE', label: 'No environment', help: 'A plain CTF. Players see No setup needed.' },
     { value: 'SHARED', label: 'Shared', help: 'One running copy for everyone. Admins and the lab\'s facilitators start and stop it.' },
-    { value: 'PER_TEAM', label: 'One per team', help: 'Each team gets its own copy, and players without a team share a Solo copy. Admins and the lab\'s facilitators start them.' },
-    { value: 'PER_PLAYER', label: 'Own copy per player', help: 'Each player starts, pauses and rebuilds their own copy. Teams still count for scoring. '
+    { value: 'PER_PLAYER', label: 'Own copy per team or player', help: 'A player on a team works in their team\'s copy, with one login for the team; '
+      + 'a player without a team gets their own. Admins and the lab\'s facilitators start the lab. '
       + `Copies pause after ${PLAYER_COPY_IDLE_MINUTES} idle minutes unless the environment sets its own idle pause.` },
   ];
-  protected readonly envHelp = computed(() => this.envModes.find(mode => mode.value === this.envMode())?.help ?? '');
+  protected readonly ownedCopies = computed(() => this.envMode() === 'PER_TEAM' || this.envMode() === 'PER_PLAYER');
+  /** The option shown as picked: a lab stored as PER_TEAM shows as the owned-copies one. */
+  protected readonly envChoice = computed<EnvironmentMode>(() => (this.ownedCopies() ? 'PER_PLAYER' : this.envMode()));
+  protected readonly envHelp = computed(() => this.envModes.find(mode => mode.value === this.envChoice())?.help ?? '');
   protected readonly savingRoom = signal(false);
   protected readonly savingFacilitators = signal(false);
 
@@ -177,6 +181,12 @@ export class RoomEditorPage {
         ? [{ label: 'Labs', link: '/labs' }, { label: name || 'Lab', link: ['/labs', this.roomId()] }, { label: 'Full editor' }]
         : [{ label: 'Build' }, { label: 'Labs', link: '/build/labs' }, { label: name || (this.isNew() ? 'New lab' : 'Lab') }]));
     });
+  }
+
+  /** Picking the owned-copies option keeps a PER_TEAM lab as it is. */
+  protected pickMode(mode: EnvironmentMode): void {
+    if (mode === 'PER_PLAYER' && this.ownedCopies()) return;
+    this.envMode.set(mode);
   }
 
   protected value(event: Event): string {
@@ -346,10 +356,11 @@ export class RoomEditorPage {
       // Sent only when edited, so a save never overwrites it unseen
       ...(adminScenario !== (this.store.room()?.adminScenario ?? '').trim() ? { adminScenario } : {}),
       environmentMode: mode, ...(mode === 'NONE' ? {} : { environmentId: this.envId() }),
-      ...(mode === 'PER_PLAYER' ? { maxPlayerCopies: Number(this.copyLimit().trim() || 0) } : {}),
+      ...(this.ownedCopies() ? { maxPlayerCopies: Number(this.copyLimit().trim() || 0) } : {}),
       teamCredit: this.teamCredit(),
       categories: this.categories(),
       ...(this.rulesDirty() ? { rules: rulesFrom(this.rules()) } : {}),
+      ...runFrom(this.rules()),
     };
   }
 
