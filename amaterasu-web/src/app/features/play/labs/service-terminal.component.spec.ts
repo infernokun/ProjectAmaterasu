@@ -115,8 +115,8 @@ describe('ServiceTerminalComponent', () => {
   });
 
   it('names the agent\'s and the relay\'s close codes', () => {
-    expect(terminalClosed(4404, '', null)).toBe('The service has no running container.');
-    expect(terminalClosed(4500, '', null)).toBe('The shell could not be started in the container.');
+    expect(terminalClosed(4404, '', null)).toBe("That part of the lab isn't running.");
+    expect(terminalClosed(4500, '', null)).toBe("The terminal couldn't start.");
     expect(terminalClosed(4401, '', null)).toContain('expired');
     expect(terminalClosed(1000, '', 2)).toBe('The shell exited with code 2.');
     expect(terminalClosed(1006, '', null)).toBe('The connection to the API dropped.');

@@ -59,7 +59,8 @@ public class SearchService {
         User caller = currentUser.user();
         boolean admin = currentUser.isAdmin();
         boolean author = admin || currentUser.hasRole(Role.CREATOR);
-        List<Hit> hits = new ArrayList<>(teamLabs(caller.getTeam(), pattern, query, max));
+        boolean staff = admin || currentUser.hasRole(Role.FACILITATOR);
+        List<Hit> hits = new ArrayList<>(teamLabs(caller.getTeam(), staff, pattern, query, max));
         hits.addAll(labs(author, pattern, query, max));
         hits.addAll(rooms(author, pattern, query, max));
         hits.addAll(challenges(author, pattern, query, max));
@@ -71,7 +72,8 @@ public class SearchService {
         return new SearchResults(query, hits);
     }
 
-    private List<Hit> teamLabs(Team team, String pattern, String query, int max) {
+    /** Players get no server name. */
+    private List<Hit> teamLabs(Team team, boolean staff, String pattern, String query, int max) {
         if (team == null) {
             return List.of();
         }
@@ -84,7 +86,7 @@ public class SearchService {
         return ranked(trackers, tracker -> tracker.getLabStarted().getName(), query, max).stream()
                 .map(tracker -> new Hit(Type.TEAM_LAB, tracker.getId(), tracker.getLabStarted().getName(),
                         join(typeLabel(tracker.getLabStarted().getLabType()),
-                                tracker.getRemoteServer() != null ? "on " + tracker.getRemoteServer().getName() : null),
+                                staff && tracker.getRemoteServer() != null ? "on " + tracker.getRemoteServer().getName() : null),
                         null, tracker.getLabStatus() != null ? tracker.getLabStatus().name() : null))
                 .toList();
     }

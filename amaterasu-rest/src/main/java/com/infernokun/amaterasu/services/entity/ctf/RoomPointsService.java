@@ -294,6 +294,40 @@ public class RoomPointsService {
         return new Reset(user.getId(), user.getUsername(), question != null ? question.getId() : null, answers.size(), change);
     }
 
+    /** What resetting everyone took away: players reset, answer records and team awards removed. */
+    public record ResetAll(int players, int answers, int teamAwards) {
+    }
+
+    /**
+     * Takes back everyone's progress in the lab: every answer, attempt and hint goes, each player's points go back to
+     * 0 (in their points history, with the reason), and so do the team awards. Seats and sessions stay.
+     */
+    @Transactional
+    public ResetAll resetAll(Room room, String reason) {
+        List<RoomUser> seats = roomUserService.findByRoomId(room.getId());
+        int removed = 0;
+        int players = 0;
+        for (RoomUser seat : seats) {
+            List<CTFEntityAnswer> answers = answerRepository.findByRoomUserId(seat.getId());
+            int points = value(seat.getPoints());
+            if (answers.isEmpty() && points == 0) {
+                continue;
+            }
+            answerRepository.deleteAll(answers);
+            removed += answers.size();
+            change(seat, -points, "Progress reset for everyone: " + reason, RESET);
+            roomUserService.save(seat);
+            players++;
+        }
+        List<TeamPointsAward> awards = teamAwards.findByRoomId(room.getId());
+        teamAwards.deleteAll(awards);
+        auditService.record("LAB_PROGRESS_RESET", "ROOM", room.getId(), room.getName(), null,
+                players + (players == 1 ? " player, " : " players, ") + removed + (removed == 1 ? " answer, " : " answers, ")
+                        + awards.size() + (awards.size() == 1 ? " team award" : " team awards") + ": " + reason);
+        events.publishEvent(new RoomActivityEvent(room.getId()));
+        return new ResetAll(players, removed, awards.size());
+    }
+
     private static int hintCost(CTFEntityAnswer answer) {
         return answer.getHintUsages() == null ? 0 : answer.getHintUsages().stream().filter(Objects::nonNull)
                 .mapToInt(usage -> value(usage.getPointsDeducted())).sum();

@@ -65,6 +65,9 @@ public class HintService {
                 || room.phaseAt(java.time.Instant.now()) != com.infernokun.amaterasu.models.enums.LabPhase.OPEN) {
             throw new IllegalStateException("Hints are only available while the challenge is open");
         }
+        if (room.answersClosed()) {
+            throw new IllegalStateException(FlagService.answersClosedMessage(room).replace("Answers", "Hints"));
+        }
 
         // Validate user has enough points
         RoomUser roomUser = roomUserService.findByUserAndRoom(user, room).orElse(null);

@@ -183,18 +183,13 @@ public class RoomService {
         room.setMaxPlayerCopies(maxPlayerCopies < 1 ? null : maxPlayerCopies);
     }
 
-    static final int MAX_PREPARE_LEAD_MINUTES = 240;
-
-    /** The schedule switch and the roster's lead time; null leaves each as it is. */
-    public void applyRunSettings(Room room, Boolean autoRun, Integer prepareLeadMinutes) {
+    /** The schedule switch and what a pause does to answers; null leaves each as it is. */
+    public void applyRunSettings(Room room, Boolean autoRun, Boolean pauseStopsAnswers) {
         if (autoRun != null) {
             room.setAutoRun(autoRun);
         }
-        if (prepareLeadMinutes != null) {
-            if (prepareLeadMinutes < 0 || prepareLeadMinutes > MAX_PREPARE_LEAD_MINUTES) {
-                throw new IllegalArgumentException("Prepare copies 0 to " + MAX_PREPARE_LEAD_MINUTES + " minutes before the lab opens");
-            }
-            room.setPrepareLeadMinutes(prepareLeadMinutes);
+        if (pauseStopsAnswers != null) {
+            room.setPauseStopsAnswers(pauseStopsAnswers);
         }
     }
 

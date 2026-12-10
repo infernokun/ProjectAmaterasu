@@ -9,7 +9,7 @@ import { Team } from '../../../models/team.model';
 import { EnvironmentService } from '../../../services/environment.service';
 import {
   AnswerResult, ChallengeSolve, EnvironmentActionResult, EnvironmentView, LabAccess, LabCard, LabChallenge, LabFiles, RoomLive, RoomOverview,
-  Roster, RoomStandings, RunResult,
+  RoomStandings, RunResult,
 } from './play.models';
 
 /** HTTP for the Play and Run screens. */
@@ -53,32 +53,23 @@ export class PlayApiService {
       target ? { target } : {}));
   }
 
-  /** A player opened a running lab: the API starts or queues their copy. Does nothing while the lab is not running. */
-  arrive(roomId: string): Observable<EnvironmentActionResult> {
-    return this.envPost(roomId, 'arrive');
+  /** Joins the running lab: the API starts or queues the player's copy, or resumes it. Refused while it is not running. */
+  join(roomId: string): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'join');
   }
 
-  /** Starts or resumes the lab for players; a roster prepares those copies too, and save keeps it as the lab's roster. */
-  startLab(roomId: string, roster?: Roster & { save?: boolean }): Observable<EnvironmentActionResult> {
-    return this.envPost(roomId, 'lab/start', roster ? { roster } : {});
+  /** Starts the lab, a new session players join, or resumes a paused one. */
+  startLab(roomId: string): Observable<EnvironmentActionResult> {
+    return this.envPost(roomId, 'lab/start');
   }
 
   pauseLab(roomId: string): Observable<EnvironmentActionResult> {
     return this.envPost(roomId, 'lab/pause');
   }
 
-  /** Stops every copy and empties the line. */
+  /** Stops every copy, empties the line and ends the session. */
   stopLab(roomId: string): Observable<EnvironmentActionResult> {
     return this.envPost(roomId, 'lab/stop');
-  }
-
-  prepareCopies(roomId: string, roster: Roster & { save: boolean }): Observable<EnvironmentActionResult> {
-    return this.envPost(roomId, 'lab/prepare', roster);
-  }
-
-  /** Saves the lab's roster; an empty one clears it. */
-  saveRoster(roomId: string, roster: Roster): Observable<EnvironmentActionResult> {
-    return this.envPost(roomId, 'lab/roster', roster);
   }
 
   private envPost(roomId: string, path: string, body: object = {}): Observable<EnvironmentActionResult> {

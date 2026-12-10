@@ -1,10 +1,9 @@
 import { Component, signal } from '@angular/core';
-import { HttpErrorResponse } from '@angular/common/http';
 import { MatDialog } from '@angular/material/dialog';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter, withComponentInputBinding, withRouterConfig } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { Observable, Subject, of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { AnnouncementsService } from '../../../core/services/announcements.service';
 import { Announcement } from '../../../models/announcement.model';
@@ -14,7 +13,7 @@ import { AuthService } from '../../../services/auth.service';
 import { WebsocketService } from '../../../services/websocket.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
 import { PlayApiService } from '../data/play-api.service';
-import { ChallengeView, EnvironmentActionResult, EnvironmentView, RoomOverview } from '../data/play.models';
+import { ChallengeView, EnvironmentView, RoomOverview } from '../data/play.models';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabPage } from './lab.page';
@@ -52,8 +51,7 @@ describe('LabPage', () => {
   });
   const popup = () => document.querySelector('app-challenge-dialog');
 
-  async function render(patch: Partial<RoomOverview> = {},
-                        arrive: Observable<EnvironmentActionResult> = of({ successful: true, message: 'Not running', environment: null })) {
+  async function render(patch: Partial<RoomOverview> = {}) {
     overview = {
       room: { id: 'r1', name: 'On Call', surroundTag: null, creator: null, facilitators: [], scenario: '## Situation\nThe shop is down.',
         environmentMode: 'PER_TEAM', canRun: false, teamCredit: 'SEE_TEAMMATES' },
@@ -65,9 +63,8 @@ describe('LabPage', () => {
       files: [],
       ...patch,
     };
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker', 'solves', 'arrive']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['overview', 'standings', 'tracker', 'solves', 'join']);
     api.overview.and.returnValue(of(overview));
-    api.arrive.and.returnValue(arrive);
     socket = new Subject();
     api.solves.and.returnValue(of([]));
     api.standings.and.returnValue(of({ roomId: 'r1', roomName: 'On Call', players: [], teams: [] }));
@@ -101,65 +98,19 @@ describe('LabPage', () => {
     await fixture.whenStable();
   };
 
-  describe('arriving in a running lab', () => {
+  describe('a running lab', () => {
     const env = (patch: Partial<EnvironmentView> = {}): EnvironmentView => ({
       labId: 'def1', labName: 'Shop', labType: 'DOCKER_COMPOSE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null, tracker: null,
       copyLabel: "Red's copy", canControl: false, note: null, copiesRunning: 0, copies: [], ownedCopies: true,
       labState: 'RUNNING', labStartedAt: '2026-12-09T09:00:00Z', labRun: null, ...patch,
     });
     const store = () => fixture.debugElement.injector.get(RoomPlayStore);
-    const set = async (patch: Partial<EnvironmentView>) => {
-      store().setEnvironment(env(patch));
-      fixture.detectChanges();
+
+    it('opening it makes nothing: a player joins with the Join button', async () => {
+      await render({ environment: env() });
       await fixture.whenStable();
-    };
-
-    it('arrives once when the page opens on a running lab, and uses the answer', async () => {
-      const starting = env({ trackerId: 'p1', tracker: { id: 'p1', pendingAction: 'STARTING' }, status: 'STARTING' });
-      await render({ environment: env() }, of({ successful: true, message: 'Your copy is starting', environment: starting }));
-      expect(api.arrive).toHaveBeenCalledOnceWith('r1');
-      expect(store().overview()!.environment!.trackerId).toBe('p1');
-      await set({ trackerId: 'p1', status: 'RUNNING', copiesRunning: 2 });
-      await set({ trackerId: 'p1', status: 'RUNNING', copiesRunning: 3 });
-      expect(api.arrive).toHaveBeenCalledTimes(1);
-    });
-
-    it('arrives again once for a new start of the lab', async () => {
-      await render({ environment: env({ labState: 'STOPPED', labStartedAt: null }) });
-      expect(api.arrive).not.toHaveBeenCalled();
-      await set({ labState: 'RUNNING', labStartedAt: '2026-12-09T10:00:00Z' });
-      await set({ labState: 'RUNNING', labStartedAt: '2026-12-09T10:00:00Z' });
-      expect(api.arrive).toHaveBeenCalledTimes(1);
-      await set({ labState: 'PAUSED', labStartedAt: '2026-12-09T10:00:00Z' });
-      await set({ labState: 'RUNNING', labStartedAt: '2026-12-09T11:00:00Z' });
-      expect(api.arrive).toHaveBeenCalledTimes(2);
-    });
-
-    it('arrives again once when their copy goes away while the lab runs', async () => {
-      await render({ environment: env({ trackerId: 'p1', status: 'RUNNING' }) });
-      expect(api.arrive).toHaveBeenCalledTimes(1);
-      await set({ trackerId: null, status: 'NOT_RUNNING' });
-      await set({ trackerId: null, status: 'NOT_RUNNING', copiesRunning: 1 });
-      expect(api.arrive).toHaveBeenCalledTimes(2);
-      await set({ trackerId: 't7', status: 'NOT_RUNNING' });
-      expect(api.arrive).toHaveBeenCalledTimes(3);
-      await set({ trackerId: 't7', status: 'NOT_RUNNING' });
-      expect(api.arrive).toHaveBeenCalledTimes(3);
-    });
-
-    it('does not loop when the answer is still no copy, or arrive is refused', async () => {
-      await render({ environment: env() },
-        throwError(() => new HttpErrorResponse({ status: 403, error: { data: { environment: env({ note: 'Removed' }) } } })));
-      fixture.detectChanges();
-      await fixture.whenStable();
-      expect(api.arrive).toHaveBeenCalledTimes(1);
-      expect(store().overview()!.environment!.note).toBe('Removed');
-    });
-
-    it('never arrives for those who run the lab', async () => {
-      await render({ environment: env({ canControl: true }) });
-      await set({ canControl: true, labStartedAt: '2026-12-09T12:00:00Z' });
-      expect(api.arrive).not.toHaveBeenCalled();
+      expect(api.join).not.toHaveBeenCalled();
+      expect(el().querySelector('.join-lab')).not.toBeNull();
     });
 
     it("bumps the access version when the viewer's copy changes on the server, not another one", async () => {
@@ -326,14 +277,19 @@ describe('LabPage', () => {
       expect(el().textContent).toContain('Answers are no longer accepted.');
     });
 
-    it('shows paused submissions on the board and keeps the answer box closed', async () => {
-      await render({ room: room({ phase: 'OPEN', submissionsPaused: true }) });
-      expect(el().querySelector('.banner.warn')!.textContent).toContain('Submissions are paused.');
+    it('shows a paused lab on the board and keeps the answer box closed', async () => {
+      await render({ room: room({ phase: 'OPEN', submissionsPaused: true, labState: 'PAUSED' }) });
+      expect(el().querySelector('.banner.warn')!.textContent).toContain('This lab is paused.');
       fixture.componentRef.setInput('challenge', 'q1');
       fixture.detectChanges();
       await fixture.whenStable();
       expect(popup()!.querySelector('input#flag-in')).toBeNull();
-      expect(popup()!.textContent).toContain('Submissions are paused');
+      expect(popup()!.textContent).toContain('Answers open again when your instructor resumes it');
+    });
+
+    it('says a lab that has not started takes no answers yet', async () => {
+      await render({ room: room({ phase: 'OPEN', submissionsPaused: true, labState: 'STOPPED' }) });
+      expect(el().querySelector('.banner.warn')!.textContent).toContain('This lab has not started.');
     });
 
     it('notes a frozen scoreboard in the header', async () => {

@@ -6,6 +6,7 @@ import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
+import { SessionStore } from '../../../core/stores/session.store';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { ConsoleService } from './console.service';
@@ -30,7 +31,7 @@ class FakeRfb extends EventTarget {
 
 class FakeSocket extends EventTarget {
   close() {
-    this.dispatchEvent(Object.assign(new Event('close'), { code: 4502, reason: 'pve-a did not accept the console connection.' }));
+    this.dispatchEvent(Object.assign(new Event('close'), { code: 4502, reason: 'The console connection dropped.' }));
   }
 }
 
@@ -43,8 +44,8 @@ describe('VmConsolePage', () => {
     remoteServer: { name: 'pve-a' }, vms: [{ vmid: 101, name: 'kali', status }, { vmid: 102, name: 'dc01', status: 'running' }],
   });
 
-  /** Inside a lab when `lab` is set: its id and the viewer's own copy. */
-  function render(current: LabTracker, vmid = '101', lab?: { own: string | null; copy?: string }) {
+  /** Inside a lab when `lab` is set: its id and the viewer's own copy. A player unless `runner`. */
+  function render(current: LabTracker, vmid = '101', lab?: { own: string | null; copy?: string }, runner = false) {
     socket = new FakeSocket();
     FakeRfb.last = null;
     consoles = jasmine.createSpyObj<ConsoleService>('ConsoleService', ['open', 'connect']);
@@ -54,6 +55,7 @@ describe('VmConsolePage', () => {
       imports: [VmConsolePage],
       providers: [
         provideRouter([]),
+        { provide: SessionStore, useValue: { canRun: () => runner } },
         { provide: LabTrackersStore, useValue: { byId: () => new Map([['lt1', current]]) } },
         { provide: PlayApiService, useValue: { tracker: () => of(current) } },
         { provide: ConsoleService, useValue: consoles },
@@ -104,7 +106,7 @@ describe('VmConsolePage', () => {
     FakeRfb.last!.dispatchEvent(new CustomEvent('disconnect', { detail: { clean: false } }));
     await settle();
     expect(text()).toContain('Disconnected');
-    expect(text()).toContain('pve-a did not accept the console connection.');
+    expect(text()).toContain('The console connection dropped.');
 
     const first = FakeRfb.last;
     (Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[])
@@ -126,11 +128,33 @@ describe('VmConsolePage', () => {
   it('does not ask for a console on a stopped VM or a container lab', async () => {
     render(tracker(LabType.VIRTUAL_MACHINE, 'stopped'));
     await settle();
-    expect(text()).toContain('kali is stopped. Start or resume the lab first.');
+    expect(text()).toContain("This machine isn't running right now.");
     expect(consoles.open).not.toHaveBeenCalled();
 
     TestBed.resetTestingModule();
     render(tracker(LabType.DOCKER_COMPOSE));
+    await settle();
+    expect(text()).toContain('This lab has no console. Use Details to get in.');
+  });
+
+  it('shows a player no VMID or server', () => {
+    render(tracker());
+    expect(text()).toContain('Virtual machine');
+    expect(text()).toContain('Opening the console…');
+    expect(text()).not.toContain('VMID');
+    expect(text()).not.toContain('pve-a');
+  });
+
+  it('gives staff the VMID, the server and the detailed reasons', async () => {
+    render(tracker(LabType.VIRTUAL_MACHINE, 'stopped'), '101', undefined, true);
+    expect(text()).toContain('Proxmox VM');
+    expect(text()).toContain('VMID');
+    expect(text()).toContain('pve-a');
+    await settle();
+    expect(text()).toContain('kali is stopped. Start or resume the lab first.');
+
+    TestBed.resetTestingModule();
+    render(tracker(LabType.DOCKER_COMPOSE), '101', undefined, true);
     await settle();
     expect(text()).toContain('Consoles are only for Proxmox VM labs.');
   });
@@ -168,7 +192,7 @@ describe('VmConsolePage', () => {
       render(tracker(), '101', { own: null });
       await settle();
       expect(consoles.open).not.toHaveBeenCalled();
-      expect(text()).toContain('Your copy of this environment is not running.');
+      expect(text()).toContain("Your lab isn't running yet.");
     });
   });
 });

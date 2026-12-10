@@ -13,12 +13,12 @@ import java.util.List;
  * {@code rules}, when sent, replaces the clock, freeze and answer rate as a whole. {@code categories}, when
  * sent, replaces the lab's categories; an empty list clears them. {@code maxPlayerCopies} limits how many
  * copies of a lab with a copy per team or player run at once; 0 clears the limit. {@code autoRun} starts the lab
- * at opensAt and stops it at closesAt; {@code prepareLeadMinutes} is how early the saved roster is prepared.
+ * at opensAt and stops it at closesAt. {@code pauseStopsAnswers}: pausing the lab also closes its questions.
  */
 public record RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
                           String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
                           String adminScenario, RoomRules rules, List<String> categories, Integer maxPlayerCopies,
-                          Boolean autoRun, Integer prepareLeadMinutes) {
+                          Boolean autoRun, Boolean pauseStopsAnswers) {
     public RoomRequest(String name, String surroundTag, String scenario, EnvironmentMode environmentMode,
                        String environmentId, TeamCredit teamCredit, Boolean published, TeamMode teamMode,
                        String adminScenario, RoomRules rules, List<String> categories, Integer maxPlayerCopies) {

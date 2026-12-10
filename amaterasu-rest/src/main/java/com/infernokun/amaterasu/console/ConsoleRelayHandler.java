@@ -85,7 +85,8 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
         try {
             server = remoteServerService.findServerById(pending.get().serverId());
         } catch (RuntimeException e) {
-            session.close(new CloseStatus(CLOSE_NO_SERVER, "The lab's server no longer exists."));
+            log.warn("CONSOLE server {} of console {} is gone", pending.get().serverId(), consoleId);
+            session.close(new CloseStatus(CLOSE_NO_SERVER, "This lab is no longer running."));
             return;
         }
 
@@ -101,7 +102,7 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
                     if (error != null) {
                         log.warn("CONSOLE Could not reach VM {} on {}: {}", pending.get().vmid(), server.getName(),
                                 error.getMessage());
-                        relay.closeBrowser(CLOSE_UPSTREAM, server.getName() + " did not accept the console connection.");
+                        relay.closeBrowser(CLOSE_UPSTREAM, "The console couldn't open. Try again.");
                         relay.upstream.completeExceptionally(error);
                     } else {
                         relay.upstream.complete(upstream);
@@ -167,7 +168,8 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
             sends = sends.thenCompose(ignored -> upstream)
                     .thenCompose(socket -> socket.sendBinary(ByteBuffer.wrap(bytes), true))
                     .exceptionally(error -> {
-                        closeBrowser(CLOSE_UPSTREAM, "The console connection to " + serverName + " dropped.");
+                        log.debug("CONSOLE send to {} failed: {}", serverName, error.getMessage());
+                        closeBrowser(CLOSE_UPSTREAM, "The console connection dropped.");
                         return null;
                     });
         }
@@ -226,7 +228,7 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
             log.warn("CONSOLE connection to {} failed: {}", serverName, error.getMessage());
-            closeBrowser(CLOSE_UPSTREAM, "The console connection to " + serverName + " dropped.");
+            closeBrowser(CLOSE_UPSTREAM, "The console connection dropped.");
         }
     }
 }

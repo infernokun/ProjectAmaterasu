@@ -1,9 +1,11 @@
 import { Clipboard } from '@angular/cdk/clipboard';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, Subject, throwError } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
+import { SessionStore } from '../../../core/stores/session.store';
 import { PlayApiService } from '../data/play-api.service';
 import { LabAccess } from '../data/play.models';
 import { signal } from '@angular/core';
@@ -36,7 +38,7 @@ describe('LabAccessComponent', () => {
     TestBed.configureTestingModule({
       imports: [LabAccessComponent],
       providers: [{ provide: PlayApiService, useValue: api }, { provide: Clipboard, useValue: clipboard },
-        { provide: ACCESS_VERSION, useValue: version }],
+        { provide: ACCESS_VERSION, useValue: version }, { provide: SessionStore, useValue: { canRun: () => false } }],
     });
     fixture = TestBed.createComponent(LabAccessComponent);
     fixture.componentRef.setInput('tracker', current);
@@ -196,7 +198,8 @@ describe('LabAccessComponent', () => {
         api.access.and.returnValue(reply);
         TestBed.configureTestingModule({
           imports: [LabAccessComponent],
-          providers: [{ provide: PlayApiService, useValue: api }, { provide: Clipboard, useValue: jasmine.createSpyObj('Clipboard', ['copy']) }],
+          providers: [{ provide: PlayApiService, useValue: api }, { provide: Clipboard, useValue: jasmine.createSpyObj('Clipboard', ['copy']) },
+            { provide: SessionStore, useValue: { canRun: () => false } }],
         });
         fixture = TestBed.createComponent(LabAccessComponent);
         fixture.componentRef.setInput('tracker', own());
@@ -236,6 +239,31 @@ describe('LabAccessComponent', () => {
         fixture.detectChanges();
         await settle();
         expect(el().querySelector('[role="alert"]')!.textContent).toContain('Your login could not be prepared');
+      });
+
+      describe('when the server says why', () => {
+        const refused = () => throwError(() => new HttpErrorResponse({ status: 502,
+          error: { message: 'dock-01 refused the login: useradd exited 1' } }));
+
+        function failWith(runner: boolean) {
+          TestBed.overrideProvider(SessionStore, { useValue: { canRun: () => runner } });
+          render(own());
+          api.access.and.returnValue(refused());
+          fixture.componentRef.setInput('tracker', new LabTracker({ ...own(), id: 'lt4' }));
+          fixture.detectChanges();
+        }
+
+        it('gives players a plain message', async () => {
+          failWith(false);
+          await settle();
+          expect(el().querySelector('[role="alert"]')!.textContent?.trim()).toBe('Your login could not be prepared. Try again in a minute.');
+        });
+
+        it('gives staff the server text', async () => {
+          failWith(true);
+          await settle();
+          expect(el().querySelector('[role="alert"]')!.textContent).toContain('useradd exited 1');
+        });
       });
     });
   });

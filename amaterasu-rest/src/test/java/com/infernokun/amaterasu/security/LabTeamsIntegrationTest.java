@@ -207,6 +207,7 @@ class LabTeamsIntegrationTest extends IntegrationSupport {
         User ana = user(Role.MEMBER, site);
         User ben = user(Role.MEMBER, site);
         User cal = user(Role.MEMBER, null);
+        inSession(room, ana, ben, cal);
         String facilitatorToken = token(facilitator);
         String owlsId = labTeam(room, "Owls", facilitatorToken, ana);
         Team owls = teamRepository.findById(owlsId).orElseThrow();

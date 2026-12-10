@@ -53,7 +53,11 @@
         }
 
         @if (o.room.submissionsPaused) {
-          <div class="banner warn" role="status"><app-icon name="pause" /><div><strong>Submissions are paused.</strong> Answers are not accepted until the facilitators resume them.</div></div>
+          @if (o.room.labState === 'PAUSED') {
+            <div class="banner warn" role="status"><app-icon name="pause" /><div><strong>This lab is paused.</strong> Answers open again when your instructor resumes it.</div></div>
+          } @else {
+            <div class="banner warn" role="status"><app-icon name="clock" /><div><strong>This lab has not started.</strong> Answers open once your instructor starts it.</div></div>
+          }
         } @else if (o.room.phase === 'CLOSED') {
           <div class="banner" role="status"><app-icon name="clock" /><div>This lab closed {{ fmt.dateTime(o.room.closesAt) }}. Answers are no longer accepted.</div></div>
         } @else if (o.room.phase === 'UPCOMING' && o.challenges.length) {

@@ -550,7 +550,7 @@ public class LabService extends BaseService {
         LOGGER.info("Pausing lab {} by user {} with lab tracker {}", labId, userId, labTrackerId);
         LabTracker labTracker = activeTracker(labTrackerId, checked);
         if (labTracker == null) {
-            return new LabActionResult(false, null, "Lab tracker not found");
+            return new LabActionResult(false, null, "This lab could not be found.");
         }
         RemoteServer server = LabTrackerService.serverFor(labTracker, remoteServer);
         if (server == null) {
@@ -612,7 +612,7 @@ public class LabService extends BaseService {
     public LabTracker extend(String labTrackerId) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
-                .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         if (!(labTracker.isShared() ? currentUser.canControl(labTracker) : currentUser.canAccess(labTracker))) {
             throw new AccessDeniedException("Only this copy's players and the lab's facilitators extend it");
         }
@@ -668,7 +668,7 @@ public class LabService extends BaseService {
         LOGGER.info("Stopping lab {} by user {} with lab tracker {}", labId, userId, labTrackerId);
         LabTracker labTracker = activeTracker(labTrackerId, checked);
         if (labTracker == null) {
-            return new LabActionResult(false, null, "Lab tracker not found");
+            return new LabActionResult(false, null, "This lab could not be found.");
         }
         RemoteServer server = LabTrackerService.serverFor(labTracker, remoteServer);
         // Nothing can be deployed without a server, so there is nothing to tear down
@@ -698,7 +698,7 @@ public class LabService extends BaseService {
         LOGGER.info("Deleting lab {} by user {} with lab tracker {}", labId, userId, labTrackerId);
         LabTracker labTracker = activeTracker(labTrackerId, true);
         if (labTracker == null) {
-            return new LabActionResult(false, null, "Lab tracker not found");
+            return new LabActionResult(false, null, "This lab could not be found.");
         }
         Team team = labTracker.getLabOwner() != null ? labTracker.getLabOwner() : userService.findUserById(userId).getTeam();
         if (team == null) {
@@ -730,7 +730,7 @@ public class LabService extends BaseService {
     @Transactional
     public LabTracker deleteLabFromTeam(String labId, String userId, String labTrackerId) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
-                .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found!"));
+                .orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         // Admins remove any team's copy, so the team is the copy's, not the caller's
         Team userTeam = labTracker.getLabOwner();
         if (userTeam == null) {
@@ -768,7 +768,7 @@ public class LabService extends BaseService {
     public LabActionResult moveLab(String labTrackerId, RemoteServer target, boolean startFresh, boolean leaveBehind) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
-                .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         RemoteServer source = labTracker.getRemoteServer();
         String name = labName(labTracker);
         String teamId = labTracker.getLabOwner() != null ? labTracker.getLabOwner().getId() : null;

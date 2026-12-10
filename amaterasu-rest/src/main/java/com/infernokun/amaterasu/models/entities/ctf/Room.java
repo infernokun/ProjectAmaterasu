@@ -89,13 +89,11 @@ public class Room extends StoredObject {
     /** Players see standings as of this time once it passes; staff always see them live. */
     @JsonFormat(shape = JsonFormat.Shape.STRING)
     private Instant freezeAt;
-    @Builder.Default
-    private Boolean submissionsPaused = false;
     /** Answers a player may send per minute in this lab; null or 0 is no limit. */
     @Builder.Default
     private Integer answersPerMinute = DEFAULT_ANSWERS_PER_MINUTE;
 
-    /** Whether staff started the lab; arriving players get copies only while RUNNING. */
+    /** Whether staff started the lab; players join it, and get copies, only while RUNNING. */
     @Enumerated(EnumType.STRING)
     @JsonIgnore
     @Builder.Default
@@ -111,30 +109,15 @@ public class Room extends StoredObject {
     /** Starts itself at opensAt and stops itself at closesAt. */
     @Builder.Default
     private Boolean autoRun = true;
-    /** Minutes before opensAt the saved roster's copies are prepared. */
+    /** Pausing the lab also closes its questions; null is true. Machines pause either way. */
     @Builder.Default
-    private Integer prepareLeadMinutes = DEFAULT_PREPARE_LEAD_MINUTES;
+    private Boolean pauseStopsAnswers = true;
     /** The opensAt / closesAt the schedule already acted on, so it acts once per time. */
     @JsonIgnore
     private Instant autoStartedFor;
     @JsonIgnore
     private Instant autoStoppedFor;
-    @JsonIgnore
-    private Instant preparedFor;
-    /** Saved "prepare copies for" roster: everyone, or chosen team and player ids (comma separated). */
-    @JsonIgnore
-    private Boolean rosterEveryone;
-    @JsonIgnore
-    @Column(columnDefinition = "TEXT")
-    private String rosterTeamIds;
-    @JsonIgnore
-    @Column(columnDefinition = "TEXT")
-    private String rosterPlayerIds;
-    /** Who saved the roster; the schedule prepares it in their name. */
-    @JsonIgnore
-    private String rosterBy;
 
-    public static final int DEFAULT_PREPARE_LEAD_MINUTES = 10;
     public static final int DEFAULT_ANSWERS_PER_MINUTE = 10;
     public static final Duration RATE_WINDOW = Duration.ofMinutes(1);
 
@@ -176,8 +159,21 @@ public class Room extends StoredObject {
     }
 
     @JsonIgnore
-    public boolean isPaused() {
-        return Boolean.TRUE.equals(submissionsPaused);
+    public boolean pausesAnswers() {
+        return !Boolean.FALSE.equals(pauseStopsAnswers);
+    }
+
+    /** A lab with an environment takes answers only while it runs, or while paused when its pause leaves questions open. */
+    @JsonIgnore
+    public boolean answersClosed() {
+        if (effectiveMode() == EnvironmentMode.NONE) {
+            return false;
+        }
+        return switch (runState()) {
+            case RUNNING -> false;
+            case PAUSED -> pausesAnswers();
+            case STOPPED -> true;
+        };
     }
 
     /** The running player copy limit, or null without one. */
@@ -199,11 +195,6 @@ public class Room extends StoredObject {
     @JsonIgnore
     public boolean runsOnSchedule() {
         return !Boolean.FALSE.equals(autoRun);
-    }
-
-    @JsonIgnore
-    public int prepareLead() {
-        return prepareLeadMinutes == null || prepareLeadMinutes < 0 ? DEFAULT_PREPARE_LEAD_MINUTES : prepareLeadMinutes;
     }
 
     /** NONE when there is nothing to run, whatever the stored mode says. */

@@ -224,7 +224,7 @@ public class RoomController {
         room.setPublished(!Boolean.FALSE.equals(request.published()));
         room.setCategories(RoomCategories.normalize(request.categories()));
         roomService.applyPlayerCopyLimit(room, request.maxPlayerCopies());
-        roomService.applyRunSettings(room, request.autoRun(), request.prepareLeadMinutes());
+        roomService.applyRunSettings(room, request.autoRun(), request.pauseStopsAnswers());
         room.setCreator(currentUser.user());
         Room savedRoom = this.roomService.saveRoom(room);
         auditService.record("ROOM_CREATED", "ROOM", savedRoom.getId(), savedRoom.getName(), null, null);
@@ -303,11 +303,12 @@ public class RoomController {
             existingRoom.setCategories(RoomCategories.normalize(request.categories()));
         }
         roomService.applyPlayerCopyLimit(existingRoom, request.maxPlayerCopies());
-        roomService.applyRunSettings(existingRoom, request.autoRun(), request.prepareLeadMinutes());
+        roomService.applyRunSettings(existingRoom, request.autoRun(), request.pauseStopsAnswers());
         existingRoom.setUpdatedAt(LocalDateTime.now());
         Room updatedRoom = this.roomService.saveRoom(existingRoom);
         auditService.record("ROOM_UPDATED", "ROOM", id, updatedRoom.getName(), null, null);
-        if (request.rules() != null || request.maxPlayerCopies() != null || request.autoRun() != null) {
+        if (request.rules() != null || request.maxPlayerCopies() != null || request.autoRun() != null
+                || request.pauseStopsAnswers() != null) {
             // Boards reload, so a new clock or freeze shows without a refresh
             events.publishEvent(new RoomActivityEvent(id));
         }

@@ -64,7 +64,7 @@ class LabManageIntegrationTest extends IntegrationSupport {
     private Room lab(TeamCredit credit) {
         return roomRepository.save(Room.builder().name(unique("lab")).scenario("Find the flags.").surroundTag("AMATERASU{x}")
                 .teamCredit(credit).teamMode(TeamMode.SITE)
-                .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+                .facilitators(new ArrayList<>(List.of(facilitator.getId()))).labState(com.infernokun.amaterasu.models.enums.LabRunState.RUNNING).build());
     }
 
     private CTFEntity question(Room room, String title, String answer, int points, int sortOrder) {

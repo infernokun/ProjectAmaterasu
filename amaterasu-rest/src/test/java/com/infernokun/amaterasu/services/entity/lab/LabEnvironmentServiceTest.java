@@ -63,7 +63,7 @@ class LabEnvironmentServiceTest {
     void setUp() {
         service = new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
                 mock(SecurityOnionDatasets.class));
         mockNode = server("s1", "proxmox-mock", LabStatus.ACTIVE);
         proxmox2 = server("s2", "proxmox2", LabStatus.OFFLINE);
@@ -83,6 +83,14 @@ class LabEnvironmentServiceTest {
                 .remoteServerStats(RemoteServerStats.builder().status(status).availableRam(8f).build()).build();
         server.setId(id);
         return server;
+    }
+
+    @Test
+    void aDraftTellsPlayersOnlyThatItIsNotReady() {
+        room.getEnvironment().setPublished(false);
+        assertThat(service.view(room, null, false).note()).isEqualTo("This lab isn't ready yet.");
+        assertThat(service.view(room, null, true).note())
+                .isEqualTo("Linux Box Hunt is still a draft. Its authors publish it before it can start.");
     }
 
     @Test
@@ -215,7 +223,7 @@ class LabEnvironmentServiceTest {
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
                 mock(SecurityOnionDatasets.class));
     }
 
@@ -263,7 +271,7 @@ class LabEnvironmentServiceTest {
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
                 mock(SecurityOnionDatasets.class));
     }
 

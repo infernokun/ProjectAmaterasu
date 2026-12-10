@@ -7,9 +7,11 @@
         <span>Console for <a class="lab-link" [routerLink]="detailsLink().commands" [queryParams]="detailsLink().queryParams">{{ t.labStarted?.name }}</a></span>
         <span aria-hidden="true">·</span>
       }
-      <span>VMID <span class="mono">{{ vmid() }}</span></span>
-      @if (tracker()?.remoteServer) {
-        <span aria-hidden="true">·</span><span>on <strong class="dim">{{ server() }}</strong></span>
+      @if (session.canRun()) {
+        <span>VMID <span class="mono">{{ vmid() }}</span></span>
+        @if (tracker()?.remoteServer) {
+          <span aria-hidden="true">·</span><span>on <strong class="dim">{{ server() }}</strong></span>
+        }
       }
     </div>
   </div>
@@ -58,7 +60,7 @@
         <div class="overlay" role="status">
           <app-icon name="spinner" size="lg" [spin]="true" />
           <strong>Connecting to {{ vmName() }}</strong>
-          <span class="small">Asking {{ server() }} for a console</span>
+          <span class="small">{{ session.canRun() ? 'Asking ' + server() + ' for a console' : 'Opening the console…' }}</span>
         </div>
       }
       @case ('disconnected') {

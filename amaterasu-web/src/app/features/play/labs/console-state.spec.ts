@@ -9,7 +9,7 @@ describe('console reasons', () => {
     expect(unavailableReason(http(403, 'Access denied'))).toBe('Only the team that owns this lab can open its consoles.');
     expect(unavailableReason(http(409, 'dc01 is stopped. Start or resume the lab first.')))
       .toBe('dc01 is stopped. Start or resume the lab first.');
-    expect(unavailableReason(http(502, 'pve-a refused the console: VM 101 not running'))).toContain('VM 101 not running');
+    expect(unavailableReason(http(502, 'pve-a refused the console: VM 101 not running'))).toBe("The console couldn't open. Try again.");
     expect(unavailableReason(http(0))).toBe('The API did not answer. Check your connection and try again.');
     expect(unavailableReason(new Error('boom'))).toBe('The console could not be opened.');
   });
@@ -20,7 +20,7 @@ describe('console reasons', () => {
     expect(disconnectReason({ code: CLOSE_NOT_ALLOWED, reason: '' }, false)).toBe('This console link expired. Reconnect to get a new one.');
     expect(disconnectReason({ code: 1000, reason: 'The VM closed the console.' }, true)).toBe('The VM closed the console.');
     expect(disconnectReason({ code: 1006, reason: '' }, false)).toBe('The connection to the API dropped.');
-    expect(disconnectReason(null, false, 'Authentication failure')).toBe('The VM refused the console: Authentication failure');
+    expect(disconnectReason(null, false, 'Authentication failure')).toBe("The console couldn't connect. Try again.");
     expect(disconnectReason(null, true)).toBe('The console was closed.');
   });
 });

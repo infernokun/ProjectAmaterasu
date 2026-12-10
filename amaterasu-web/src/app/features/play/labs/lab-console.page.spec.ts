@@ -27,12 +27,13 @@ describe('LabConsolePage VMs', () => {
     remoteServer: { name: 'pve-a' }, bridges: ['abr0'], vms,
   });
 
-  /** Inside a lab when `own` is given: the viewer's own copy there. */
-  function render(current: LabTracker, own?: string | null) {
+  /** Inside a lab when `own` is given: the viewer's own copy there. Staff unless `runner` is false. */
+  function render(current: LabTracker, own?: string | null, runner = true) {
     TestBed.configureTestingModule({
       imports: [LabConsolePage],
       providers: [
         provideRouter([]),
+        { provide: SessionStore, useValue: { canRun: () => runner, isAdmin: () => false } },
         { provide: LabTrackersStore, useValue: { byId: () => new Map([['lt1', current]]), displayState: () => () => state } },
         { provide: PlayApiService, useValue: { tracker: () => of(current), challengesForLab: () => of([]), access: () => of({}) } },
         { provide: AuditService, useValue: { list: () => of({ content: [] }) } },
@@ -79,6 +80,41 @@ describe('LabConsolePage VMs', () => {
     expect(el().textContent).toContain('cannot reach other teams or the Proxmox node');
     expect(el().textContent).not.toContain('one way in');
     expect(el().textContent).not.toContain('SSH access');
+  });
+
+  it('shows staff the server, VMIDs and meters', () => {
+    render(tracker([bastion('10.0.0.42', true)]));
+    expect(el().textContent).toContain('Proxmox VM');
+    expect(el().textContent).toContain('pve-a');
+    expect(el().textContent).toContain('VMID');
+    expect(el().textContent).toContain('vCPU');
+  });
+
+  describe('for a player', () => {
+    it('hides the server, ids, meters and bridges', () => {
+      render(tracker([bastion('10.0.0.42', true), { vmid: 106, name: 'target', status: 'running' }]), undefined, false);
+      const text = el().textContent!;
+      expect(text).toContain('Virtual machines');
+      expect(text).toContain('ssh player@10.0.0.42');
+      expect(text).toContain("Reach the lab's machines through the bastion.");
+      for (const hidden of ['pve-a', 'Proxmox', 'VMID', 'vCPU', 'Memory', 'vmbr0', 'abr0', 'Version', 'Server', 'lab id']) {
+        expect(text).withContext(hidden).not.toContain(hidden);
+      }
+    });
+
+    it('says a paused lab keeps progress', () => {
+      state = LabStatus.PAUSED;
+      render(tracker([{ ...bastion('10.0.0.42', false), status: 'stopped' }]), undefined, false);
+      expect(el().textContent).toContain('This lab is paused. Your progress is kept.');
+      expect(el().textContent).not.toContain('Resume');
+    });
+
+    it('says a failed lab is for the instructor', () => {
+      state = LabStatus.FAILED;
+      render(tracker([]), undefined, false);
+      expect(el().textContent).toContain("Your lab couldn't start. Your instructor can start it again.");
+      expect(el().textContent).not.toContain('Check the logs');
+    });
   });
 
   describe('inside a lab', () => {
@@ -165,6 +201,26 @@ describe('LabConsolePage Docker bastion and terminals', () => {
     const picks = el().querySelector('[aria-label="Services to open a terminal in"]')!;
     expect(picks.textContent).toContain('bastion');
     expect(picks.textContent).toContain('jump');
+  });
+
+  it('hides images and networks from players', () => {
+    const current = copy(agentHost);
+    current.services = current.services!.map(service => ({ ...service, image: 'shop/app:1.2', networks: ['lt1_lab'] }));
+    render(current, false);
+    expect(el().textContent).toContain('Containers');
+    expect(el().textContent).not.toContain('shop/app:1.2');
+    expect(el().textContent).not.toContain('lt1_lab');
+    expect(el().textContent).not.toContain('lab-1');
+    expect(Array.from(el().querySelectorAll('th')).map(th => th.textContent?.trim())).not.toContain('Network');
+  });
+
+  it('shows staff the image, network and server', () => {
+    const current = copy(agentHost);
+    current.services = current.services!.map(service => ({ ...service, image: 'shop/app:1.2', networks: ['lt1_lab'] }));
+    render(current, true);
+    expect(el().textContent).toContain('shop/app:1.2');
+    expect(el().textContent).toContain('lt1_lab');
+    expect(el().textContent).toContain('lab-1');
   });
 
   it('has no terminal on an SSH host', () => {

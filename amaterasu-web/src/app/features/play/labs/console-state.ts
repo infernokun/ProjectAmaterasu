@@ -16,7 +16,8 @@ export function unavailableReason(error: unknown): string {
       case 0: return 'The API did not answer. Check your connection and try again.';
       case 403: return 'Only the team that owns this lab can open its consoles.';
       case 404: return message ?? 'This VM is no longer part of the lab.';
-      case 409: case 502: return message ?? 'The node could not open a console for this VM.';
+      case 409: return message ?? "The console couldn't open. Try again.";
+      case 502: return "The console couldn't open. Try again.";
     }
     return message ?? 'The console could not be opened.';
   }
@@ -26,7 +27,7 @@ export function unavailableReason(error: unknown): string {
 /** Why an open console closed, from the websocket close and noVNC's own report. */
 export function disconnectReason(close: { code: number; reason: string } | null, clean: boolean, security?: string | null): string {
   if (security) {
-    return `The VM refused the console: ${security}`;
+    return "The console couldn't connect. Try again.";
   }
   if (close) {
     if (close.code === CLOSE_NOT_ALLOWED) {

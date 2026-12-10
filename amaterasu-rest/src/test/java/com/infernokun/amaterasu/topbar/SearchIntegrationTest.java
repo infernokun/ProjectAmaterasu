@@ -136,6 +136,24 @@ class SearchIntegrationTest extends ApiTestSupport {
     }
 
     @Test
+    void onlyStaffSeeWhichServerATeamLabIsOn() throws Exception {
+        redTracker.setRemoteServer(server);
+        labTrackerRepository.save(redTracker);
+        User facilitator = user(Role.FACILITATOR, red);
+        assertThat(teamLabSubtitle(search(token(redMember)))).isEqualTo("Docker Compose");
+        assertThat(teamLabSubtitle(search(token(facilitator)))).isEqualTo("Docker Compose · on " + server.getName());
+    }
+
+    private static String teamLabSubtitle(JsonNode hits) {
+        for (JsonNode hit : hits) {
+            if (hit.get("type").asText().equals("TEAM_LAB")) {
+                return hit.get("subtitle").asText();
+            }
+        }
+        return null;
+    }
+
+    @Test
     void anotherTeamDoesNotSeeThisTeamsLabsOrDraftLabs() throws Exception {
         JsonNode hits = search(token(blueMember));
         assertThat(ids(hits, "TEAM_LAB")).containsExactly(blueTracker.getId());

@@ -108,7 +108,7 @@ class ConsoleRelayHandlerTest {
         ArgumentCaptor<CloseStatus> status = ArgumentCaptor.forClass(CloseStatus.class);
         verify(alice, timeout(1000)).close(status.capture());
         assertThat(status.getValue().getCode()).isEqualTo(ConsoleRelayHandler.CLOSE_UPSTREAM);
-        assertThat(status.getValue().getReason()).contains("pve-a");
+        assertThat(status.getValue().getReason()).isEqualTo("The console couldn't open. Try again.");
     }
 
     @Test

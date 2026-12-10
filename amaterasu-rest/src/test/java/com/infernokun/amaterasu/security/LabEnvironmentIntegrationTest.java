@@ -129,6 +129,7 @@ class LabEnvironmentIntegrationTest extends IntegrationSupport {
     void facilitatorsRunTheSharedCopyAndEveryPlayerReadsItsLogin() throws Exception {
         Room room = lab(EnvironmentMode.SHARED, vmLab);
         User player = user(Role.MEMBER, team());
+        inSession(room, player);
         String playerToken = token(player);
         String facilitatorToken = token(facilitator);
 
@@ -195,6 +196,7 @@ class LabEnvironmentIntegrationTest extends IntegrationSupport {
         User redMate = user(Role.MEMBER, red);
         User bluePlayer = user(Role.MEMBER, blue);
         User soloPlayer = user(Role.MEMBER, null);
+        inSession(room, redPlayer, redMate, bluePlayer, soloPlayer);
         String solo = token(soloPlayer);
         String start = "/api/room/" + room.getId() + "/environment/start";
         String stop = "/api/room/" + room.getId() + "/environment/stop";

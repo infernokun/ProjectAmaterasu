@@ -192,9 +192,9 @@ public class NotificationRules {
                 ? reason : "Open the lab to see its logs.";
 
         List<String> team = new ArrayList<>(teamMembers(event.getTeamId()));
-        // The person who ran the action already saw why
+        // The person who ran the action already saw why; players get no server output
         team.remove(event.getActorId());
-        notifications.send(team, LAB_FAILED, title, body, "/environments/" + event.getTargetId());
+        notifications.send(team, LAB_FAILED, title, "Your instructor has the details.", "/environments/" + event.getTargetId());
 
         String teamName = entityManager.createQuery("SELECT t.name FROM Team t WHERE t.id = :id", String.class)
                 .setParameter("id", event.getTeamId()).getResultStream().findFirst().orElse("A team");
