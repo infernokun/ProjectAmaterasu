@@ -17,4 +17,8 @@ public interface CodeDraftRepository extends JpaRepository<CodeDraft, String> {
     @Modifying
     @Query("delete from CodeDraft d where d.ctfEntityId in :ids")
     void deleteByCtfEntityIdIn(@Param("ids") Collection<String> ids);
+
+    @Modifying
+    @Query("delete from CodeDraft d where d.userId = :userId")
+    void deleteByUserId(@Param("userId") String userId);
 }

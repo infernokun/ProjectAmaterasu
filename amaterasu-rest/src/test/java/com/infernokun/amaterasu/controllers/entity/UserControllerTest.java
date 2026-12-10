@@ -1,6 +1,7 @@
 package com.infernokun.amaterasu.controllers.entity;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -13,6 +14,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infernokun.amaterasu.exceptions.GlobalExceptionHandler;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.User;
+import com.infernokun.amaterasu.services.entity.UserDeletionService;
 import com.infernokun.amaterasu.services.entity.UserService;
 import java.util.Collections;
 import java.util.List;
@@ -42,6 +44,7 @@ class UserControllerTest {
     @Mock private TeamService teamService;
     @Mock private AuditService auditService;
     @Mock private CurrentUser currentUser;
+    @Mock private UserDeletionService userDeletionService;
 
     @InjectMocks private UserController userController;
 
@@ -117,7 +120,7 @@ class UserControllerTest {
 
     @Test
     void deleteUser() throws Exception {
-        when(userService.deleteUser("1")).thenReturn(user);
+        when(userDeletionService.delete(eq("1"), any())).thenReturn(user);
 
         mockMvc
                 .perform(delete("/api/user/1"))
@@ -187,7 +190,7 @@ class UserControllerTest {
 
     @Test
     void deleteUserNotFound() throws Exception {
-        when(userService.deleteUser("2"))
+        when(userDeletionService.delete(eq("2"), any()))
                 .thenThrow(new ResourceNotFoundException("User not found"));
 
         mockMvc

@@ -11,6 +11,7 @@ import com.infernokun.amaterasu.models.entities.alt.UserImport;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.TeamService;
+import com.infernokun.amaterasu.services.entity.UserDeletionService;
 import com.infernokun.amaterasu.services.entity.UserImportService;
 import com.infernokun.amaterasu.services.entity.UserService;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +32,7 @@ public class UserController extends BaseController {
     private final TeamService teamService;
     private final AuditService auditService;
     private final UserImportService userImportService;
+    private final UserDeletionService userDeletionService;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<User>>> getAllUsers() {
@@ -107,7 +109,7 @@ public class UserController extends BaseController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResponse<User>> deleteUser(@PathVariable String id) {
-        User deletedUser = userService.deleteUser(id);
+        User deletedUser = userDeletionService.delete(id, currentUser.id());
 
         return ResponseEntity.ok(ApiResponse.<User>builder()
                 .code(HttpStatus.OK.value())
