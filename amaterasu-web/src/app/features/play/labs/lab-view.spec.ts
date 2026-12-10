@@ -1,8 +1,11 @@
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
+import { Lab } from '../../../models/lab/lab.model';
 import { RemoteServer } from '../../../models/lab/remote-server.model';
-import { bastionOf, bastionPort, bestServer, labActions, labDetail, lifeStep, loginUser, serviceName, vmLook } from './lab-view';
+import {
+  bastionOf, bastionPort, bestServer, labActions, labDetail, lifeStep, loginUser, plainTypeLabel, serviceName, vmLook,
+} from './lab-view';
 
 describe('lab view rules', () => {
   const compose = (status: LabStatus, services: object[] = []) => new LabTracker({
@@ -39,6 +42,24 @@ describe('lab view rules', () => {
     } as never);
     expect(labDetail(tracker, LabStatus.DEGRADED)).toBe('2 of 3 VMs and services running. plc is not running.');
     expect(labActions(tracker, LabStatus.DEGRADED).canRestart).toBeTrue();
+  });
+
+  it('tells players the state without servers, copies or services', () => {
+    const vmLab = (status: LabStatus) => new LabTracker({
+      id: 'lt5', labStatus: status, labStarted: { labType: LabType.VIRTUAL_MACHINE, name: 'Pivot' }, remoteServer: { name: 'pve-a' },
+      vms: [{ vmid: 101, name: 'target', status: 'running' }],
+    });
+    const degraded = compose(LabStatus.DEGRADED, [{ name: 'lt1-web-1', state: 'running' }, { name: 'lt1-kibana-1', state: 'exited' }]);
+    expect(labDetail(vmLab(LabStatus.ACTIVE), LabStatus.ACTIVE, false)).toBe('1 of 1 VMs running. Use the console to get in.');
+    expect(labDetail(degraded, LabStatus.DEGRADED, false)).toBe('Some parts of this lab are not running.');
+    expect(labDetail(vmLab(LabStatus.PAUSED), LabStatus.PAUSED, false)).toBe('Paused. Your progress is kept.');
+    expect(labDetail(vmLab(LabStatus.STOPPED), LabStatus.STOPPED, false)).toBe('Not running right now.');
+    expect(labDetail(vmLab(LabStatus.FAILED), LabStatus.FAILED, false)).toBe("Your lab couldn't start. Your instructor can start it again.");
+    expect(labDetail(vmLab(LabStatus.ACTIVE), 'STARTING', false)).toBe('Getting your lab ready. This usually takes under a minute.');
+    expect(labDetail(vmLab(LabStatus.ACTIVE), 'STARTING')).toBe('Working on pve-a. This usually takes under a minute.');
+    expect(labDetail(vmLab(LabStatus.FAILED), LabStatus.FAILED)).toContain('pve-a');
+    expect(plainTypeLabel(new Lab({ labType: LabType.VIRTUAL_MACHINE }))).toBe('Virtual machines');
+    expect(plainTypeLabel(new Lab({ labType: LabType.DOCKER_COMPOSE }))).toBe('Containers');
   });
 
   it('places the lifecycle step', () => {

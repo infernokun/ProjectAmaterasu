@@ -62,6 +62,29 @@ describe('TeamLabCardComponent', () => {
     expect(el().textContent).toContain('Open');
   });
 
+  it('shows a member no server, lab id or copy wording', () => {
+    auth.signIn({ id: 'u2' }, 'MEMBER');
+    state = LabStatus.STOPPED;
+    fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker, labStatus: LabStatus.STOPPED }));
+    fixture.detectChanges();
+    expect(el().textContent).toContain('Containers');
+    expect(el().textContent).toContain('Not running right now.');
+    expect(el().textContent).not.toContain('dock-01');
+    expect(el().textContent).not.toContain('Docker Compose');
+    expect(el().querySelector('app-mono-id')).toBeNull();
+
+    state = LabStatus.FAILED;
+    fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker, labStatus: LabStatus.FAILED }));
+    fixture.detectChanges();
+    expect(el().textContent).toContain("Your lab couldn't start. Your instructor can start it again.");
+
+    state = 'STARTING';
+    fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker }));
+    fixture.detectChanges();
+    expect(el().textContent).toContain('Getting your lab ready.');
+    expect(el().textContent).not.toContain('dock-01');
+  });
+
   it('shows a request in flight on the card', () => {
     state = 'PAUSING';
     fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker }));

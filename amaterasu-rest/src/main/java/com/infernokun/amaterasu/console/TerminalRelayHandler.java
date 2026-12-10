@@ -72,7 +72,8 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
         try {
             server = remoteServerService.findServerById(pending.get().serverId());
         } catch (RuntimeException e) {
-            session.close(new CloseStatus(ConsoleRelayHandler.CLOSE_NO_SERVER, "The lab's server no longer exists."));
+            log.warn("TERMINAL server {} of terminal {} is gone", pending.get().serverId(), id);
+            session.close(new CloseStatus(ConsoleRelayHandler.CLOSE_NO_SERVER, "This lab is no longer running."));
             return;
         }
 
@@ -87,8 +88,7 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
         connector.connect(server, terminal, relay).whenComplete((upstream, error) -> {
             if (error != null) {
                 log.warn("TERMINAL Could not reach the agent on {}: {}", server.getName(), error.getMessage());
-                relay.closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The agent on " + server.getName()
-                        + " did not accept the terminal.");
+                relay.closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal couldn't open. Try again.");
                 relay.upstream.completeExceptionally(error);
             } else {
                 relay.upstream.complete(upstream);
@@ -155,7 +155,8 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
             sends = sends.thenCompose(ignored -> upstream)
                     .thenCompose(socket -> text != null ? socket.sendText(text, true) : socket.sendBinary(ByteBuffer.wrap(bytes), true))
                     .exceptionally(error -> {
-                        closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal connection to " + serverName + " dropped.");
+                        log.debug("TERMINAL send to {} failed: {}", serverName, error.getMessage());
+                        closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal connection dropped.");
                         return null;
                     });
         }
@@ -225,7 +226,7 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
         @Override
         public void onError(WebSocket webSocket, Throwable error) {
             log.warn("TERMINAL connection to {} failed: {}", serverName, error.getMessage());
-            closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal connection to " + serverName + " dropped.");
+            closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal connection dropped.");
         }
     }
 }

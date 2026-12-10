@@ -173,12 +173,13 @@ class NotificationIntegrationTest extends ApiTestSupport {
         JsonNode forTeammate = list(token(teammate));
         assertThat(forTeammate).hasSize(1);
         assertThat(forTeammate.get(0).get("title").asText()).isEqualTo("Web Exploitation 101 failed to start");
-        assertThat(forTeammate.get(0).get("body").asText()).isEqualTo("pull access denied for shop/app");
+        assertThat(forTeammate.get(0).get("body").asText()).isEqualTo("Your instructor has the details.");
         assertThat(forTeammate.get(0).get("link").asText()).isEqualTo("/environments/lt-1");
 
         JsonNode forFacilitator = list(token(facilitator));
         assertThat(forFacilitator.get(0).get("type").asText()).isEqualTo(NotificationRules.LAB_ATTENTION);
         assertThat(forFacilitator.get(0).get("title").asText()).isEqualTo(red.getName() + ": Web Exploitation 101 failed to start");
+        assertThat(forFacilitator.get(0).get("body").asText()).isEqualTo("pull access denied for shop/app");
 
         assertThat(list(token(alice))).isEmpty();
         assertThat(list(token(bob))).isEmpty();

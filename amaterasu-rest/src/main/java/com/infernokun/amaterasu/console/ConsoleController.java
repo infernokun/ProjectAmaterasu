@@ -30,7 +30,7 @@ import org.springframework.web.client.HttpStatusCodeException;
 @RequiredArgsConstructor
 @RequestMapping("/api/lab-tracker")
 public class ConsoleController extends BaseController {
-    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final String CONSOLE_FAILED = "The console couldn't open. Try again.";
 
     private final LabTrackerService labTrackerService;
     private final ProxmoxService proxmoxService;
@@ -56,7 +56,7 @@ public class ConsoleController extends BaseController {
         if ((tracker.getLabStarted() != null && tracker.getLabStarted().getLabType() != LabType.VIRTUAL_MACHINE
                 && tracker.getLabStarted().getLabType() != LabType.MIXED)
                 || server == null || server.getServerType() != ServerType.PROXMOX) {
-            return unavailable(HttpStatus.CONFLICT, "Consoles are only available for VMs on a Proxmox node.");
+            return unavailable(HttpStatus.CONFLICT, "This lab has no console.");
         }
         if (vm.getStatus() != null && !"running".equals(vm.getStatus())) {
             return unavailable(HttpStatus.CONFLICT, vm.getName() + " is " + vm.getStatus() + ". Start or resume the lab first.");
@@ -68,9 +68,10 @@ public class ConsoleController extends BaseController {
         } catch (HttpStatusCodeException e) {
             LOGGER.warn("Proxmox refused a console for VM {} on {}: {} {}", vmid, server.getName(), e.getStatusCode(),
                     e.getResponseBodyAsString());
-            return unavailable(HttpStatus.BAD_GATEWAY, server.getName() + " refused the console: " + reason(e));
+            return unavailable(HttpStatus.BAD_GATEWAY, CONSOLE_FAILED);
         } catch (IllegalStateException e) {
-            return unavailable(HttpStatus.BAD_GATEWAY, e.getMessage());
+            LOGGER.warn("No console for VM {} on {}: {}", vmid, server.getName(), e.getMessage());
+            return unavailable(HttpStatus.BAD_GATEWAY, CONSOLE_FAILED);
         }
 
         String sessionId = consoleSessions.issue(currentUser.id(), server.getId(), vmid, ticket, tracker.getId());
@@ -81,18 +82,5 @@ public class ConsoleController extends BaseController {
     private static ResponseEntity<ApiResponse<ConsoleSession>> unavailable(HttpStatus status, String message) {
         return ResponseEntity.status(status).body(ApiResponse.<ConsoleSession>builder()
                 .code(status.value()).message(message).build());
-    }
-
-    // Proxmox puts the reason in {"message": "..."}, usually with a trailing newline
-    private static String reason(HttpStatusCodeException e) {
-        try {
-            com.fasterxml.jackson.databind.JsonNode message = JSON.readTree(e.getResponseBodyAsString()).get("message");
-            if (message != null && message.isTextual() && !message.asText().isBlank()) {
-                return message.asText().trim();
-            }
-        } catch (java.io.IOException | RuntimeException ignored) {
-            // not JSON
-        }
-        return e.getStatusText() != null && !e.getStatusText().isBlank() ? e.getStatusText() : "HTTP " + e.getStatusCode().value();
     }
 }

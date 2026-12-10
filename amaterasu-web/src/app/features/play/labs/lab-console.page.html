@@ -5,10 +5,14 @@
         <app-copy-lifetime [tracker]="t" [allowExtend]="!t.roomId || session.canRun()" (extended)="applyExtended($event)" /></div>
       <h1 class="h1">{{ t.labStarted?.name }}</h1>
       <div class="small muted row">
-        <span>On <strong class="dim">{{ server()?.name ?? 'no server yet' }}</strong></span><span aria-hidden="true">·</span>
-        <app-mono-id [value]="t.id!" [copyable]="true" label="lab id" />
-        @if (since()) {
-          <span aria-hidden="true">·</span><span>{{ since() }}</span>
+        @if (session.canRun()) {
+          <span>On <strong class="dim">{{ server()?.name ?? 'no server yet' }}</strong></span><span aria-hidden="true">·</span>
+          <app-mono-id [value]="t.id!" [copyable]="true" label="lab id" />
+          @if (since()) {
+            <span aria-hidden="true">·</span><span>{{ since() }}</span>
+          }
+        } @else if (since()) {
+          <span>{{ since() }}</span>
         }
       </div>
     </div>
@@ -35,10 +39,15 @@
   </header>
 
   @if (state() === 'PAUSED') {
-    <div class="banner info"><app-icon name="pause" /><div>{{ t.autoPauseReason ? t.autoPauseReason + '.' : 'This lab is paused.' }} {{ pauseHelp() }}. Resume to keep working.</div></div>
+    @if (session.canRun()) {
+      <div class="banner info"><app-icon name="pause" /><div>{{ t.autoPauseReason ? t.autoPauseReason + '.' : 'This lab is paused.' }} {{ pauseHelp() }}. Resume to keep working.</div></div>
+    } @else {
+      <div class="banner info"><app-icon name="pause" /><div>{{ t.autoPauseReason ? t.autoPauseReason + '.' : 'This lab is paused.' }} Your progress is kept.</div></div>
+    }
   }
   @if (state() === 'FAILED') {
-    <div class="banner bad"><app-icon name="alert" /><div>The last action on this lab failed. Check the logs, then start a fresh copy.</div></div>
+    <div class="banner bad"><app-icon name="alert" /><div>{{ session.canRun() ? 'The last action on this lab failed. Check the logs, then start a fresh copy.'
+      : "Your lab couldn't start. Your instructor can start it again." }}</div></div>
   }
 
   <div class="cols">
@@ -69,16 +78,16 @@
               @if (services().length) {
                 <div class="table-wrap">
                   <table class="t">
-                    <thead><tr><th>Service</th><th>State</th><th>Address</th><th>Ports</th><th>Network</th><th class="r">Actions</th></tr></thead>
+                    <thead><tr><th>Service</th><th>State</th><th>Address</th><th>Ports</th>@if (session.canRun()) {<th>Network</th>}<th class="r">Actions</th></tr></thead>
                     <tbody>
                       @for (service of services(); track service.name; let i = $index) {
                         <tr>
                           <td><strong class="mono">{{ serviceNames()[i] }}</strong>
-                            @if (service.image) {<div class="small muted mono">{{ service.image }}</div>}</td>
+                            @if (service.image && session.canRun()) {<div class="small muted mono">{{ service.image }}</div>}</td>
                           <td><app-status-badge [tone]="serviceTone(service)" [label]="serviceLabel(service)" /></td>
                           <td class="mono small">{{ list(service.ipAddresses) }}</td>
                           <td class="mono small">{{ list(service.ports) }}</td>
-                          <td class="mono small muted">{{ list(service.networks) }}</td>
+                          @if (session.canRun()) {<td class="mono small muted">{{ list(service.networks) }}</td>}
                           <td class="r"><div class="row end">
                             @if (terminalServices().includes(serviceNames()[i])) {
                               <button type="button" class="btn sm ghost" (click)="openTerminal(serviceNames()[i])"><app-icon name="terminal" size="sm" />Terminal</button>
@@ -96,7 +105,8 @@
                 </div>
               } @else {
                 <app-empty-state icon="compose" title="No containers right now"
-                  [message]="state() === 'STOPPED' ? 'This copy was destroyed. Start a fresh copy to get its services back.' : 'Services show here once the lab is running. Refresh to check again.'" />
+                  [message]="state() !== 'STOPPED' ? 'Services show here once the lab is running. Refresh to check again.'
+                    : session.canRun() ? 'This copy was destroyed. Start a fresh copy to get its services back.' : 'This lab isn\'t running right now.'" />
               }
             </div>
           }
@@ -108,13 +118,15 @@
                     <div class="row between"><strong class="mono">{{ machine.name }}</strong><app-status-badge [tone]="vmTone(machine)" [label]="vmLabel(machine)" /></div>
                     <div class="small muted row">
                       @if (machine.role === 'bastion') {<span class="tag accent">Bastion</span>}
-                      <span>VMID <app-mono-id [value]="'' + machine.vmid" [copyable]="true" label="VMID" /></span>
+                      @if (session.canRun()) {<span>VMID <app-mono-id [value]="'' + machine.vmid" [copyable]="true" label="VMID" /></span>}
                     </div>
                     @if (machine.role === 'bastion' && machine.accessAddress) {
                       <div class="small muted">LAN <app-mono-id [value]="machine.accessAddress" [copyable]="true" label="bastion address" /></div>
                     }
-                    <div class="meter-row"><span class="muted">CPU</span><div class="bar info"><span [style.width.%]="cpuPct(machine)"></span></div><span class="num dim">{{ cpuPct(machine) }}% of {{ machine.cpus }} vCPU</span></div>
-                    <div class="meter-row"><span class="muted">Memory</span><div class="bar info"><span [style.width.%]="memPct(machine)"></span></div><span class="num dim">{{ gib(machine.mem) }}</span></div>
+                    @if (session.canRun()) {
+                      <div class="meter-row"><span class="muted">CPU</span><div class="bar info"><span [style.width.%]="cpuPct(machine)"></span></div><span class="num dim">{{ cpuPct(machine) }}% of {{ machine.cpus }} vCPU</span></div>
+                      <div class="meter-row"><span class="muted">Memory</span><div class="bar info"><span [style.width.%]="memPct(machine)"></span></div><span class="num dim">{{ gib(machine.mem) }}</span></div>
+                    }
                     @if (machine.status === 'running') {
                       @let link = consoleLink(machine.vmid);
                       <a class="btn sm primary block" [routerLink]="link.commands" [queryParams]="link.queryParams"><app-icon name="monitor" size="sm" />Open console</a>
@@ -127,13 +139,17 @@
             } @else {
               <div class="card"><app-empty-state icon="monitor" title="No VMs right now" message="VMs show here once the lab is running. Refresh to check again." /></div>
             }
-            @if (t.bridges?.length) {
+            @if (!session.canRun()) {
+              @if (bastion()) {
+                <div class="banner"><app-icon name="shield" /><div>Reach the lab's machines through the bastion.</div></div>
+              }
+            } @else if (t.bridges?.length) {
               <div class="banner"><app-icon name="shield" /><div>These VMs share private bridge <span class="mono">{{ t.bridges!.join(', ') }}</span>. It has no host address, so the lab cannot reach other teams or the Proxmox node.
                 @if (bastion(); as b) {
                   The bastion <span class="mono">{{ b.name }}</span> is the one way in: its first NIC sits on <span class="mono">{{ b.uplinkBridge ?? 'the LAN' }}</span>, where you SSH to it.
                 }</div></div>
             }
-            @if (t.segments?.length) {
+            @if (t.segments?.length && session.canRun()) {
               <div class="banner"><app-icon name="layers" /><div>Shared with the containers on {{ t.peerServer?.name ?? 'the Docker host' }}:
                 @for (segment of t.segments!; track segment.vnet; let last = $last) {
                   <span class="mono">{{ segment.network }}</span> (vnet <span class="mono">{{ segment.vnet }}</span>, VXLAN {{ segment.vni }}){{ last ? '.' : ', ' }}
@@ -206,13 +222,17 @@
           @if (t.labStarted?.description) {
             <p class="dim about-desc">{{ t.labStarted.description }}</p>
           }
-          <div class="row between"><span class="muted">Version</span><span class="mono">{{ t.labStarted?.version || '-' }}</span></div>
-          @if (t.labStarted?.capacity) {
-            <div class="row between"><span class="muted">Capacity</span><span>{{ t.labStarted.capacity }} team copies</span></div>
+          @if (session.canRun()) {
+            <div class="row between"><span class="muted">Version</span><span class="mono">{{ t.labStarted?.version || '-' }}</span></div>
+            @if (t.labStarted?.capacity) {
+              <div class="row between"><span class="muted">Capacity</span><span>{{ t.labStarted.capacity }} team copies</span></div>
+            }
           }
           <div class="row between"><span class="muted">Copy for</span><span>{{ t.labOwner?.name ?? (t.solo ? 'Players without a team' : t.roomId ? 'Everyone' : '-') }}</span></div>
-          <div class="row between"><span class="muted">Server</span>
-            <span>{{ server()?.name ?? '-' }}@if (connection()) { <span class="muted">({{ connection() }})</span>}@if (server()) { · <span [class]="serverOnline() ? 's-active' : 's-bad'">{{ serverOnline() ? 'online' : 'offline' }}</span>}</span></div>
+          @if (session.canRun()) {
+            <div class="row between"><span class="muted">Server</span>
+              <span>{{ server()?.name ?? '-' }}@if (connection()) { <span class="muted">({{ connection() }})</span>}@if (server()) { · <span [class]="serverOnline() ? 's-active' : 's-bad'">{{ serverOnline() ? 'online' : 'offline' }}</span>}</span></div>
+          }
           <div class="row between"><span class="muted">Last change</span><span>{{ ago(t.updatedAt) || '-' }}</span></div>
         </div>
       </section>

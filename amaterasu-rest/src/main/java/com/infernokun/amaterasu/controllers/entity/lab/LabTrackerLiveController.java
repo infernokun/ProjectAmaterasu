@@ -46,7 +46,7 @@ public class LabTrackerLiveController {
                                                                   @PathVariable String service) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
-                .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         currentUser.requireTrackerControl(labTracker);
         var server = LabTrackerService.dockerServerFor(labTracker, null);
         LabType type = labTracker.getLabStarted().getLabType();

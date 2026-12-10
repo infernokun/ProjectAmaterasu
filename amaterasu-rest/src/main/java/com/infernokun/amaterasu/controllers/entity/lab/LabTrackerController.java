@@ -138,7 +138,7 @@ public class LabTrackerController extends BaseController {
     @GetMapping("{labTrackerId}/access")
     public ResponseEntity<ApiResponse<LabAccess>> getLabAccess(@PathVariable String labTrackerId) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
-                .orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         currentUser.requireTrackerAccess(labTracker);
         DockerBastion docker = labTracker.getDockerBastion();
         List<ProxmoxVM> vms = labTracker.getVms() != null ? labTracker.getVms() : List.of();
@@ -221,7 +221,7 @@ public class LabTrackerController extends BaseController {
                                                                        @PathVariable String remoteServerId) {
         RemoteServer remoteServer = remoteServerService.findServerById(remoteServerId);
         Optional<LabTracker> labTrackerOptional = labTrackerService.findLabTrackerById(labTrackerId);
-        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         // Compose files and volumes can hold answers, so only those who run the copy see them
         currentUser.requireTrackerControl(labTracker);
         Map<String, Object> response = labService.getLabConfiguration(labTracker, remoteServer);
@@ -254,7 +254,7 @@ public class LabTrackerController extends BaseController {
 
         RemoteServer remoteServer = remoteServerService.findServerById(remoteServerId);
         Optional<LabTracker> labTrackerOptional = labTrackerService.findLabTrackerById(labTrackerId);
-        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         currentUser.requireTrackerControl(labTracker);
         List<RemoteCommandResponse> result = labTrackerService.addVolumeFiles(labTracker, remoteServer, volumeChanges, files);
 
@@ -275,7 +275,7 @@ public class LabTrackerController extends BaseController {
 
         RemoteServer remoteServer = remoteServerService.findServerById(remoteServerId);
         Optional<LabTracker> labTrackerOptional = labTrackerService.findLabTrackerById(labTrackerId);
-        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         // Service logs can print answers too
         currentUser.requireTrackerControl(labTracker);
         String response = labTrackerService.getLabLogs(labTracker, remoteServer, service);
@@ -292,7 +292,7 @@ public class LabTrackerController extends BaseController {
     @GetMapping("/refresh/{labTrackerId}")
     public ResponseEntity<ApiResponse<LabTracker>> refreshLabTracker(@PathVariable String labTrackerId) {
         Optional<LabTracker> labTrackerOptional = labTrackerService.findLabTrackerById(labTrackerId);
-        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("Lab tracker not found"));
+        LabTracker labTracker = labTrackerOptional.orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
         currentUser.requireTrackerAccess(labTracker);
 
         LabTracker refreshedLabTracker = labTrackerService.refreshLabTracker(labTracker);

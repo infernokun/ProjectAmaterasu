@@ -182,9 +182,8 @@ public class PlayerCopyStarter {
                 notifications.send(List.of(userId), COPY_READY, "Your copy of " + room.getName() + " is ready",
                         "It was your turn in line. Open the lab to get in.", "/labs/" + room.getId());
             } else {
-                String why = result.getOutput() == null || result.getOutput().isBlank() ? "no reason given" : result.getOutput().trim();
                 notifications.send(List.of(userId), COPY_NOT_STARTED, "Your copy of " + room.getName() + " did not start",
-                        "It was your turn in line, but it did not start: " + why + ". Start it again from the lab.",
+                        "It was your turn in line, but your copy couldn't start. Start it again from the lab, or ask your instructor.",
                         "/labs/" + room.getId());
             }
         } catch (RuntimeException e) {

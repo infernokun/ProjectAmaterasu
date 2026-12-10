@@ -10,7 +10,7 @@ import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component'
 import { LabAccessComponent } from './lab-access.component';
 import { LabActionsService } from './lab-actions.service';
 import {
-  LifeStep, allowedActions, bastionOf, changedAgo, failedServices, isRunningState, isVm, labActions, labDetail, labTypeLabel, lifeStep, serviceName, shortId, stopWarning, toneOf,
+  LifeStep, allowedActions, bastionOf, changedAgo, failedServices, isRunningState, isVm, labActions, labDetail, labTypeLabel, lifeStep, plainTypeLabel, serviceName, shortId, stopWarning, toneOf,
 } from './lab-view';
 
 /** One of the viewer's copies, with its live state; admins and facilitators also get its actions. */
@@ -39,8 +39,9 @@ export class TeamLabCardComponent {
   protected readonly can = computed(() =>
     allowedActions(labActions(this.tracker(), this.state()), this.session.canRun(), this.session.isAdmin()));
   protected readonly vm = computed(() => isVm(this.tracker().labStarted));
-  protected readonly typeLabel = computed(() => labTypeLabel(this.tracker().labStarted));
-  protected readonly detail = computed(() => labDetail(this.tracker(), this.state()));
+  protected readonly typeLabel = computed(() =>
+    (this.session.canRun() ? labTypeLabel : plainTypeLabel)(this.tracker().labStarted));
+  protected readonly detail = computed(() => labDetail(this.tracker(), this.state(), this.session.canRun()));
   protected readonly step = computed(() => lifeStep(this.state()));
   protected readonly tone = computed(() => toneOf(this.state()));
   protected readonly since = computed(() => changedAgo(this.tracker()));

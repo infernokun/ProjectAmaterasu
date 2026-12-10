@@ -4,6 +4,7 @@ import { firstValueFrom } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
 import { errorMessage } from '../../../core/http-error';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
+import { SessionStore } from '../../../core/stores/session.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { StatusTone } from '../../../shared/lab-status';
 import { IconComponent } from '../../../shared/ui/icon.component';
@@ -42,6 +43,7 @@ export class VmConsolePage {
   private readonly consoles = inject(ConsoleService);
   private readonly loadRfb = inject(RFB_LOADER);
   private readonly crumbs = inject(CrumbsService);
+  protected readonly session = inject(SessionStore);
   /** The lab around this page; null on the standalone page. */
   private readonly lab = inject(RoomPlayStore, { optional: true });
 
@@ -73,7 +75,8 @@ export class VmConsolePage {
   protected readonly vms = computed(() => this.tracker()?.vms ?? []);
   protected readonly vm = computed(() => this.vms().find(machine => String(machine.vmid) === String(this.vmid())));
   protected readonly vmName = computed(() => this.vm()?.name ?? `VM ${this.vmid()}`);
-  protected readonly typeLabel = computed(() => (this.tracker() ? labTypeLabel(this.tracker()!.labStarted) : 'Proxmox VM'));
+  protected readonly typeLabel = computed(() => (!this.session.canRun() ? 'Virtual machine'
+    : this.tracker() ? labTypeLabel(this.tracker()!.labStarted) : 'Proxmox VM'));
   protected readonly server = computed(() => this.tracker()?.remoteServer?.name ?? 'the node');
 
   protected readonly state = signal<ConsoleState>('connecting');
@@ -92,7 +95,8 @@ export class VmConsolePage {
       const vmid = this.vmid();
       if (!this.labLoaded()) return;
       untracked(() => (trackerId ? this.connect(trackerId, vmid)
-        : this.unavailable('Your copy of this environment is not running. Start it from the environment bar first.')));
+        : this.unavailable(this.session.canRun() ? 'Your copy of this environment is not running. Start it from the environment bar first.'
+          : "Your lab isn't running yet.")));
     });
     // Inside a lab, the lab page sets the breadcrumb
     effect(() => {
@@ -155,13 +159,15 @@ export class VmConsolePage {
       return this.unavailable(this.loadError() || 'This lab could not be loaded.');
     }
     if (!hasVms(tracker.labStarted)) {
-      return this.unavailable('Consoles are only for Proxmox VM labs. This lab runs containers.');
+      return this.unavailable(this.session.canRun() ? 'Consoles are only for Proxmox VM labs. This lab runs containers.'
+        : 'This lab has no console. Use Details to get in.');
     }
     if (!this.vm()) {
       return this.unavailable(`VM ${vmid} is not part of this lab.`);
     }
     if (this.vm()!.status && this.vm()!.status !== 'running') {
-      return this.unavailable(`${this.vmName()} is ${this.vm()!.status}. Start or resume the lab first.`);
+      return this.unavailable(this.session.canRun() ? `${this.vmName()} is ${this.vm()!.status}. Start or resume the lab first.`
+        : "This machine isn't running right now.");
     }
 
     let Rfb;
