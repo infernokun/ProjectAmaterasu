@@ -314,5 +314,43 @@ export interface StatusChanged {
 /** A lab's live controls, from GET /manage/controls. Times are ISO instants. */
 export interface LabControls {
   rules: { opensAt: string | null; closesAt: string | null; freezeAt: string | null; answersPerMinute: number | null };
-  submissionsPaused: boolean;
+  /** Answers are refused now: the lab is stopped, or paused with its questions. */
+  answersClosed: boolean;
+  /** Null for a lab without an environment. */
+  labState: 'STOPPED' | 'RUNNING' | 'PAUSED' | null;
+  pauseStopsAnswers: boolean;
+}
+
+/** One player in a session: their team when they joined, and their standing when it ended (now, for the open one). */
+export interface LabSessionPlayer {
+  userId: string;
+  username: string;
+  teamId: string | null;
+  teamName: string | null;
+  joinedAt: string | null;
+  points: number;
+  solved: number;
+}
+
+/** One Start to Stop of a lab, from GET /manage/sessions. */
+export interface LabSession {
+  id: string;
+  number: number;
+  startedAt: string | null;
+  startedBy: string | null;
+  /** Null while it runs. */
+  endedAt: string | null;
+  endedBy: string | null;
+  endReason: 'MANUAL' | 'SCHEDULE' | null;
+  durationSeconds: number;
+  pausedSeconds: number;
+  pauses: number;
+  paused: boolean;
+  players: LabSessionPlayer[];
+}
+
+export interface ResetAllResult {
+  players: number;
+  answers: number;
+  teamAwards: number;
 }

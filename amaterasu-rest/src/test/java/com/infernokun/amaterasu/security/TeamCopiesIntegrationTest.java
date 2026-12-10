@@ -118,9 +118,9 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         return data(send(post(path(room, action)), body, token).andExpect(status().isOk()).andReturn());
     }
 
-    private JsonNode arrive(Room room, User user) throws Exception {
+    private JsonNode joinLab(Room room, User user) throws Exception {
         join(user, room);
-        return act(room, "arrive", null, token(user)).get("environment");
+        return act(room, "join", null, token(user)).get("environment");
     }
 
     private JsonNode access(String trackerId, User user) throws Exception {
@@ -149,13 +149,13 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         List<User> solo = List.of(user(Role.MEMBER, null), user(Role.MEMBER, null), user(Role.MEMBER, null));
         act(room, "lab/start", null, token(facilitator));
 
-        String redCopy = arrive(room, ana).get("trackerId").asText();
-        JsonNode boView = arrive(room, bo);
+        String redCopy = joinLab(room, ana).get("trackerId").asText();
+        JsonNode boView = joinLab(room, bo);
         assertThat(boView.get("trackerId").asText()).isEqualTo(redCopy);
         assertThat(boView.get("copyLabel").asText()).isEqualTo(red.getName() + "'s copy");
         List<String> soloCopies = new ArrayList<>();
         for (User player : solo) {
-            JsonNode view = arrive(room, player);
+            JsonNode view = joinLab(room, player);
             assertThat(view.get("copyLabel").asText()).isEqualTo("Your copy");
             soloCopies.add(view.get("trackerId").asText());
         }
@@ -201,8 +201,8 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         User ana = user(Role.MEMBER, red);
         User bo = user(Role.MEMBER, blue);
         act(room, "lab/start", null, token(facilitator));
-        String redCopy = arrive(room, ana).get("trackerId").asText();
-        String blueCopy = arrive(room, bo).get("trackerId").asText();
+        String redCopy = joinLab(room, ana).get("trackerId").asText();
+        String blueCopy = joinLab(room, bo).get("trackerId").asText();
 
         JsonNode redLogin = access(redCopy, ana);
         JsonNode blueLogin = access(blueCopy, bo);
@@ -222,10 +222,10 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         User di = user(Role.MEMBER, null);
         act(room, "lab/start", null, token(facilitator));
 
-        arrive(room, ana);
-        assertThat(arrive(room, bo).get("status").asText()).isEqualTo("RUNNING");
-        arrive(room, cy);
-        JsonNode waiting = arrive(room, di);
+        joinLab(room, ana);
+        assertThat(joinLab(room, bo).get("status").asText()).isEqualTo("RUNNING");
+        joinLab(room, cy);
+        JsonNode waiting = joinLab(room, di);
         assertThat(waiting.get("copiesRunning").asInt()).isEqualTo(2);
         assertThat(waiting.get("linePosition").asInt()).isEqualTo(1);
         assertThat(ownCopy(di)).isNull();
@@ -235,9 +235,9 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
                 .ready(true).published(true).vmIds(new ArrayList<>(List.of(9003))).build());
         Room other = lab(1);
         act(other, "lab/start", null, token(facilitator));
-        arrive(other, cy);
-        assertThat(arrive(other, ana).get("linePosition").asInt()).isEqualTo(1);
-        assertThat(arrive(other, bo).get("linePosition").asInt()).isEqualTo(1);
+        joinLab(other, cy);
+        assertThat(joinLab(other, ana).get("linePosition").asInt()).isEqualTo(1);
+        assertThat(joinLab(other, bo).get("linePosition").asInt()).isEqualTo(1);
         JsonNode staff = data(call(get("/api/room/" + other.getId() + "/environment"), token(facilitator)).andReturn());
         assertThat(staff.get("line").size()).isEqualTo(1);
         assertThat(staff.get("line").get(0).get("label").asText()).isEqualTo(red.getName());
@@ -251,8 +251,8 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         User ana = user(Role.MEMBER, red);
         User cy = user(Role.MEMBER, null);
         act(room, "lab/start", null, token(facilitator));
-        String redCopy = arrive(room, ana).get("trackerId").asText();
-        LabTracker own = labTrackerRepository.findById(arrive(room, cy).get("trackerId").asText()).orElseThrow();
+        String redCopy = joinLab(room, ana).get("trackerId").asText();
+        LabTracker own = labTrackerRepository.findById(joinLab(room, cy).get("trackerId").asText()).orElseThrow();
 
         move(cy, red);
 
@@ -280,7 +280,7 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         Team red = team();
         User cy = user(Role.MEMBER, null);
         act(room, "lab/start", null, token(facilitator));
-        arrive(room, cy);
+        joinLab(room, cy);
 
         move(cy, red);
 
@@ -297,8 +297,8 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         User ana = user(Role.MEMBER, red);
         User bo = user(Role.MEMBER, red);
         act(room, "lab/start", null, token(facilitator));
-        String redCopy = arrive(room, ana).get("trackerId").asText();
-        arrive(room, bo);
+        String redCopy = joinLab(room, ana).get("trackerId").asText();
+        joinLab(room, bo);
         JsonNode before = access(redCopy, bo);
         String username = before.get("username").asText();
         String old = before.get("password").asText();
@@ -327,7 +327,7 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         Team red = team();
         User ana = user(Role.MEMBER, red);
         act(room, "lab/start", null, token(facilitator));
-        String redCopy = arrive(room, ana).get("trackerId").asText();
+        String redCopy = joinLab(room, ana).get("trackerId").asText();
 
         move(ana, null);
 

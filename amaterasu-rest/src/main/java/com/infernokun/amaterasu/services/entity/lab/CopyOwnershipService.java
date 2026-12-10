@@ -9,7 +9,6 @@ import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
-import com.infernokun.amaterasu.repositories.ctf.RoomUserRepository;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.websocket.RoomActivityEvent;
@@ -28,8 +27,8 @@ import java.util.stream.Collectors;
 
 /**
  * Keeps copies with their owners in labs with a copy per team or player. A player moved onto a team loses their own
- * copy at once (torn down) and works in the team's, which comes up if the lab is started; moved off it, they get a
- * fresh copy of their own. A team nobody uses any more loses its copy. Copies of accounts that are gone go too. Runs
+ * copy at once (torn down) and works in the team's, which comes up if the lab is running and they joined it; moved
+ * off it, they get a fresh copy of their own. A team nobody uses any more loses its copy. Copies of accounts that are gone go too. Runs
  * after team moves, removals and bans, and every few minutes for anything no event reported (without starting copies).
  */
 @Service
@@ -39,12 +38,12 @@ public class CopyOwnershipService {
     public static final String COPY_RELEASED = "COPY_RELEASED";
 
     private final RoomRepository roomRepository;
-    private final RoomUserRepository roomUserRepository;
     private final UserRepository userRepository;
     private final TeamResolver teamResolver;
     private final CurrentUser currentUser;
     private final LabTrackerService labTrackerService;
     private final LabEnvironmentService environments;
+    private final LabSessionService sessions;
     private final PlayerCopyLine line;
     private final CopyLaunches launches;
     private final AuditService auditService;
@@ -63,7 +62,7 @@ public class CopyOwnershipService {
 
     /**
      * Releases copies nobody owns now in every lab with a copy per team or player; then brings up the copy each of
-     * {@code moved} works in, where the lab is started and they joined it. Null: everyone may have moved.
+     * {@code moved} works in, where the lab is running and they joined its session. Null: everyone may have moved.
      */
     public void reconcile(List<String> moved) {
         List<Room> rooms = roomRepository.findAll().stream().filter(room -> room.effectiveMode().ownsCopies()).toList();
@@ -84,21 +83,17 @@ public class CopyOwnershipService {
                 continue;
             }
             for (Room room : rooms) {
-                if (!room.isRunning() || currentUser.isOut(user, room) || !joined(user, room)) {
+                if (!room.isRunning() || currentUser.isOut(user, room) || !sessions.joined(room, user)) {
                     continue;
                 }
                 try {
-                    LabActionResult result = environments.arriveAs(room, user);
+                    LabActionResult result = environments.bringUp(room, user);
                     LOGGER.info("{} moved in {}: {}", user.getUsername(), room.getName(), result.getOutput());
                 } catch (RuntimeException e) {
                     LOGGER.warn("Could not bring up {}'s copy of {}: {}", user.getUsername(), room.getName(), e.getMessage());
                 }
             }
         }
-    }
-
-    private boolean joined(User user, Room room) {
-        return roomUserRepository.findByUserAndRoom(user, room).isPresent();
     }
 
     /** Player copies whose owner is gone or on a team in every lab running them; team copies nobody can use. */

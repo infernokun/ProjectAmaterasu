@@ -2,7 +2,9 @@ import { ChangeDetectionStrategy, Component, computed, model } from '@angular/co
 import { dateTime } from '../../../shared/format';
 import { ClockMode, RulesDraft, rulesFrom } from './lab-rules';
 
-/** A lab's clock, scoreboard freeze and answer rate. Used by the full editor and the lab's quick edit. */
+let nextPauseName = 0;
+
+/** A lab's clock, schedule, what a pause does, scoreboard freeze and answer rate. Used by the full editor and the lab's quick edit. */
 @Component({
   selector: 'app-lab-rules-fields',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -38,11 +40,14 @@ import { ClockMode, RulesDraft, rulesFrom } from './lab-rules';
       <div class="form-grid run-fields">
         <label class="check auto-run"><input type="checkbox" [checked]="value().autoRun" (change)="patch({ autoRun: checked($event) })">
           Start the lab at opens-at and stop it at closes-at</label>
-        <label class="field"><span class="label">Prepare the saved roster this many minutes before it opens</span>
-          <input class="input num prepare-lead" type="number" min="0" max="240" step="1" [value]="value().prepareLead ?? ''"
-                 [disabled]="!value().autoRun" (input)="patch({ prepareLead: count($event) })">
-          <span class="help">Copies for the lab's saved roster start this early, so they are ready when it opens. 0 to 240.</span>
-        </label>
+        <fieldset class="field pause-stops">
+          <legend class="label">When the lab is paused</legend>
+          <label class="check"><input type="radio" [name]="pauseName" [checked]="!value().pauseStopsAnswers"
+                 (change)="patch({ pauseStopsAnswers: false })">Pause the machines only (questions stay open)</label>
+          <label class="check"><input type="radio" [name]="pauseName" [checked]="value().pauseStopsAnswers"
+                 (change)="patch({ pauseStopsAnswers: true })">Pause the machines and the questions</label>
+          <span class="help">For labs with an environment. A stopped lab never takes answers.</span>
+        </fieldset>
       </div>
       <div class="form-grid">
         <label class="field"><span class="label">Freeze the scoreboard at</span>
@@ -64,10 +69,12 @@ import { ClockMode, RulesDraft, rulesFrom } from './lab-rules';
     .duration .field { width: 96px; }
     .duration select { width: auto; }
     .run-fields { align-items: start; }
+    .pause-stops { border: 0; margin: 0; padding: 0; min-width: 0; }
   `,
 })
 export class LabRulesFieldsComponent {
   readonly value = model.required<RulesDraft>();
+  protected readonly pauseName = `pause-stops-${nextPauseName++}`;
 
   protected readonly modes: { value: ClockMode; label: string }[] = [
     { value: 'none', label: 'No time limit' },

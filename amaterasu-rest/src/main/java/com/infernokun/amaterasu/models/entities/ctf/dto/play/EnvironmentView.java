@@ -22,7 +22,8 @@ import java.util.List;
  * limit; a team's copy counts once), of which {@code copiesRunning} are. {@code linePosition} is the viewer's copy's
  * place in the waiting line from 1 (null when not waiting) and {@code lineLength} how many wait; those who run the lab
  * also get {@code line}, in order. {@code labState} and {@code labStartedAt} say whether staff started the lab and
- * when; {@code labRun} has the rest for those who run it.
+ * when; {@code labRun} has the rest for those who run it. {@code joined}: the viewer joined the lab's current
+ * session; until they do, a player sees no copy.
  */
 public record EnvironmentView(
         String labId,
@@ -47,7 +48,8 @@ public record EnvironmentView(
         List<WaitingCopy> line,
         LabRunState labState,
         Instant labStartedAt,
-        LabRunView labRun) {
+        LabRunView labRun,
+        boolean joined) {
 
     /** One copy in the waiting line: a team's (named for it) or a player's. */
     public record WaitingCopy(String target, String label, String userId, String teamId, Instant since) {

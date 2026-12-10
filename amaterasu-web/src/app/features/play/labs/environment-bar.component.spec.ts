@@ -28,8 +28,8 @@ describe('EnvironmentBarComponent', () => {
   });
 
   function render(environment: EnvironmentView) {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['environmentAction', 'access', 'extendCopy', 'leaveLine', 'arrive',
-      'startLab', 'pauseLab', 'stopLab', 'prepareCopies', 'saveRoster']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['environmentAction', 'access', 'extendCopy', 'leaveLine', 'join',
+      'startLab', 'pauseLab', 'stopLab']);
     confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['open']);
     TestBed.configureTestingModule({
       imports: [EnvironmentBarComponent],
@@ -181,7 +181,7 @@ describe('EnvironmentBarComponent', () => {
     expect([...el().querySelectorAll('button')].map(b => b.textContent!.trim())).not.toContain('Stop');
   });
 
-  it('lists every copy of a per-team lab with its own actions, and starts every team in turn', async () => {
+  it('lists every copy of a per-team lab with its own actions, and no start for every team', () => {
     const red = { ...running, id: 't2', roomId: null, labOwner: { id: 'red' } };
     render(view({ mode: 'PER_TEAM', copyLabel: 'Solo copy', copies: [
       copy({ target: 'team:blue', label: 'Blue', teamId: 'blue', members: 2 }),
@@ -194,10 +194,7 @@ describe('EnvironmentBarComponent', () => {
     expect(copyLabels('team:red')).toEqual(['Pause', 'Stop', 'Details']);
     expect(copyLabels('solo')).toEqual(['Start']);
     expect(el().textContent).toContain('3 members');
-    api.environmentAction.and.returnValue(of({ successful: true, message: 'Environment started', environment: null }));
-    [...el().querySelectorAll<HTMLButtonElement>('.copies-head .btn')].find(b => b.textContent!.includes('Start for every team'))!.click();
-    await fixture.whenStable();
-    expect(api.environmentAction.calls.allArgs()).toEqual([['lab1', 'start', 'team:blue'], ['lab1', 'start', 'team:green']]);
+    expect(el().querySelector('.copies-head .btn')).toBeNull();
   });
 
   describe('copy lifetime', () => {
@@ -208,7 +205,7 @@ describe('EnvironmentBarComponent', () => {
       labStarted: { ...running.labStarted, copyLifetimeMinutes: 60, extendMinutes: 15, maxExtensions: 2 }, ...patch,
     });
     const playerView = (tracker: object, patch: Partial<EnvironmentView> = {}) => view({ mode: 'PER_TEAM', copyLabel: "Red's copy",
-      canControl: false, copies: [], trackerId: 't2', tracker, status: 'RUNNING', labState: 'RUNNING', ...patch });
+      canControl: false, copies: [], trackerId: 't2', tracker, status: 'RUNNING', labState: 'RUNNING', joined: true, ...patch });
 
     it("shows a player how long their team's copy has and lets them extend it near the end", async () => {
       render(playerView(limited(10 * MIN)));
@@ -231,11 +228,11 @@ describe('EnvironmentBarComponent', () => {
       expect(el().querySelector('.head .extend')).toBeNull();
     });
 
-    it('says why a copy was paused on its own', () => {
+    it('says why a copy was paused on its own, and lets the player resume it', () => {
       render(playerView(limited(0, { labStatus: LabStatus.PAUSED, expiresAt: null, autoPauseReason: 'Paused after 1 h' }),
         { status: 'PAUSED' }));
-      expect(el().querySelector('.auto-paused')!.textContent).toContain('Paused after 1 h. Your copy is paused; progress is kept.');
-      expect(el().querySelectorAll('button').length).toBe(0);
+      expect(el().querySelector('.rejoin')!.textContent).toContain('Paused after 1 h. Your copy is paused; your progress is kept.');
+      expect([...el().querySelectorAll('button')].map(b => b.textContent!.trim())).toEqual(['Resume my copy']);
       expect(el().querySelector('.lifetime')).toBeNull();
     });
 
@@ -256,7 +253,7 @@ describe('EnvironmentBarComponent', () => {
     const mine = { ...running, id: 'p1', roomId: null, labOwner: { id: 'red' }, remoteServer: { id: 's1', name: 'pve-a' } };
     const player = (patch: Partial<EnvironmentView> = {}) => view({ mode: 'PER_PLAYER', copyLabel: "Red's copy", canControl: false,
       ownedCopies: true, copies: [], copyLimit: 6, copiesRunning: 3, lineLength: 0, linePosition: null, labState: 'RUNNING',
-      labStartedAt: '2026-12-09T09:00:00Z', labRun: null, ...patch });
+      labStartedAt: '2026-12-09T09:00:00Z', labRun: null, joined: true, ...patch });
     const buttons = () => [...el().querySelectorAll<HTMLButtonElement>('button')].map(b => b.textContent!.trim());
 
     it('waits for the instructor while the lab is stopped, with no buttons', () => {
@@ -272,14 +269,42 @@ describe('EnvironmentBarComponent', () => {
       expect(buttons()).toEqual([]);
     });
 
-    it('says their copy is starting until it is up', () => {
-      render(player());
+    it('offers Join in a running lab, and opening it starts nothing', async () => {
+      render(player({ joined: false }));
+      expect(api.join).not.toHaveBeenCalled();
+      const banner = el().querySelector('.join-lab')!;
+      expect(banner.textContent).toContain("Join to work in Red's copy.");
+      expect(buttons()).toEqual(['Join lab']);
+      const starting = player({ trackerId: 'p1', tracker: { ...mine, pendingAction: 'STARTING' }, status: 'STARTING' });
+      api.join.and.returnValue(of({ successful: true, message: 'Your copy is starting', environment: starting }));
+      const emitted: EnvironmentView[] = [];
+      fixture.componentInstance.changed.subscribe(env => emitted.push(env));
+      banner.querySelector<HTMLButtonElement>('.btn')!.click();
+      await fixture.whenStable();
+      expect(api.join).toHaveBeenCalledOnceWith('lab1');
+      expect(emitted[0].joined).toBeTrue();
+    });
+
+    it('says when joining was refused', async () => {
+      render(player({ joined: false }));
+      api.join.and.returnValue(of({ successful: false, message: 'Your instructor paused this lab.', environment: null }));
+      el().querySelector<HTMLButtonElement>('.join-lab .btn')!.click();
+      await fixture.whenStable();
+      expect(TestBed.inject(ToastService).show).toHaveBeenCalledWith('Your instructor paused this lab.', 'bad', 6000);
+    });
+
+    it('says their copy is starting until it is up, and offers Rejoin when it went away', async () => {
+      render(player({ trackerId: 'p1', tracker: { ...mine, pendingAction: 'RESUMING' }, status: 'STARTING' }));
       expect(el().querySelector('.copy-state')!.textContent).toContain('Your copy is starting…');
       expect(buttons()).toEqual([]);
 
       TestBed.resetTestingModule();
-      render(player({ trackerId: 'p1', tracker: { ...mine, pendingAction: 'RESUMING' }, status: 'STARTING' }));
-      expect(el().querySelector('.copy-state')!.textContent).toContain('Your copy is starting…');
+      render(player());
+      expect(el().querySelector('.rejoin')!.textContent).toContain('Your copy is not running.');
+      api.join.and.returnValue(of({ successful: true, message: 'Your copy is starting', environment: null }));
+      el().querySelector<HTMLButtonElement>('.rejoin .btn')!.click();
+      await fixture.whenStable();
+      expect(api.join).toHaveBeenCalledOnceWith('lab1');
     });
 
     it('shows how to get in once the copy is up, and no lifecycle buttons', () => {
@@ -319,9 +344,11 @@ describe('EnvironmentBarComponent', () => {
     });
 
     it("shows the server's note, such as being removed, instead of a start that will not come", () => {
-      render(player({ note: 'You were removed from this lab.' }));
+      render(player({ note: 'You were removed from this lab.', joined: false }));
       expect(el().querySelector('.server-note')!.textContent).toContain('You were removed from this lab.');
       expect(el().querySelector('.copy-state')).toBeNull();
+      expect(el().querySelector('.join-lab')).toBeNull();
+      expect(buttons()).toEqual([]);
     });
 
     it('counts 1st, 2nd, 3rd, 11th and 22nd', () => {
@@ -331,7 +358,7 @@ describe('EnvironmentBarComponent', () => {
 
   describe('those who run the lab', () => {
     const labRun = { state: 'STOPPED' as const, changedAt: null, changedBy: null, autoRun: true, opensAt: null, closesAt: null,
-      prepareLeadMinutes: 10, roster: null, prepare: null, choices: { teams: [], players: [] } };
+      pauseStopsAnswers: true, session: null };
     const mine = { ...running, id: 'p2', roomId: null, ownerUserId: 'u2' };
 
     it('get the lab controls beside every copy, including a legacy solo one, and the line by team or player name', async () => {

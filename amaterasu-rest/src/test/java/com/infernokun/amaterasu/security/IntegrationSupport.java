@@ -61,6 +61,7 @@ abstract class IntegrationSupport {
     @Autowired RoomUserRepository roomUserRepository;
     @Autowired CTFEntityRepository ctfEntityRepository;
     @Autowired AuditEventRepository auditEventRepository;
+    @Autowired com.infernokun.amaterasu.services.entity.lab.LabSessionService labSessionService;
     @Autowired PasswordEncoder passwordEncoder;
 
     static String unique(String prefix) {
@@ -113,6 +114,13 @@ abstract class IntegrationSupport {
     Room room(String... facilitatorIds) {
         return roomRepository.save(Room.builder().name(unique("room"))
                 .facilitators(new ArrayList<>(List.of(facilitatorIds))).build());
+    }
+
+    /** Puts players in the lab's open session (one is begun when there is none), as joining does. */
+    void inSession(Room room, User... users) {
+        for (User user : users) {
+            labSessionService.record(room, user, null);
+        }
     }
 
     RoomUser join(User user, Room room) {

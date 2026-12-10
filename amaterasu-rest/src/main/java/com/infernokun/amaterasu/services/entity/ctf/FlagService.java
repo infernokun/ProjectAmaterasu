@@ -22,6 +22,7 @@ import org.modelmapper.ModelMapper;
 import org.springframework.stereotype.Service;
 
 import com.infernokun.amaterasu.models.enums.LabPhase;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.services.alt.AnswerThrottle;
 
 import java.time.Instant;
@@ -171,7 +172,7 @@ public class FlagService {
         return new Answering(user, room, ctfEntity, roomUser);
     }
 
-    /** Refuses answers outside the lab's clock and while staff have paused submissions. */
+    /** Refuses answers outside the lab's clock, and in a lab with an environment while it is stopped or paused. */
     public static void requireOpen(Room room, Instant now) {
         LabPhase phase = room.phaseAt(now);
         if (phase == LabPhase.UPCOMING) {
@@ -180,9 +181,16 @@ public class FlagService {
         if (phase == LabPhase.CLOSED) {
             throw new IllegalStateException("This lab closed at " + WHEN.format(room.getClosesAt()));
         }
-        if (room.isPaused()) {
-            throw new IllegalStateException("Submissions are paused in this lab. Try again once the facilitators resume them.");
+        if (room.answersClosed()) {
+            throw new IllegalStateException(answersClosedMessage(room));
         }
+    }
+
+    /** Why a stopped or paused lab takes no answers. */
+    public static String answersClosedMessage(Room room) {
+        return room.runState() == LabRunState.PAUSED
+                ? "This lab is paused. Answers open again when your instructor resumes it."
+                : "This lab has not started. Answers open once your instructor starts it.";
     }
 
     /** Refuses a question whose prerequisites the player (or, with shared solves, their team) has not solved. */

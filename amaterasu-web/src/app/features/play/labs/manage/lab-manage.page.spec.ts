@@ -127,7 +127,7 @@ describe('LabManagePage', () => {
     await create();
     expect(el().textContent).toContain('Winter Range');
     expect([...el().querySelectorAll('[role=tab]')].map(t => t.textContent!.trim()))
-      .toEqual(['Overview', 'Submissions', 'Players', 'Questions', 'Activity']);
+      .toEqual(['Overview', 'Submissions', 'Players', 'Questions', 'Sessions', 'Activity']);
     expect(el().textContent).toContain('3 / 4');
     expect(el().textContent).toContain('Find the admin');
     expect(el().querySelector('app-points-chart')).not.toBeNull();
@@ -137,8 +137,8 @@ describe('LabManagePage', () => {
     environment = {
       labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null, tracker: null,
       canControl: true, note: null, copiesRunning: 0, copies: [], ownedCopies: true, labState: 'STOPPED', labStartedAt: null,
-      labRun: { state: 'STOPPED', changedAt: null, changedBy: null, autoRun: true, opensAt: null, closesAt: null, prepareLeadMinutes: 10,
-        roster: null, prepare: null, choices: { teams: [], players: [] } },
+      labRun: { state: 'STOPPED', changedAt: null, changedBy: null, autoRun: true, opensAt: null, closesAt: null, pauseStopsAnswers: true,
+        session: null },
     };
     try {
       await create('FACILITATOR', undefined, { ...overview, environmentMode: 'PER_PLAYER' });
@@ -147,7 +147,7 @@ describe('LabManagePage', () => {
       playApi.startLab.and.returnValue(of({ successful: true, message: 'Lab started', environment: null }));
       button('Start lab').click();
       await settle();
-      expect(playApi.startLab).toHaveBeenCalledWith('r1', undefined);
+      expect(playApi.startLab).toHaveBeenCalledWith('r1');
     } finally {
       environment = null;
     }

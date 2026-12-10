@@ -61,9 +61,9 @@ const kindOf = (target: string): Kind =>
 let nextUid = 0;
 
 /**
- * A lab's environment. Players see whether the lab runs, their copy's status and, while it runs, how to
- * get in, or their place in line. Admins and the lab's facilitators start, pause and stop the lab, and
- * get every copy with its own Start, Pause, Stop and Rebuild.
+ * A lab's environment. Players see whether the lab runs, join it with a click (and come back to a paused
+ * copy the same way), then their copy's status and how to get in, or their place in line. Admins and the
+ * lab's facilitators start, pause and stop the lab, and get every copy with its own Start, Pause, Stop and Rebuild.
  */
 @Component({
   selector: 'app-environment-bar',
@@ -130,12 +130,34 @@ let nextUid = 0;
                   <button type="button" class="btn sm" [disabled]="!!busy()[own]" (click)="leaveLine()">
                     @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Leave line</button>
                 </div>
+              } @else if (!joined()) {
+                @if (!environment().note) {
+                <div class="banner join-lab" role="status">
+                  <app-icon name="play" size="sm" />
+                  <div class="stack tight">
+                    <strong>This lab is running</strong>
+                    <span class="small dim">{{ joinLine() }}</span>
+                  </div>
+                  <button type="button" class="btn sm primary" [disabled]="!!busy()[own]" (click)="join()">
+                    @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Join lab</button>
+                </div>
+                }
               } @else if (status() === 'FAILED') {
                 <div class="small dim note copy-state" role="status"><app-icon name="alert" size="sm" />{{ environment().note || failedNote }}</div>
               } @else if (status() === 'PAUSED') {
-                <div class="small dim note copy-state auto-paused" role="status"><app-icon name="clock" size="sm" />{{ tracker()?.autoPauseReason ? tracker()!.autoPauseReason + '. ' : '' }}Your copy is paused; progress is kept. Your instructor can resume it.</div>
-              } @else if (status() === 'STARTING' || (status() === 'NOT_RUNNING' && !environment().note)) {
+                <div class="banner rejoin" role="status">
+                  <app-icon name="pause" size="sm" />
+                  <span class="small dim grow">{{ tracker()?.autoPauseReason ? tracker()!.autoPauseReason + '. ' : '' }}Your copy is paused; your progress is kept.</span>
+                  <button type="button" class="btn sm primary" [disabled]="!!busy()[own]" (click)="join()">
+                    @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="play" size="sm" />}Resume my copy</button>
+                </div>
+              } @else if (status() === 'STARTING' || busy()[own]) {
                 <div class="small dim note copy-state" role="status"><app-icon name="spinner" size="sm" [spin]="true" />{{ startingLine() }}</div>
+              } @else if (status() === 'NOT_RUNNING' && !environment().note) {
+                <div class="banner rejoin" role="status">
+                  <span class="small dim grow">{{ environment().mode === 'SHARED' ? 'You are not in the shared copy right now.' : 'Your copy is not running.' }}</span>
+                  <button type="button" class="btn sm primary" (click)="join()"><app-icon name="play" size="sm" />Rejoin</button>
+                </div>
               }
             }
           }
@@ -154,11 +176,6 @@ let nextUid = 0;
                 <span class="small muted summary">{{ summary() }}</span>
               }
             </div>
-            @if (environment().mode !== 'SHARED' && teamCopiesToStart().length) {
-              <button type="button" class="btn sm" [disabled]="startingAll() || !!environment().cannotStart" (click)="startAll()">
-                @if (startingAll()) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="play" size="sm" />}
-                Start for every team</button>
-            }
           </div>
           @if (runsOn().length) {
             <div class="row runs small" aria-label="Servers this environment can run on">
@@ -367,11 +384,13 @@ let nextUid = 0;
         position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
     }
     .empty { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .line-wait { display: flex; gap: 10px; align-items: flex-start; }
-    .line-wait > .stack { flex: 1; min-width: 0; }
+    .line-wait, .join-lab { display: flex; gap: 10px; align-items: flex-start; }
+    .line-wait > .stack, .join-lab > .stack { flex: 1; min-width: 0; }
+    .rejoin { display: flex; gap: 10px; align-items: center; }
+    .rejoin .grow { flex: 1; min-width: 0; }
     app-lab-run { border-top: 1px solid var(--border); padding-top: 10px; }
     @media (max-width: 560px) {
-      .line-wait { flex-wrap: wrap; }
+      .line-wait, .join-lab, .rejoin { flex-wrap: wrap; }
     }
   `,
 })
@@ -392,7 +411,6 @@ export class EnvironmentBarComponent {
   protected readonly busyLabels: Record<Action, string> = { start: 'Starting', pause: 'Pausing', stop: 'Stopping', rebuild: 'Rebuilding' };
   /** Requests in flight, by copy target. */
   protected readonly busy = signal<Record<string, Action>>({});
-  protected readonly startingAll = signal(false);
   protected readonly uid = `env-${nextUid++}`;
   /** The search box shows from this many rows. */
   protected readonly searchFrom = 8;
@@ -433,8 +451,6 @@ export class EnvironmentBarComponent {
       cell: fitCell(fit, server),
     })))
     .sort((a, b) => Number(b.ready) - Number(a.ready) || a.serverName.localeCompare(b.serverName)));
-  protected readonly teamCopiesToStart = computed(() => this.copies()
-    .filter(copy => copy.target.startsWith('team:') && this.copyStatus(copy) === 'NOT_RUNNING'));
 
   protected readonly waiting = computed<WaitingCopy[]>(() => this.environment().line ?? []);
 
@@ -532,6 +548,14 @@ export class EnvironmentBarComponent {
     return actions.filter(action => action.count);
   });
   protected readonly labState = computed(() => this.environment().labState ?? 'STOPPED');
+  /** A player joins each session before they get a copy; staff never need to. */
+  protected readonly joined = computed(() => this.environment().joined === true);
+  protected readonly joinLine = computed(() => {
+    const environment = this.environment();
+    if (environment.mode === 'SHARED') return 'Join to get your login to the shared copy.';
+    return environment.copyLabel && environment.copyLabel !== 'Your copy'
+      ? `Join to work in ${environment.copyLabel}.` : 'Join to start your own copy.';
+  });
   /** "3 of 6 copies running", for a lab with a copy per team or player and a limit. */
   protected readonly capLine = computed(() => {
     const environment = this.environment();
@@ -727,23 +751,17 @@ export class EnvironmentBarComponent {
     if (choice === 'confirm') await this.act(copy, 'rebuild');
   }
 
-  /** Starts the team copies that are not running, one after another. */
-  protected async startAll(): Promise<void> {
-    const copies = this.teamCopiesToStart();
-    this.startingAll.set(true);
-    let started = 0;
+  /** Joins the running lab, or comes back to it: the API starts, queues or resumes the player's copy. */
+  protected async join(): Promise<void> {
+    this.busy.update(busy => ({ ...busy, [OWN]: 'start' }));
     try {
-      for (const copy of copies) {
-        if (await this.act(copy, 'start', false)) started++;
-      }
+      const result = await firstValueFrom(this.api.join(this.labId()));
+      if (result.environment) this.changed.emit(result.environment);
+      if (result.successful === false) this.toast.show(result.message || 'Could not join the lab. Try again.', 'bad', 6000);
+    } catch (error) {
+      this.reportFailure(error, 'Join');
     } finally {
-      this.startingAll.set(false);
-    }
-    const failed = copies.length - started;
-    if (failed) {
-      this.toast.show(`Started ${started} of ${copies.length} team copies. ${failed} did not start.`, 'bad', 6000);
-    } else {
-      this.toast.success(`Started ${started} team ${started === 1 ? 'copy' : 'copies'}`);
+      this.busy.update(({ [OWN]: _, ...rest }) => rest);
     }
   }
 

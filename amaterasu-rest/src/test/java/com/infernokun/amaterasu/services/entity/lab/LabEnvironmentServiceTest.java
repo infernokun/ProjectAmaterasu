@@ -63,7 +63,7 @@ class LabEnvironmentServiceTest {
     void setUp() {
         service = new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
                 mock(SecurityOnionDatasets.class));
         mockNode = server("s1", "proxmox-mock", LabStatus.ACTIVE);
         proxmox2 = server("s2", "proxmox2", LabStatus.OFFLINE);
@@ -215,7 +215,7 @@ class LabEnvironmentServiceTest {
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
                 mock(SecurityOnionDatasets.class));
     }
 
@@ -263,7 +263,7 @@ class LabEnvironmentServiceTest {
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
                 mock(SecurityOnionDatasets.class));
     }
 

@@ -4,7 +4,8 @@ import { Observable, map } from 'rxjs';
 import { ApiResponse } from '../../../../models/api-response.model';
 import { EnvironmentService } from '../../../../services/environment.service';
 import {
-  Accepted, ActivityItem, AttemptsGiven, Credited, LabControls, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, ResetResult,
+  Accepted, ActivityItem, AttemptsGiven, Credited, LabControls, LabSession, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail,
+  QuestionStats, ResetAllResult, ResetResult,
   PlayerStatus, StartedOver, StatusChanged, SubmissionPage, SubmissionQuery, TeamCandidate, TeamMode,
 } from './lab-manage.models';
 
@@ -134,13 +135,19 @@ export class LabManageApi {
       { status, reason }));
   }
 
-  /** Whether submissions are paused, and the lab's clock, freeze and answer rate. */
+  /** Whether answers are open now, and the lab's clock, freeze and answer rate. */
   controls(labId: string): Observable<LabControls> {
     return this.data(this.http.get<ApiResponse<LabControls>>(this.url(labId, '/manage/controls')));
   }
 
-  pause(labId: string, paused: boolean): Observable<{ data: LabControls; message: string }> {
-    return this.withMessage(this.http.put<ApiResponse<LabControls>>(this.url(labId, '/manage/pause'), { paused }));
+  /** Every session of the lab, newest first. */
+  sessions(labId: string): Observable<LabSession[]> {
+    return this.data(this.http.get<ApiResponse<LabSession[]>>(this.url(labId, '/manage/sessions'))).pipe(map(list => list ?? []));
+  }
+
+  /** Clears everyone's answers, points, hints and team awards in the lab; seats and sessions stay. */
+  resetAll(labId: string, reason: string): Observable<{ data: ResetAllResult; message: string }> {
+    return this.withMessage(this.http.post<ApiResponse<ResetAllResult>>(this.url(labId, '/manage/reset-all'), { reason, confirm: true }));
   }
 
   /** Freezes what players see of the scoreboard at a time (ISO), or unfreezes it with null. */

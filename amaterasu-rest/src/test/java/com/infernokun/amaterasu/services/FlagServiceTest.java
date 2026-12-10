@@ -244,9 +244,14 @@ class FlagServiceTest {
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("This lab closed at");
 
         room.setClosesAt(null);
-        room.setSubmissionsPaused(true);
+        room.setEnvironment(new com.infernokun.amaterasu.models.entities.lab.Lab());
+        room.setEnvironmentMode(com.infernokun.amaterasu.models.enums.EnvironmentMode.SHARED);
+        room.setLabState(com.infernokun.amaterasu.models.enums.LabRunState.PAUSED);
         assertThatThrownBy(() -> flagService.addAnsweredCTFEntity("user1", request("flag"), true))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("paused");
+        room.setLabState(com.infernokun.amaterasu.models.enums.LabRunState.STOPPED);
+        assertThatThrownBy(() -> flagService.addAnsweredCTFEntity("user1", request("flag"), true))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("has not started");
         verify(ctfAnswerService, never()).saveAnsweredCTFEntity(any());
     }
 

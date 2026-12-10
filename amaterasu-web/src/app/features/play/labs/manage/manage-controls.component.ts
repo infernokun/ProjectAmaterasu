@@ -2,27 +2,29 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, input, si
 import { firstValueFrom } from 'rxjs';
 import { clock, dateTime } from '../../../../shared/format';
 import { ToastService } from '../../../../shared/services/toast.service';
-import { IconComponent } from '../../../../shared/ui/icon.component';
 import { RoomPlayStore } from '../../rooms/room-play.store';
 import { LabClockComponent } from '../lab-clock.component';
 import { LabManageApi } from './lab-manage-api.service';
 import { LabControls } from './lab-manage.models';
 import { ManageActions } from './manage-actions.service';
 
-/** Pausing submissions and freezing the scoreboard players see, with the lab's clock. In Manage and the live view. */
+/**
+ * Whether answers are open (the lab's run decides: stopped, or paused when its pause closes questions), freezing the
+ * scoreboard players see, and the lab's clock. In Manage and the live view.
+ */
 @Component({
   selector: 'app-manage-controls',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, LabClockComponent],
+  imports: [LabClockComponent],
   template: `
     @if (controls(); as c) {
       <div class="card controls" role="group" aria-label="Lab controls">
-        <div class="ctl">
-          <span class="kpi-label">Submissions</span>
-          <span [class]="'chip ' + (c.submissionsPaused ? 's-paused' : 's-active')"><span class="dot"></span>{{ c.submissionsPaused ? 'Paused' : 'Open' }}</span>
-          <button type="button" class="btn sm" [disabled]="busy()" (click)="setPaused(!c.submissionsPaused)">
-            <app-icon [name]="c.submissionsPaused ? 'play' : 'pause'" size="sm" />{{ c.submissionsPaused ? 'Resume' : 'Pause' }}</button>
-        </div>
+        @if (c.labState) {
+          <div class="ctl answers">
+            <span class="kpi-label">Answers</span>
+            <span [class]="'chip ' + (c.answersClosed ? 's-paused' : 's-active')"><span class="dot"></span>{{ answersLabel() }}</span>
+          </div>
+        }
         <div class="ctl">
           <span class="kpi-label">Scoreboard</span>
           <span class="small" [title]="c.rules.freezeAt ? 'Players see standings as of ' + fmt.dateTime(c.rules.freezeAt) : 'Players see standings live'">{{ freezeLabel() }}</span>
@@ -60,6 +62,11 @@ export class ManageControlsComponent {
   protected readonly controls = signal<LabControls | null>(null);
   protected readonly busy = signal(false);
   protected readonly fmt = { dateTime };
+  protected readonly answersLabel = computed(() => {
+    const controls = this.controls();
+    if (!controls?.answersClosed) return 'Open';
+    return controls.labState === 'PAUSED' ? 'Closed while paused' : 'Closed until the lab starts';
+  });
   protected readonly freezeLabel = computed(() => {
     const freezeAt = this.controls()?.rules.freezeAt;
     if (!freezeAt) return 'Live';
@@ -87,16 +94,12 @@ export class ManageControlsComponent {
     }
   }
 
-  protected async setPaused(paused: boolean): Promise<void> {
-    await this.change(() => this.api.pause(this.id(), paused), paused ? 'Submissions could not be paused.' : 'Submissions could not be resumed.');
-  }
-
   protected async setFreeze(freezeAt: string | null): Promise<void> {
     await this.change(() => this.api.freeze(this.id(), freezeAt),
       freezeAt ? 'The scoreboard could not be frozen.' : 'The scoreboard could not be unfrozen.');
   }
 
-  private async change(call: () => ReturnType<LabManageApi['pause']>, failed: string): Promise<void> {
+  private async change(call: () => ReturnType<LabManageApi['freeze']>, failed: string): Promise<void> {
     this.busy.set(true);
     try {
       const { data, message } = await firstValueFrom(call());
