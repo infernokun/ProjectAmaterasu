@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.CTFType;
 import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.Role;
@@ -71,7 +72,7 @@ class CodeQuestionIntegrationTest extends IntegrationSupport {
         host.setDockerConnection(DockerConnection.AGENT);
         host = remoteServerRepository.save(host);
         room = roomRepository.save(Room.builder().name(unique("lab")).scenario("## APIs").environment(lab)
-                .environmentMode(EnvironmentMode.SHARED).facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+                .environmentMode(EnvironmentMode.SHARED).labState(LabRunState.RUNNING).facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
         copy = labTrackerRepository.save(LabTracker.builder().labStarted(lab).labStatus(LabStatus.ACTIVE)
                 .remoteServer(host).roomId(room.getId()).build());
         code = challenge(room, "First Contact", null, 0);
@@ -219,11 +220,11 @@ class CodeQuestionIntegrationTest extends IntegrationSupport {
     @Test
     void labRulesApplyAndFlagsAreRefused() throws Exception {
         String member = token(player);
-        send(put("/api/room/" + room.getId() + "/manage/pause"), Map.of("paused", true), token(facilitator))
-                .andExpect(status().isOk());
+        room.setLabState(LabRunState.PAUSED);
+        room = roomRepository.save(room);
         assertThat(message(run(code, "print(1)", member))).contains("paused");
-        send(put("/api/room/" + room.getId() + "/manage/pause"), Map.of("paused", false), token(facilitator))
-                .andExpect(status().isOk());
+        room.setLabState(LabRunState.RUNNING);
+        room = roomRepository.save(room);
 
         MvcResult flag = send(post("/api/answer"), Map.of("roomId", room.getId(), "questionId", code.getId(), "flag", "x"), member)
                 .andReturn();

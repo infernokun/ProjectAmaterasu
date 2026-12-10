@@ -12,6 +12,10 @@ import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.repositories.ctf.CTFEntityRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
+import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.repositories.ctf.RoomUserRepository;
+import com.infernokun.amaterasu.services.entity.AuditService;
+import com.infernokun.amaterasu.services.entity.lab.LabSessionService;
 import com.infernokun.amaterasu.utils.AmaterasuConstants;
 import com.infernokun.amaterasu.utils.ScenarioText;
 import jakarta.persistence.EntityManager;
@@ -34,6 +38,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -51,12 +56,17 @@ import java.util.stream.Collectors;
 @Order(0)
 @RequiredArgsConstructor
 public class DataMigrations implements ApplicationRunner {
+    private static final Set<LabStatus> UP = Set.of(LabStatus.ACTIVE, LabStatus.DEGRADED, LabStatus.PAUSED);
     private final EntityManager entityManager;
     private final CTFEntityRepository ctfEntityRepository;
     private final RoomRepository roomRepository;
     private final LabRepository labRepository;
     private final LabTrackerRepository labTrackerRepository;
     private final JdbcTemplate jdbc;
+    private final LabSessionService labSessions;
+    private final TeamResolver teamResolver;
+    private final RoomUserRepository roomUserRepository;
+    private final UserRepository userRepository;
     private final PlatformTransactionManager transactionManager;
 
     @Override
@@ -74,6 +84,7 @@ public class DataMigrations implements ApplicationRunner {
             mergeRoomsAndLabs();
             runStateForExistingLabs();
             targetsForWaitingPlayers();
+            sessionsForRunningLabs();
         });
     }
 
@@ -116,12 +127,8 @@ public class DataMigrations implements ApplicationRunner {
             if (room.getAutoRun() == null) {
                 room.setAutoRun(true);
             }
-            if (room.getPrepareLeadMinutes() == null) {
-                room.setPrepareLeadMinutes(Room.DEFAULT_PREPARE_LEAD_MINUTES);
-            }
             if (room.getOpensAt() != null && !now.isBefore(room.getOpensAt())) {
                 room.setAutoStartedFor(room.getOpensAt());
-                room.setPreparedFor(room.getOpensAt());
             }
             if (room.getClosesAt() != null && !now.isBefore(room.getClosesAt())) {
                 room.setAutoStoppedFor(room.getClosesAt());
@@ -141,6 +148,49 @@ public class DataMigrations implements ApplicationRunner {
         return room.effectiveMode().ownsCopies()
                 ? labTrackerRepository.findByLabStarted(room.getEnvironment()).stream().filter(tracker -> !tracker.isShared()).toList()
                 : List.of();
+    }
+
+    /**
+     * Labs running or paused from before sessions get an open one, joined by the players of the copies that are up
+     * (a team's members, a player's own; everyone seated for a shared copy), so nobody has to join again mid-event.
+     */
+    public void sessionsForRunningLabs() {
+        java.time.Instant now = java.time.Instant.now();
+        int opened = 0;
+        for (Room room : roomRepository.findAll()) {
+            if (room.effectiveMode() == EnvironmentMode.NONE || room.runState() == LabRunState.STOPPED
+                    || labSessions.current(room.getId()).isPresent()) {
+                continue;
+            }
+            java.time.Instant since = room.getLabStartedAt() != null ? room.getLabStartedAt() : now;
+            labSessions.begin(room, room.getLabStateBy() != null ? room.getLabStateBy() : AuditService.SYSTEM, since);
+            if (room.runState() == LabRunState.PAUSED) {
+                labSessions.paused(room, room.getLabStateAt() != null ? room.getLabStateAt() : now);
+            }
+            Set<String> userIds = new LinkedHashSet<>();
+            for (LabTracker tracker : copiesOf(room)) {
+                if (!UP.contains(tracker.getLabStatus())) {
+                    continue;
+                }
+                if (tracker.isShared()) {
+                    roomUserRepository.findByRoomId(room.getId()).stream()
+                            .filter(seat -> seat.getUser() != null && (seat.getRoomUserStatus() == null || !seat.getRoomUserStatus().isOut()))
+                            .forEach(seat -> userIds.add(seat.getUser().getId()));
+                } else if (tracker.getOwnerUserId() != null) {
+                    userIds.add(tracker.getOwnerUserId());
+                } else if (tracker.getLabOwner() != null && teamResolver.playsIn(room, tracker.getLabOwner())) {
+                    teamResolver.members(room, tracker.getLabOwner()).forEach(member -> userIds.add(member.getId()));
+                }
+            }
+            for (String userId : userIds) {
+                userRepository.findById(userId).ifPresent(user -> labSessions.record(room, user,
+                        room.effectiveMode().ownsCopies() ? teamResolver.teamOf(room, user) : null));
+            }
+            opened++;
+        }
+        if (opened > 0) {
+            log.info("Opened a session for {} running labs", opened);
+        }
     }
 
     /** Places in line from before team copies queued were all for the player's own copy. */

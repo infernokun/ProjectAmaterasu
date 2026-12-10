@@ -5,7 +5,11 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
 import com.infernokun.amaterasu.models.entities.ctf.Flag;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
+import com.infernokun.amaterasu.models.entities.lab.Lab;
+import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.FlagType;
+import com.infernokun.amaterasu.models.enums.LabRunState;
+import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,7 +33,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** A lab's clock, scoreboard freeze, paused submissions, answer rate, regex flags and unlock chains. */
+/** A lab's clock, scoreboard freeze, answers while stopped or paused, answer rate, regex flags and unlock chains. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class LabRulesIntegrationTest extends IntegrationSupport {
@@ -86,22 +90,72 @@ class LabRulesIntegrationTest extends IntegrationSupport {
         assertThat(attempts(first)).isEqualTo(2);
     }
 
-    @Test
-    void facilitatorsPauseSubmissionsAndPausedAnswersAreRefusedWithoutAnAttempt() throws Exception {
-        String member = token(player);
-        String url = "/api/room/" + room.getId() + "/manage/pause";
-        send(put(url), Map.of("paused", true), member).andExpect(status().isForbidden());
-        JsonNode controls = data(send(put(url), Map.of("paused", true), token(facilitator)).andExpect(status().isOk()).andReturn());
-        assertThat(controls.get("submissionsPaused").asBoolean()).isTrue();
+    /** Gives the lab an environment, so it takes answers only while it runs. */
+    private void withEnvironment(LabRunState state, boolean pauseStopsAnswers) {
+        Lab box = labRepository.save(Lab.builder().name(unique("box")).labType(LabType.DOCKER_COMPOSE).ready(true)
+                .published(true).build());
+        room.setEnvironment(box);
+        room.setEnvironmentMode(EnvironmentMode.SHARED);
+        room.setLabState(state);
+        room.setPauseStopsAnswers(pauseStopsAnswers);
+        room = roomRepository.save(room);
+    }
 
-        MvcResult refused = answer(first, "AMA{one}", member);
-        assertThat(refused.getResponse().getStatus()).isEqualTo(400);
-        assertThat(objectMapper.readTree(refused.getResponse().getContentAsString()).get("message").asText()).contains("paused");
+    private String message(MvcResult result) throws Exception {
+        return objectMapper.readTree(result.getResponse().getContentAsString()).get("message").asText();
+    }
+
+    @Test
+    void aLabWithAnEnvironmentRefusesAnswersWhileStoppedAndWhilePausedWithItsQuestions() throws Exception {
+        withEnvironment(LabRunState.STOPPED, true);
+        String member = token(player);
+
+        MvcResult stopped = answer(first, "AMA{one}", member);
+        assertThat(stopped.getResponse().getStatus()).isEqualTo(400);
+        assertThat(message(stopped)).isEqualTo("This lab has not started. Answers open once your instructor starts it.");
         assertThat(attempts(first)).isZero();
         assertThat(overview(member).get("room").get("submissionsPaused").asBoolean()).isTrue();
-        assertThat(events("SUBMISSIONS_PAUSED", room.getId())).hasSize(1);
+        assertThat(overview(member).get("room").get("labState").asText()).isEqualTo("STOPPED");
 
-        send(put(url), Map.of("paused", false), token(facilitator)).andExpect(status().isOk());
+        room.setLabState(LabRunState.PAUSED);
+        room = roomRepository.save(room);
+        MvcResult paused = answer(first, "AMA{one}", member);
+        assertThat(paused.getResponse().getStatus()).isEqualTo(400);
+        assertThat(message(paused)).contains("paused");
+        assertThat(attempts(first)).isZero();
+        JsonNode controls = data(call(get("/api/room/" + room.getId() + "/manage/controls"), token(facilitator))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(controls.get("answersClosed").asBoolean()).isTrue();
+        assertThat(controls.get("labState").asText()).isEqualTo("PAUSED");
+        assertThat(controls.get("pauseStopsAnswers").asBoolean()).isTrue();
+
+        room.setLabState(LabRunState.RUNNING);
+        room = roomRepository.save(room);
+        assertThat(answer(first, "AMA{one}", member).getResponse().getStatus()).isEqualTo(200);
+        // The old switch is gone; the lab's state decides
+        send(put("/api/room/" + room.getId() + "/manage/pause"), Map.of("paused", true), token(facilitator))
+                .andExpect(result -> assertThat(result.getResponse().getStatus()).isGreaterThanOrEqualTo(400));
+    }
+
+    @Test
+    void aLabWhosePauseLeavesQuestionsOpenTakesAnswersWhilePaused() throws Exception {
+        withEnvironment(LabRunState.PAUSED, false);
+        String member = token(player);
+
+        assertThat(overview(member).get("room").get("submissionsPaused").asBoolean()).isFalse();
+        assertThat(answer(first, "AMA{one}", member).getResponse().getStatus()).isEqualTo(200);
+        assertThat(attempts(first)).isEqualTo(1);
+        JsonNode controls = data(call(get("/api/room/" + room.getId() + "/manage/controls"), token(facilitator))
+                .andExpect(status().isOk()).andReturn());
+        assertThat(controls.get("answersClosed").asBoolean()).isFalse();
+        assertThat(controls.get("pauseStopsAnswers").asBoolean()).isFalse();
+    }
+
+    @Test
+    void labsWithoutAnEnvironmentHaveNoRunStateAndAlwaysTakeAnswers() throws Exception {
+        String member = token(player);
+        assertThat(overview(member).get("room").get("submissionsPaused").asBoolean()).isFalse();
+        assertThat(overview(member).get("room").has("labState")).isFalse();
         assertThat(answer(first, "AMA{one}", member).getResponse().getStatus()).isEqualTo(200);
     }
 
