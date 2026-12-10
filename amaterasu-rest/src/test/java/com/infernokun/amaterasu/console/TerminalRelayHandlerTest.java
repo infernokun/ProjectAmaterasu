@@ -158,7 +158,7 @@ class TerminalRelayHandlerTest {
         ArgumentCaptor<CloseStatus> status = ArgumentCaptor.forClass(CloseStatus.class);
         verify(alice, timeout(1000)).close(status.capture());
         assertThat(status.getValue().getCode()).isEqualTo(ConsoleRelayHandler.CLOSE_UPSTREAM);
-        assertThat(status.getValue().getReason()).contains("lab-1");
+        assertThat(status.getValue().getReason()).isEqualTo("The terminal couldn't open. Try again.");
     }
 
     @Test

@@ -145,7 +145,8 @@ public class LabEnvironmentService {
         LabRunState state = room.runState();
         String note = null;
         if (!published) {
-            note = environment.getName() + " is still a draft. Its authors publish it before it can start.";
+            note = canRun ? environment.getName() + " is still a draft. Its authors publish it before it can start."
+                    : "This lab isn't ready yet.";
         } else if (out) {
             note = "You were removed from this lab, so you cannot use its copies.";
         } else if (!canRun) {

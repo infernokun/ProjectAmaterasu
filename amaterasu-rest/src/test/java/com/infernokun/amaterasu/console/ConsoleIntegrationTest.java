@@ -142,12 +142,12 @@ class ConsoleIntegrationTest extends ApiTestSupport {
     }
 
     @Test
-    void aNodeThatRefusesGivesItsReason() throws Exception {
+    void aNodeThatRefusesGivesAPlainReason() throws Exception {
         when(proxmoxService.createVncProxy(any(), anyInt())).thenThrow(HttpServerErrorException.create(
                 HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error", null,
                 "{\"message\":\"VM 101 not running\\n\"}".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
         JsonNode body = objectMapper.readTree(postAs(url(vmLab, 101), token(redMember), Map.of())
                 .andExpect(status().isBadGateway()).andReturn().getResponse().getContentAsString());
-        assertThat(body.get("message").asText()).isEqualTo(node.getName() + " refused the console: VM 101 not running");
+        assertThat(body.get("message").asText()).isEqualTo("The console couldn't open. Try again.");
     }
 }

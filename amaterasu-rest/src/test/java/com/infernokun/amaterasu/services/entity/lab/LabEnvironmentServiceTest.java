@@ -86,6 +86,14 @@ class LabEnvironmentServiceTest {
     }
 
     @Test
+    void aDraftTellsPlayersOnlyThatItIsNotReady() {
+        room.getEnvironment().setPublished(false);
+        assertThat(service.view(room, null, false).note()).isEqualTo("This lab isn't ready yet.");
+        assertThat(service.view(room, null, true).note())
+                .isEqualTo("Linux Box Hunt is still a draft. Its authors publish it before it can start.");
+    }
+
+    @Test
     void aCopyNamesItsServerAndWhereAFreshOneCanStartWhenThatServerIsOffline() {
         EnvironmentCopy copy = service.copies(room).getFirst();
         assertThat(copy.server()).isEqualTo("proxmox2");
