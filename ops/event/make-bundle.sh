@@ -92,6 +92,12 @@ if $BUILD; then
     -t "${ours[0]}" "$SRC/amaterasu-rest"
   docker buildx build --load --target runtime-stage --build-arg GIT_SHA="$TAG" -t "${ours[1]}" "$SRC/amaterasu-web"
 fi
+# Player-service images built from ops/event/hub at pinned upstream commits (amaterasu-hub-NAME -> hub-NAME)
+for i in "${images[@]}"; do
+  [[ $i == amaterasu-hub-* ]] || continue
+  svc=${i#amaterasu-hub-}
+  docker image inspect "$i" >/dev/null 2>&1 || cfg --profile hub build -q "hub-${svc%%:*}"
+done
 for i in "${images[@]}"; do
   built "$i" && continue
   docker pull -q "$i" >/dev/null 2>&1 || docker image inspect "$i" >/dev/null 2>&1 \
