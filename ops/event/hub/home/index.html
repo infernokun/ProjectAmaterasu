@@ -74,20 +74,8 @@ section h2.label{margin:0 0 12px;font-size:12px;font-weight:600;letter-spacing:.
 .card .host{font-family:var(--mono);font-size:12px;color:var(--text-3);overflow-wrap:anywhere}
 .card .what{color:var(--text-2);font-size:13px}
 
-.basics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
-.basics article{padding:16px 18px;border-radius:10px;border:1px solid var(--border);background:var(--surface)}
-.basics h3{margin:0 0 6px;font-size:14px;font-weight:600;display:flex;gap:8px;align-items:baseline}
-.basics h3 span{font-family:var(--mono);font-size:12px;color:var(--accent)}
-.basics p,.basics li{color:var(--text-2);font-size:13.5px}
-.basics p{margin:0}
-.basics ul{margin:6px 0 0;padding-left:18px;display:grid;gap:3px}
-.states{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.state{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--surface-3);color:var(--text-2)}
-.state i{width:7px;height:7px;border-radius:50%;background:var(--c)}
 kbd,code{font-family:var(--mono);font-size:12.5px;background:var(--surface-3);border-radius:4px;padding:1px 5px}
 
-footer{border-top:1px solid var(--border);color:var(--text-3);font-size:12.5px}
-footer .wrap{padding-block:16px 28px;display:flex;flex-wrap:wrap;gap:8px 24px}
 
 @media (max-width:760px){.hero{grid-template-columns:minmax(0,1fr)}.start h1{font-size:22px}header .host{margin-left:0;width:100%}}
 </style>
@@ -103,7 +91,7 @@ footer .wrap{padding-block:16px 28px;display:flex;flex-wrap:wrap;gap:8px 24px}
 
 <main class="wrap">
   <div class="hero">
-    <a class="start" data-host="" href="/">
+    <a class="start" data-host="" href="/" target="_blank" rel="noopener">
       <div>
         <h1>Labs, challenges and the scoreboard live in Amaterasu</h1>
         <p>Sign in with the account staff gave you, join your team, and start a lab from its room. Everything below is here to help you work it.</p>
@@ -122,44 +110,8 @@ footer .wrap{padding-block:16px 28px;display:flex;flex-wrap:wrap;gap:8px 24px}
   </div>
 
   <div class="group" id="services"></div>
-
-  <section>
-    <h2 class="label">Lab basics</h2>
-    <div class="basics">
-      <article>
-        <h3><span>01</span>Start a lab</h3>
-        <p>Open a room in Amaterasu and press Start. Your team shares one copy of the lab. The lab page shows how to connect and which login to use.</p>
-        <div class="states">
-          <span class="state" style="--c:var(--ok)"><i></i>Running</span>
-          <span class="state" style="--c:var(--pause)"><i></i>Paused, resumes where it stopped</span>
-          <span class="state" style="--c:var(--text-3)"><i></i>Stopped, starts fresh next time</span>
-        </div>
-      </article>
-      <article>
-        <h3><span>02</span>Connect</h3>
-        <p>Use the terminal in the lab page, or the SSH command it shows from your Kali laptop. Windows machines open in the browser console. Security Onion labs give you an analyst login for the SOC.</p>
-      </article>
-      <article>
-        <h3><span>03</span>Answer and score</h3>
-        <p>Each lab asks questions. Submit answers in the room; points go to your team. Hints cost points, so try the cheat sheets first.</p>
-      </article>
-      <article>
-        <h3><span>04</span>Rules of the road</h3>
-        <ul>
-          <li>Stay inside your lab. The event servers and these services are off limits.</li>
-          <li>Don't share answers outside your team.</li>
-          <li>Stuck or something broken? Ask in <b>#help</b> on Chat.</li>
-        </ul>
-      </article>
-    </div>
-  </section>
 </main>
 
-<footer>
-  <div class="wrap">
-    <span>A certificate warning means this browser doesn't trust the event certificate yet. Event Kali laptops already do; on your own device, ask staff.</span>
-  </div>
-</footer>
 
 <script>
 // Every service is a name under the event domain: home.<domain> -> <name>.<domain>
@@ -185,7 +137,10 @@ const groups = [
   ]],
 ];
 document.getElementById('where').textContent = location.hostname;
-document.querySelector('[data-host]').href = 'https://' + domain + '/';
+// Amaterasu itself may sit outside the services' domain; nginx says where (/event.json)
+const start = document.querySelector('[data-host]');
+start.href = 'https://' + domain + '/';
+fetch('/event.json').then(r => r.json()).then(e => { if (e.amaterasu) start.href = 'https://' + e.amaterasu + '/'; }).catch(() => {});
 const root = document.getElementById('services');
 for (const [title, items] of groups) {
   const sec = document.createElement('section');
@@ -198,6 +153,8 @@ for (const [title, items] of groups) {
     const a = document.createElement('a');
     a.className = 'card';
     a.href = `https://${sub}.${domain}/`;
+    a.target = '_blank';
+    a.rel = 'noopener';
     a.innerHTML = '<div class="top"><span class="name"></span><span class="tag"></span></div><span class="host"></span><span class="what"></span>';
     a.querySelector('.name').textContent = name;
     const tag = a.querySelector('.tag');

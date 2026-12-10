@@ -1,0 +1,13 @@
+# The home page, plus /event.json: where Amaterasu itself is (it may sit outside the services' domain)
+server {
+    listen 80;
+    root /usr/share/nginx/html;
+    location = /event.json {
+        default_type application/json;
+        add_header Cache-Control "no-cache";
+        return 200 '{"amaterasu": "${AMATERASU_HOST}"}';
+    }
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}

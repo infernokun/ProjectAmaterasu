@@ -4,6 +4,7 @@
 #   hub.sh setup DIR           generate the HUB_* secrets, turn on hub + tls, start, configure the apps
 #   hub.sh configure DIR       configure the apps again (idempotent), without touching .env
 #   hub.sh kali DIR            write DIR/kali/: Firefox policies.json, the event root CA, install.sh
+#   hub.sh wiki DIR            load the cheat sheets (ops/event/hub/wiki) into the wiki again
 #
 # Secrets live in DIR/.env only (mode 600) and are never printed.
 set -euo pipefail
@@ -12,7 +13,7 @@ umask 027
 die() { echo "hub: $*" >&2; exit 1; }
 CMD=${1:-}
 DIR=${2:-}
-[ -n "$CMD" ] && [ -n "$DIR" ] || { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ -n "$CMD" ] && [ -n "$DIR" ] || { sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 DIR=$(cd "$DIR" && pwd)
 [ -f "$DIR/.env" ] || die "no $DIR/.env; install Amaterasu first"
 
@@ -96,6 +97,102 @@ SQL
   echo "wiki: ok"
 }
 
+# --- Cheat sheets: ops/event/hub/wiki/NN-book/{_book.md,NN-page.md} -> a "Cheat Sheets" shelf -------------
+# Official books carry the tag hub-sheet=<folder> (pages: <folder>/<file>), so a re-run updates them in place,
+# restores edits and removes what the repo no longer has. Players can read them but not change them.
+WIKI_API=http://127.0.0.1:8771/api
+wiki_token() {
+  secret HUB_WIKI_API_ID 16
+  secret HUB_WIKI_API_SECRET 24
+  local hash
+  hash=$(S="$(get_env HUB_WIKI_API_SECRET)" compose exec -T -e S hub-wiki php -r 'echo password_hash(getenv("S"), PASSWORD_BCRYPT);')
+  [ -n "$hash" ] || die "could not hash the wiki API secret"
+  compose exec -T -e MYSQL_PWD="$(get_env HUB_WIKI_DB_PASSWORD)" hub-wiki-db mariadb -u bookstack bookstack <<SQL
+DELETE FROM api_tokens WHERE name = 'hub-sheets';
+INSERT INTO api_tokens (name, token_id, secret, user_id, expires_at, created_at, updated_at)
+  SELECT 'hub-sheets', '$(get_env HUB_WIKI_API_ID)', '$hash', ru.user_id, '2099-12-31', NOW(), NOW()
+  FROM role_user ru JOIN roles r ON r.id = ru.role_id WHERE r.system_name = 'admin' ORDER BY ru.user_id LIMIT 1;
+SQL
+  WIKI_HDR=$(mktemp); chmod 600 "$WIKI_HDR"
+  printf 'Authorization: Token %s:%s\n' "$(get_env HUB_WIKI_API_ID)" "$(get_env HUB_WIKI_API_SECRET)" > "$WIKI_HDR"
+}
+wapi() { # METHOD PATH [JSON on stdin]
+  if [ "$1" = GET ] || [ "$1" = DELETE ]; then
+    curl -fsS -X "$1" -H @"$WIKI_HDR" "$WIKI_API/$2"
+  else
+    curl -fsS -X "$1" -H @"$WIKI_HDR" -H 'Content-Type: application/json' --data-binary @- "$WIKI_API/$2"
+  fi
+}
+wiki_tagged() { # book|page -> TSV of tag value and id
+  local n=1 out
+  while :; do
+    out=$(wapi GET "search?count=100&page=$n&query=$(jq -rn --arg t "$1" '"[hub-sheet] {type:\($t)}" | @uri')")
+    jq -r '.data[] | [(.tags[]? | select(.name == "hub-sheet") | .value), (.id | tostring)] | select(length == 2) | @tsv' <<<"$out"
+    [ "$(jq '.data | length' <<<"$out")" -eq 100 ] || break
+    n=$((n + 1))
+  done
+}
+wiki_lock() { # TYPE ID: everyone reads, only the Admin role changes
+  local admin
+  admin=$(wapi GET 'roles?count=100' | jq '[.data[] | select(.system_name == "admin" or .display_name == "Admin")][0].id')
+  jq -n --argjson a "$admin" '{role_permissions: [{role_id: $a, view: true, create: true, update: true, delete: true}],
+      fallback_permissions: {inheriting: false, view: true, create: false, update: false, delete: false}}' \
+    | wapi PUT "content-permissions/$1/$2" >/dev/null
+}
+load_wiki() {
+  local src=$DIR/ops/event/hub/wiki
+  [ -d "$src" ] || { echo "wiki: no $src, skipped"; return 0; }
+  wiki_token
+  trap 'rm -f "$WIKI_HDR"' RETURN
+  local books pages shelf ids=() made=0 changed=0 removed=0 f folder name desc id tag body cur prio cmp
+  books=$(wiki_tagged book); pages=$(wiki_tagged page)
+  declare -A keep_b=() keep_p=()
+  for folder in "$src"/[0-9]*/; do
+    folder=$(basename "$folder")
+    [ -f "$src/$folder/_book.md" ] || continue
+    name=$(sed -n '1s/^# //p' "$src/$folder/_book.md")
+    desc=$(sed -n '3p' "$src/$folder/_book.md")
+    id=$(awk -F'\t' -v t="$folder" '$1 == t { print $2 }' <<<"$books")
+    body=$(jq -n --arg n "$name" --arg d "$desc" --arg t "$folder" '{name: $n, description: $d, tags: [{name: "hub-sheet", value: $t}]}')
+    if [ -z "$id" ]; then id=$(wapi POST books <<<"$body" | jq .id); made=$((made + 1)); else wapi PUT "books/$id" <<<"$body" >/dev/null; fi
+    wiki_lock book "$id"
+    keep_b[$id]=1; ids+=("$id")
+    prio=0
+    for f in "$src/$folder"/[0-9]*.md; do
+      [ -f "$f" ] || continue
+      prio=$((prio + 1))
+      tag="$folder/$(basename "$f")"
+      name=$(sed -n '1s/^# //p' "$f")
+      id=$(awk -F'\t' -v t="$tag" '$1 == t { print $2 }' <<<"$pages")
+      body=$(jq -n --arg n "$name" --rawfile m <(sed '1{/^# /d}' "$f" | sed '1{/^$/d}') --arg t "$tag" --argjson b "${ids[-1]}" --argjson p "$prio" \
+        '{book_id: $b, name: $n, markdown: $m, priority: $p, tags: [{name: "hub-sheet", value: $t}]}')
+      if [ -z "$id" ]; then
+        id=$(wapi POST pages <<<"$body" | jq .id); made=$((made + 1))
+      else
+        # BookStack trims the trailing newline
+        cmp='{n: .name, m: (.markdown | sub("\\s+$"; "")), b: .book_id, p: .priority}'
+        cur=$(wapi GET "pages/$id" | jq -c "$cmp")
+        if [ "$cur" != "$(jq -c "$cmp" <<<"$body")" ]; then
+          wapi PUT "pages/$id" <<<"$body" >/dev/null; changed=$((changed + 1))
+        fi
+      fi
+      keep_p[$id]=1
+    done
+  done
+  while IFS=$'\t' read -r tag id; do
+    [ -n "$id" ] && [ -z "${keep_p[$id]:-}" ] && { wapi DELETE "pages/$id" >/dev/null; removed=$((removed + 1)); }
+  done <<<"$pages"
+  while IFS=$'\t' read -r tag id; do
+    [ -n "$id" ] && [ -z "${keep_b[$id]:-}" ] && { wapi DELETE "books/$id" >/dev/null; removed=$((removed + 1)); }
+  done <<<"$books"
+  shelf=$(wapi GET 'shelves?count=100' | jq -r '.data[] | select(.slug == "cheat-sheets") | .id' | head -1)
+  body=$(jq -n --argjson b "$(printf '%s\n' "${ids[@]}" | jq -s .)" \
+    '{name: "Cheat Sheets", description: "The official sheets for the labs. Search finds any command or term.", books: $b}')
+  if [ -z "$shelf" ]; then shelf=$(wapi POST shelves <<<"$body" | jq .id); else wapi PUT "shelves/$shelf" <<<"$body" >/dev/null; fi
+  wiki_lock bookshelf "$shelf"
+  echo "wiki: cheat sheets loaded (${#ids[@]} books; $made new, $changed updated, $removed removed)"
+}
+
 # --- Nextcloud ----------------------------------------------------------------------------------------
 occ() { compose exec -T -u www-data hub-files php occ "$@"; }
 setup_files() {
@@ -104,6 +201,8 @@ setup_files() {
   occ config:system:set appstoreenabled --value=false --type=boolean >/dev/null
   occ config:system:set skeletondirectory --value='' >/dev/null
   occ config:system:set has_internet_connection --value=false --type=boolean >/dev/null
+  # Set at install only; follows HUB_DOMAIN when it changes
+  occ config:system:set trusted_domains 1 --value="files.$(domain)" >/dev/null
   local c b
   c=$(occ ldap:show-config --output=json | jq -r 'keys[0] // empty')
   [ -n "$c" ] || c=$(occ ldap:create-empty-config | sed -n "s/.*configID '\{0,1\}\([a-z0-9]*\).*/\1/p")
@@ -174,6 +273,7 @@ setup_status() {
 configure() {
   setup_ldap
   setup_wiki
+  load_wiki
   setup_files
   setup_chat
   setup_status
@@ -211,14 +311,23 @@ case $CMD in
     configure
     ;;
   configure) configure ;;
+  wiki) load_wiki ;;
   kali)
     out=$DIR/kali
     mkdir -p "$out"
     compose cp amaterasu-tls:/data/caddy/pki/authorities/local/root.crt "$out/amaterasu-root.crt" >/dev/null 2>&1 \
       || die "no root certificate yet; is the tls profile running?"
     d=$(domain)
-    jq -n --arg d "$d" '{policies: {
-        Homepage: {URL: "https://home.\($d)/", Locked: false, StartPage: "homepage"},
+    folder=$(get_env HUB_BOOKMARKS_FOLDER); folder=${folder:-Event}
+    home="https://home.$d/"
+    # The bookmarks both browsers get, in a folder on the toolbar
+    jq -n --arg d "$d" --arg ev "$(get_env EVENT_HOSTNAME)" --arg f "$folder" '[{toplevel_name: $f}] + ([
+        ["Event Hub", "home"], ["Amaterasu", ""], ["Chat", "chat"], ["Files", "files"], ["Pad", "pad"],
+        ["Cheat sheets", "wiki"], ["CyberChef", "cyberchef"], ["IT-Tools", "tools"], ["DevDocs", "devdocs"],
+        ["GTFOBins", "gtfobins"], ["LOLBAS", "lolbas"], ["Draw", "draw"], ["Paste", "paste"], ["Status", "status"]
+      ] | map({name: .[0], url: ("https://" + (if .[1] == "" then $ev else .[1] + "." + $d end) + "/")}))' > "$out/.bookmarks.json"
+    jq -n --arg h "$home" --slurpfile m "$out/.bookmarks.json" '{policies: {
+        Homepage: {URL: $h, Locked: false, StartPage: "homepage"},
         DisplayBookmarksToolbar: "always",
         NoDefaultBookmarks: true,
         DNSOverHTTPS: {Enabled: false, Locked: true},
@@ -227,15 +336,18 @@ case $CMD in
         OverrideFirstRunPage: "",
         OverridePostUpdatePage: "",
         Certificates: {ImportEnterpriseRoots: true, Install: ["/usr/local/share/ca-certificates/amaterasu-root.crt"]},
-        ManagedBookmarks: ([{toplevel_name: "Event"}] + ([
-          ["Event Hub", "home"], ["Amaterasu", ""], ["Chat", "chat"], ["Files", "files"], ["Pad", "pad"],
-          ["Cheat sheets", "wiki"], ["CyberChef", "cyberchef"], ["IT-Tools", "tools"], ["DevDocs", "devdocs"],
-          ["GTFOBins", "gtfobins"], ["LOLBAS", "lolbas"], ["Draw", "draw"], ["Paste", "paste"], ["Status", "status"]
-        ] | map({name: .[0], url: ("https://" + (if .[1] == "" then $d else .[1] + "." + $d end) + "/")})))
+        ManagedBookmarks: $m[0]
       }}' > "$out/policies.json"
+    jq -n --arg h "$home" --slurpfile m "$out/.bookmarks.json" '{
+        HomepageLocation: $h, HomepageIsNewTabPage: false, ShowHomeButton: true,
+        RestoreOnStartup: 4, RestoreOnStartupURLs: [$h], NewTabPageLocation: $h,
+        BookmarkBarEnabled: true, ManagedBookmarks: $m[0],
+        DnsOverHttpsMode: "off", DefaultBrowserSettingEnabled: false, MetricsReportingEnabled: false
+      }' > "$out/chromium.json"
+    rm -f "$out/.bookmarks.json"
     cat > "$out/install.sh" <<'EOF'
 #!/bin/sh
-# Run as root on each Kali laptop, from this folder: trusts the event CA system-wide and in Firefox.
+# Run as root on each Kali laptop, from this folder: trusts the event CA, and sets Firefox's and Chromium's home page and bookmarks.
 set -eu
 cd "$(dirname "$0")"
 install -m 644 amaterasu-root.crt /usr/local/share/ca-certificates/amaterasu-root.crt
@@ -243,10 +355,23 @@ update-ca-certificates >/dev/null
 install -d /etc/firefox/policies /usr/lib/firefox-esr/distribution
 install -m 644 policies.json /etc/firefox/policies/policies.json
 install -m 644 policies.json /usr/lib/firefox-esr/distribution/policies.json
-echo "done: restart Firefox"
+# Chromium: home page and bookmarks by policy; its CA trust is each user's NSS database
+install -d /etc/chromium/policies/managed
+install -m 644 chromium.json /etc/chromium/policies/managed/event.json
+if command -v certutil >/dev/null; then
+  for h in /root /home/*; do
+    [ -d "$h" ] || continue
+    u=$(stat -c %U "$h")
+    su -s /bin/sh "$u" -c "mkdir -p '$h/.pki/nssdb' && { [ -f '$h/.pki/nssdb/cert9.db' ] || certutil -d 'sql:$h/.pki/nssdb' -N --empty-password; } \
+      && certutil -d 'sql:$h/.pki/nssdb' -A -t C,, -n 'Event CA' -i '$PWD/amaterasu-root.crt'" || echo "chromium CA: skipped $h"
+  done
+else
+  echo "certutil (libnss3-tools) is missing: Chromium won't trust the event CA until it is installed and this runs again"
+fi
+echo "done: restart Firefox and Chromium"
 EOF
     chmod 755 "$out/install.sh"
-    chmod 644 "$out/policies.json" "$out/amaterasu-root.crt"
+    chmod 644 "$out/policies.json" "$out/chromium.json" "$out/amaterasu-root.crt"
     echo "wrote $out (copy it to each Kali laptop and run: sudo sh install.sh)"
     openssl x509 -in "$out/amaterasu-root.crt" -noout -fingerprint -sha256
     ;;

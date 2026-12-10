@@ -150,7 +150,7 @@ services:
     depends_on:
       - amaterasu-web
 
-  # dns: answers EVENT_HOSTNAME with EVENT_ADDRESS and ADMIN_HOSTNAME with ADMIN_ADDRESS. Everything
+  # dns: answers EVENT_HOSTNAME and the hub service names with EVENT_ADDRESS, ADMIN_HOSTNAME with ADMIN_ADDRESS. Everything
   # else is NXDOMAIN (no internet), or forwarded to DNS_UPSTREAM if set. Binds only DNS_BIND, so it
   # leaves systemd-resolved (127.0.0.53) alone.
   amaterasu-dns:
@@ -167,6 +167,8 @@ services:
       - --server=${DNS_UPSTREAM:-/#/}
       - --address=/${EVENT_HOSTNAME:-ctf.internal}/${EVENT_ADDRESS:-127.0.0.1}
       - --address=/${ADMIN_HOSTNAME:-admin.ctf.internal}/${ADMIN_ADDRESS:-${EVENT_ADDRESS:-127.0.0.1}}
+      # The player services (hub profile), which may sit outside EVENT_HOSTNAME (HUB_DOMAIN)
+      - --address=/home.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/wiki.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/files.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/chat.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/pad.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/cyberchef.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/tools.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/devdocs.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/gtfobins.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/lolbas.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/draw.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/paste.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/status.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}/${EVENT_ADDRESS:-127.0.0.1}
       # NXDOMAIN here turns off Firefox's automatic DNS over HTTPS
       - --address=/use-application-dns.net/
     ports:
@@ -200,10 +202,13 @@ services:
     profiles: ["hub"]
     restart: always
     mem_limit: 32m
+    environment:
+      AMATERASU_HOST: "${EVENT_HOSTNAME:-ctf.internal}"
     ports:
       - "127.0.0.1:8770:80"
     volumes:
       - ./ops/event/hub/home:/usr/share/nginx/html:ro
+      - ./ops/event/hub/home-conf:/etc/nginx/templates:ro
 
   hub-db:
     image: postgres:17.11
@@ -255,6 +260,8 @@ services:
       LDAP_USER_TO_GROUPS: "true"
       LDAP_GROUP_ATTRIBUTE: memberOf
       LDAP_REMOVE_FROM_GROUPS: "false"
+      # In the database so hub-guard can end a disabled player's sessions
+      SESSION_DRIVER: database
     ports:
       - "127.0.0.1:8771:80"
     volumes:
@@ -262,6 +269,26 @@ services:
     depends_on:
       hub-wiki-db:
         condition: service_healthy
+
+  # Ends the sessions of players Amaterasu disables or deletes, and makes event-staff chat admins
+  hub-guard:
+    image: amaterasu-hub-guard:1
+    build: ./ops/event/hub/guard
+    profiles: ["hub"]
+    restart: always
+    mem_limit: 64m
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      GUARD_INTERVAL: "${HUB_GUARD_INTERVAL:-20}"
+      HUB_LDAP_BIND_PASSWORD: "${HUB_LDAP_BIND_PASSWORD:-}"
+      HUB_WIKI_DB_PASSWORD: "${HUB_WIKI_DB_PASSWORD:-}"
+      HUB_HEDGEDOC_DB_PASSWORD: "${HUB_HEDGEDOC_DB_PASSWORD:-}"
+      HUB_CHAT_ADMIN_PASSWORD: "${HUB_CHAT_ADMIN_PASSWORD:-}"
+      HUB_NEXTCLOUD_DB_PASSWORD: "${HUB_NEXTCLOUD_DB_PASSWORD:-}"
+    depends_on:
+      - hub-ldap
 
   hub-wiki-db:
     image: mariadb:11.8.10
@@ -326,6 +353,7 @@ services:
       ADMIN_NAME: Hub Admin
       ADMIN_EMAIL: "hub-admin@${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}"
       ADMIN_PASS: "${HUB_CHAT_ADMIN_PASSWORD:-}"
+      OVERWRITE_SETTING_Site_Url: "https://chat.${HUB_DOMAIN:-${EVENT_HOSTNAME:-ctf.internal}}"
       OVERWRITE_SETTING_Show_Setup_Wizard: completed
       OVERWRITE_SETTING_Accounts_RegistrationForm: Disabled
       OVERWRITE_SETTING_Accounts_PasswordReset: "false"

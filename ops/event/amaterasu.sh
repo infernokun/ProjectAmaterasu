@@ -6,7 +6,7 @@
 #                               [--admin-hostname NAME] [--tls] [--dns]
 #   amaterasu.sh upgrade BUNDLE [--dir DIR]
 #   amaterasu.sh status|backup-now|tls-root|reset-admin-password [--dir DIR]
-#   amaterasu.sh hub-setup|hub-configure|kali [--dir DIR]   player services, see ops/event/hub/README.md
+#   amaterasu.sh hub-setup|hub-configure|hub-wiki|kali [--dir DIR]   player services, see ops/event/hub/README.md
 #
 # BUNDLE is amaterasu-<sha>.tar.gz, checked against its .sha256 when that is next to it. DIR (default
 # ~/amaterasu, or AMATERASU_DIR) holds .env, backups/ and deploys.log. Never prints .env's secrets,
@@ -359,7 +359,7 @@ EOF
     ;;
 
   -h|--help|help) usage ;;
-  hub-setup|hub-configure|kali)
+  hub-setup|hub-configure|hub-wiki|kali)
     [ -f "$DIR/.env" ] || die "$DIR/.env not found; run install first"
     sub=${CMD#hub-}
     exec bash "$DIR/ops/event/hub/hub.sh" "$sub" "$DIR"
