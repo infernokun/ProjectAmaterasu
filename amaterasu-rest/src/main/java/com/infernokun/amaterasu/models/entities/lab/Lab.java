@@ -58,6 +58,12 @@ public class Lab extends StoredObject {
     /** Extends per run, reset when a copy starts fresh. */
     private Integer maxExtensions;
 
+    /**
+     * A dataset on the Security Onion node (amaterasu-so-agent) that is loaded while a lab using this environment
+     * runs or is paused, and removed when it stops; null for none.
+     */
+    private String securityOnionDataset;
+
     public String toJsonString() throws JsonProcessingException {
         ObjectMapper objectMapper = new ObjectMapper();
         return objectMapper.writeValueAsString(this);

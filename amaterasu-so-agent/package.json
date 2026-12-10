@@ -1,0 +1,10 @@
+{
+  "name": "amaterasu-so-agent",
+  "version": "0.1.0",
+  "description": "Loads and unloads Amaterasu lab datasets on a Security Onion node",
+  "scripts": {
+    "start": "python3 main.py",
+    "test": "python3 -m unittest discover -s tests -t .",
+    "package": "mkdir -p dist && printf 'GIT_SHA=%s\\n' $(git rev-parse --short HEAD) > deploy/revision && tar -czf dist/${npm_package_name}-${npm_package_version}.tar.gz --transform \"s,^,${npm_package_name}-${npm_package_version}/,\" install.sh main.py package.json README.md API.md soagent/*.py helper deploy && rm deploy/revision && echo dist/${npm_package_name}-${npm_package_version}.tar.gz"
+  }
+}

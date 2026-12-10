@@ -175,7 +175,8 @@ public class SearchService {
                 .map(server -> {
                     LabStatus status = server.getRemoteServerStats() != null ? server.getRemoteServerStats().getStatus() : null;
                     return new Hit(Type.SERVER, server.getId(), server.getName(),
-                            join(server.getServerType() == ServerType.PROXMOX ? "Proxmox node" : "Docker host",
+                            join(server.getServerType() == ServerType.PROXMOX ? "Proxmox node"
+                                    : server.getServerType() == ServerType.SECURITY_ONION ? "Security Onion" : "Docker host",
                                     server.getIpAddress()),
                             null, status != null ? status.name() : null);
                 })

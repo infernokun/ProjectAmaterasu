@@ -80,10 +80,10 @@ export function osLine(server: Server): string {
 }
 
 export function serverTypeLabel(type: ServerType): string {
-  return type === ServerType.PROXMOX ? 'Proxmox node' : 'Docker host';
+  return type === ServerType.PROXMOX ? 'Proxmox node' : type === ServerType.SECURITY_ONION ? 'Security Onion' : 'Docker host';
 }
 
-/** "Docker host · agent", "Docker host · SSH" or "Proxmox node". */
+/** "Docker host · agent", "Docker host · SSH", "Proxmox node" or "Security Onion". */
 export function serverKindLabel(server: Pick<Server, 'serverType' | 'dockerConnection'>): string {
   if (server.serverType !== ServerType.DOCKER_HOST) {
     return serverTypeLabel(server.serverType);
@@ -91,9 +91,16 @@ export function serverKindLabel(server: Pick<Server, 'serverType' | 'dockerConne
   return server.dockerConnection === 'AGENT' ? 'Docker host · agent' : 'Docker host · SSH';
 }
 
-/** "Agent 0.1.0 · Docker 29.9.2 · Compose 5.7.1", from an agent host's last check; empty otherwise. */
+/**
+ * "Agent 0.1.0 · Docker 29.9.2 · Compose 5.7.1" from an agent host's last check, or "Agent 0.1.0 · Security Onion 3.4.0"
+ * from a Security Onion node's; empty otherwise.
+ */
 export function agentLine(server: Server): string {
   const stats = server.stats;
+  if (stats && server.serverType === ServerType.SECURITY_ONION) {
+    return [stats.agentVersion && `Agent ${stats.agentVersion}`, stats.osVersion && `Security Onion ${stats.osVersion}`]
+      .filter(Boolean).join(' · ');
+  }
   if (server.dockerConnection !== 'AGENT' || !stats) {
     return '';
   }

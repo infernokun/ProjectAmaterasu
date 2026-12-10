@@ -8,6 +8,7 @@ import { RequestState, initialRequestState } from '../../../core/stores/request-
 import { toDate } from '../../../core/time';
 import { ServerHealth, serverHealth } from './server-health';
 import { LabStatus } from '../../../enums/lab-status.enum';
+import { ServerType } from '../../../enums/server-type.enum';
 import { Deployment, DockerImage, NewServer, Server, ServerCheck, ServerEdit, ServerSettings, ServersService } from './servers.service';
 import { MatrixRow, ServerAvailability, matrix } from './availability';
 
@@ -42,6 +43,8 @@ export const ServersStore = signalStore(
   withState<ServersState>({ servers: [], deployments: [], selectedId: null, loadedAt: null, checking: null,
     availability: null, availabilityError: null, imagesFor: null, images: null, imagesError: null, ...initialRequestState }),
   withComputed(({ servers, deployments, selectedId, status, availability }) => {
+    // Security Onion nodes run no environments, so they have no place in what runs where
+    const placements = computed(() => (availability() ?? []).filter(entry => entry.serverType !== ServerType.SECURITY_ONION));
     const cards = computed<ServerCard[]>(() => servers()
       .map(server => ({
         server,
@@ -49,7 +52,7 @@ export const ServersStore = signalStore(
         deployments: deployments().filter(d => d.serverId === server.id && isDeployed(d.status)),
         labs: deployments().filter(d => d.serverId === server.id && d.status !== LabStatus.DELETED)
           .sort((a, b) => Number(isDeployed(b.status)) - Number(isDeployed(a.status)) || a.teamName.localeCompare(b.teamName)),
-        availability: availability()?.find(entry => entry.serverId === server.id) ?? null,
+        availability: placements().find(entry => entry.serverId === server.id) ?? null,
       }))
       .sort((a, b) => a.server.name.localeCompare(b.server.name)));
     return {
@@ -61,7 +64,7 @@ export const ServersStore = signalStore(
         .filter((entry): entry is ServerAvailability => entry !== null)),
       matrix: computed<MatrixRow[]>(() => {
         const order = cards().map(card => card.server.id);
-        const byCard = (availability() ?? []).slice().sort((a, b) => order.indexOf(a.serverId) - order.indexOf(b.serverId));
+        const byCard = placements().slice().sort((a, b) => order.indexOf(a.serverId) - order.indexOf(b.serverId));
         return matrix(byCard);
       }),
       selected: computed<ServerCard | null>(() => cards().find(card => card.server.id === selectedId()) ?? cards()[0] ?? null),

@@ -75,6 +75,7 @@ public class LabEnvironmentService {
     private final PlayerCopyLine line;
     private final CopyLaunches launches;
     private final LabRunJobs jobs;
+    private final SecurityOnionDatasets securityOnion;
 
     /** One copy of a lab's environment: the shared one, a team's, the old solo copy, or a player's own. */
     record Copy(String target, Team team, boolean solo, User player, Optional<LabTracker> tracker) {
@@ -230,7 +231,7 @@ public class LabEnvironmentService {
                 .toList();
         return new LabRunView(room.runState(), room.getLabStateAt(), room.getLabStateBy(), room.runsOnSchedule(),
                 room.getOpensAt(), room.getClosesAt(), room.prepareLead(), roster.isEmpty() ? null : roster,
-                jobs.progress(room.getId()), new LabRunView.Choices(teams, players));
+                jobs.progress(room.getId()), new LabRunView.Choices(teams, players), securityOnion.status(room));
     }
 
     /** The saved roster; empty when none. */

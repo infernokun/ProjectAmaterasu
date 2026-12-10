@@ -18,6 +18,8 @@ public class LabRequest {
     private List<Integer> vms = new ArrayList<>();
     /** When set, replaces all four limits; a null or 0 limit is off. Left out, an edit keeps them. */
     private CopyLifetime copyLifetime;
+    /** The Security Onion dataset; left out keeps it, blank removes it. */
+    private String securityOnionDataset;
 
     /** How long copies run: the lifetime, the idle pause, and Extend's step and limit. */
     public record CopyLifetime(Integer lifetimeMinutes, Integer idlePauseMinutes, Integer extendMinutes,

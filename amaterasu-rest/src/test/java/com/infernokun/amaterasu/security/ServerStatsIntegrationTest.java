@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.alt.AgentDockerClient;
+import com.infernokun.amaterasu.services.alt.SecurityOnionClient;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.alt.RemoteCommandService;
 import com.infernokun.amaterasu.services.cron.RemoteStatsService;
@@ -62,7 +63,7 @@ class ServerStatsIntegrationTest extends IntegrationSupport {
     private RemoteStatsService checker(RemoteServerStatsRepository repository, ProxmoxService proxmox,
                                        AgentDockerClient agent) {
         return new RemoteStatsService(remoteServerService, remoteServerStatsService, remoteCommandService, repository,
-                objectMapper, amaterasuConfig, proxmox, agent);
+                objectMapper, amaterasuConfig, proxmox, agent, org.mockito.Mockito.mock(SecurityOnionClient.class));
     }
 
     private static RemoteServerStats reported(org.mockito.invocation.InvocationOnMock call) {

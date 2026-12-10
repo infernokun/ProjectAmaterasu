@@ -90,6 +90,18 @@ describe('serverHealth', () => {
     expect(imageSize(null)).toBe('');
   });
 
+  it('reads a Security Onion node and what its agent reported', () => {
+    const raw = { id: 'so1', name: 'so-main', serverType: ServerType.SECURITY_ONION, port: 9443, dockerConnection: 'AGENT',
+      remoteServerStats: { status: LabStatus.ACTIVE, totalRam: 30.9, cpu: 8, uptime: 3 * 86400, osName: 'Security Onion',
+        osVersion: '3.4.0', agentVersion: '0.1.0', tlsFingerprint: 'AB:CD' } };
+    const so = toServer(raw);
+    expect(so.dockerConnection).toBeNull();
+    expect(serverKindLabel(so)).toBe('Security Onion');
+    expect(agentLine(so)).toBe('Agent 0.1.0 · Security Onion 3.4.0');
+    expect(osLine(so)).toBe('Security Onion 3.4.0 · up 3 days');
+    expect(osLine(toServer({ ...raw, remoteServerStats: null }))).toBe('Security Onion');
+  });
+
   it('formats sizes and uptime', () => {
     expect(usage(1100, 4000)).toBe('1.1 of 4 TB');
     expect(usage(29.4, 32)).toBe('29 of 32 GB');
@@ -104,7 +116,7 @@ describe('ServersStore', () => {
 
   beforeEach(() => {
     api = jasmine.createSpyObj<ServersService>('ServersService', ['servers', 'deployments', 'validate', 'add', 'check', 'delete', 'images',
-      'settings', 'validateEdit', 'update', 'moveLab', 'setNewLabs']);
+      'settings', 'validateEdit', 'update', 'moveLab', 'setNewLabs', 'availability']);
     api.servers.and.returnValue(of([server('dock-02'), server('dock-01')]));
     api.deployments.and.returnValue(of([
       { id: 'a', labName: 'Web', labType: null, teamId: 't1', teamName: 'Red Fox', status: LabStatus.ACTIVE, serverId: 'dock-01', units: '4 containers', updatedAt: null },
@@ -135,6 +147,23 @@ describe('ServersStore', () => {
     expect(store.selected()?.server.id).toBe('dock-01');
     store.select('dock-02');
     expect(store.selected()?.deployments.map(d => d.id)).toEqual(['c']);
+  });
+
+  it('leaves Security Onion nodes out of what runs where', () => {
+    api.servers.and.returnValue(of([server('dock-01'), server('so-main', { serverType: ServerType.SECURITY_ONION, dockerConnection: null })]));
+    const env = { labId: 'l1', labName: 'Web', labType: 'DOCKER_COMPOSE', published: true, templates: [], missing: [], note: null };
+    api.availability.and.returnValue(of([
+      { serverId: 'dock-01', serverName: 'dock-01', serverType: 'DOCKER_HOST', online: true, noNewLabs: false, problem: null,
+        environments: [{ ...env, fit: 'READY' as const }] },
+      { serverId: 'so-main', serverName: 'so-main', serverType: 'SECURITY_ONION', online: true, noNewLabs: false, problem: null,
+        environments: [{ ...env, fit: 'WRONG_TYPE' as const }] },
+    ]));
+    const store = TestBed.inject(ServersStore);
+    store.load();
+    store.loadAvailability();
+    expect(store.matrixServers().map(entry => entry.serverId)).toEqual(['dock-01']);
+    expect(store.matrix()[0].cells.map(cell => cell.serverId)).toEqual(['dock-01']);
+    expect(store.cards().find(card => card.server.id === 'so-main')?.availability).toBeNull();
   });
 
   it('checks and removes servers', async () => {

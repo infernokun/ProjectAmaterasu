@@ -9,6 +9,7 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.alt.AgentDockerClient;
+import com.infernokun.amaterasu.services.alt.SecurityOnionClient;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
 import com.infernokun.amaterasu.services.alt.RemoteCommandService;
@@ -44,6 +45,7 @@ public class RemoteStatsService extends BaseService {
     private final AmaterasuConfig amaterasuConfig;
     private final ProxmoxService proxmoxService;
     private final AgentDockerClient agentDockerClient;
+    private final SecurityOnionClient securityOnionClient;
     private String scriptContentBase64;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
@@ -52,7 +54,8 @@ public class RemoteStatsService extends BaseService {
             RemoteCommandService remoteCommandService,
             RemoteServerStatsRepository remoteServerStatsRepository,
             ObjectMapper objectMapper,
-            AmaterasuConfig amaterasuConfig, ProxmoxService proxmoxService, AgentDockerClient agentDockerClient) {
+            AmaterasuConfig amaterasuConfig, ProxmoxService proxmoxService, AgentDockerClient agentDockerClient,
+            SecurityOnionClient securityOnionClient) {
         this.remoteServerService = remoteServerService;
         this.remoteServerStatsService = remoteServerStatsService;
         this.remoteCommandService = remoteCommandService;
@@ -61,6 +64,7 @@ public class RemoteStatsService extends BaseService {
         this.amaterasuConfig = amaterasuConfig;
         this.proxmoxService = proxmoxService;
         this.agentDockerClient = agentDockerClient;
+        this.securityOnionClient = securityOnionClient;
     }
 
     @PostConstruct
@@ -103,6 +107,7 @@ public class RemoteStatsService extends BaseService {
                     }
                 }
                 case PROXMOX -> applyFreshStats(server, proxmoxService.nodeStats(server));
+                case SECURITY_ONION -> applyFreshStats(server, securityOnionClient.nodeStats(server));
                 default -> LOGGER.error("Unsupported server type: {}", server.getServerType());
             }
         } catch (Exception e) {

@@ -1,18 +1,20 @@
 {
   "name": "amaterasu",
   "version": "0.0.0",
-  "description": "Monorepo for ProjectAmaterasu: web, REST API and Proxmox tooling",
+  "description": "Monorepo for ProjectAmaterasu: web, REST API, Proxmox tooling and the Docker and Security Onion agents",
   "scripts": {
     "start:web": "cd amaterasu-web && pnpm start",
     "start:rest": "cd amaterasu-rest && ./gradlew bootRun",
     "start:mock": "cd amaterasu-proxmox && uv run --no-project python mock/server.py",
     "start:agent": "cd amaterasu-docker-agent && uv run --no-project python main.py",
+    "start:so-agent": "cd amaterasu-so-agent && python3 main.py",
 
     "build:web": "cd amaterasu-web && pnpm run build:prod",
     "build:rest": "cd amaterasu-rest && ./gradlew build --no-daemon -x test",
 
     "test:web": "cd amaterasu-web && pnpm exec ng test --watch=false --browsers=ChromeHeadlessCI",
     "test:rest": "cd amaterasu-rest && ./gradlew test",
+    "test:so-agent": "cd amaterasu-so-agent && npm test",
     "lint:python": "uvx ruff check .",
 
     "deps:lock": "for r in amaterasu-proxmox/requirements amaterasu-proxmox/mock/requirements amaterasu-populate/requirements amaterasu-docker-agent/requirements requirements-dev; do uv pip compile --quiet --universal --generate-hashes --python-version 3.14 $r.in -o $r.txt; done",
@@ -20,6 +22,7 @@
 
     "docker:build-web": "cd amaterasu-web && npm run docker:build",
     "docker:build-rest": "cd amaterasu-rest && npm run docker:build",
+    "package:so-agent": "cd amaterasu-so-agent && npm run package",
 
     "push:git": "git push gitlab main && git push github main"
   },

@@ -196,6 +196,10 @@ describe('Proxmox connection tests', () => {
       button(el(), 'Docker host over SSH').click();
       fixture.detectChanges();
       expect(link.getAttribute('href')).toBe('/admin/servers/guide/docker');
+      button(el(), 'Security Onion').click();
+      fixture.detectChanges();
+      expect(link.getAttribute('href')).toBe('/admin/servers/guide/security-onion');
+      expect(link.textContent).toContain('Security Onion node');
     });
 
     it('asks for the full token format', () => {
@@ -294,6 +298,79 @@ describe('Docker agent hosts', () => {
     await fixture.whenStable();
     fixture.detectChanges();
     expect(data.validate).toHaveBeenCalledWith({ name: 'lab-1', ipAddress: '192.168.10.12', port: 8443, apiToken: undefined });
+    button(el, 'Save changes').click();
+    await fixture.whenStable();
+    expect(data.save).toHaveBeenCalled();
+  });
+});
+
+describe('Security Onion nodes', () => {
+  const providers = (data: unknown) => [provideRouter([]), { provide: MAT_DIALOG_DATA, useValue: data },
+    { provide: MatDialogRef, useValue: jasmine.createSpyObj('ref', ['close']) }];
+
+  it('adds a node by its agent address, port 9443 and token', async () => {
+    const data: AddServerData = {
+      validate: jasmine.createSpy('validate').and.resolveTo({ connected: true }),
+      add: jasmine.createSpy('add').and.resolveTo(undefined),
+    };
+    TestBed.configureTestingModule({ imports: [AddServerDialogComponent], providers: providers(data) });
+    const fixture = TestBed.createComponent(AddServerDialogComponent);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    button(el, 'Security Onion').click();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Agent port');
+    expect(el.textContent).toContain('/etc/amaterasu-so-agent/token');
+    expect(el.textContent).not.toContain('Username');
+    expect(el.textContent).not.toContain('Node name');
+    expect(el.querySelector<HTMLInputElement>('input[type=number]')!.value).toBe('9443');
+    expect(el.querySelector<HTMLInputElement>('input[type=password]')).not.toBeNull();
+    type(el, 'Name', 'so-main');
+    type(el, 'Address', '192.168.10.15');
+    fixture.detectChanges();
+    expect(button(el, 'Test connection').disabled).toBeTrue();
+    type(el, 'API token', 'so-token');
+    fixture.detectChanges();
+
+    button(el, 'Test connection').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(data.validate).toHaveBeenCalledWith({ serverType: ServerType.SECURITY_ONION, name: 'so-main', ipAddress: '192.168.10.15',
+      port: 9443, apiToken: 'so-token' });
+    expect(el.textContent).toContain('The agent accepted the token and Elasticsearch answers.');
+    button(el, 'Add server').click();
+    await fixture.whenStable();
+    expect(data.add).toHaveBeenCalledWith(jasmine.objectContaining({ serverType: ServerType.SECURITY_ONION, apiToken: 'so-token' }));
+  });
+
+  it('edits a node like an agent host: port and an optional new token', async () => {
+    const so: ServerSettings = {
+      id: 'so1', name: 'so-main', serverType: ServerType.SECURITY_ONION, ipAddress: '192.168.10.15', port: 9443,
+      username: null, nodeName: null, hasPassword: false, hasApiToken: true, dockerConnection: null,
+    };
+    const data: EditServerData = {
+      settings: so, otherNames: [],
+      validate: jasmine.createSpy('validate').and.resolveTo({ connected: true }),
+      save: jasmine.createSpy('save').and.resolveTo(undefined),
+    };
+    TestBed.configureTestingModule({ imports: [EditServerDialogComponent], providers: providers(data) });
+    const fixture = TestBed.createComponent(EditServerDialogComponent);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Security Onion node through the Amaterasu agent');
+    expect(el.textContent).toContain('Agent port');
+    expect(el.textContent).toContain('/etc/amaterasu-so-agent/token');
+    expect(el.textContent).not.toContain('Username');
+    expect(el.textContent).not.toContain('Node name');
+    expect(el.querySelector<HTMLInputElement>('input[type=password]')!.placeholder).toBe('Leave empty to keep the stored token');
+
+    type(el, 'API token', 'new-token');
+    fixture.detectChanges();
+    button(el, 'Test connection').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(data.validate).toHaveBeenCalledWith({ name: 'so-main', ipAddress: '192.168.10.15', port: 9443, apiToken: 'new-token' });
+    expect(el.textContent).toContain('The agent accepted these settings.');
     button(el, 'Save changes').click();
     await fixture.whenStable();
     expect(data.save).toHaveBeenCalled();

@@ -1,5 +1,6 @@
 export enum ServerType {
   DOCKER_HOST = "DOCKER_HOST",
   PROXMOX = "PROXMOX",
+  SECURITY_ONION = "SECURITY_ONION",
   UNKNOWN = "UNKNOWN",
 }

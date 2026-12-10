@@ -148,6 +148,21 @@ export interface RosterChoices {
   players: { id: string; username: string; teamId: string | null }[];
 }
 
+export type SecurityOnionState = 'loaded' | 'loading' | 'unloading' | 'not_loaded' | 'missing' | 'failed' | 'partial'
+  | 'unreachable' | 'no_server' | 'unknown';
+
+/** The lab environment's Security Onion dataset as the node last reported it. */
+export interface SecurityOnionStatus {
+  dataset: string;
+  server: string | null;
+  state: SecurityOnionState;
+  records: number | null;
+  expectedRecords: number | null;
+  /** The API's sentence about the state. */
+  message: string | null;
+  checkedAt: string | null;
+}
+
 /** The lab's run state and schedule, for those who run it. */
 export interface LabRunView {
   state: LabState;
@@ -161,6 +176,8 @@ export interface LabRunView {
   roster: Roster | null;
   prepare: PrepareProgress | null;
   choices: RosterChoices;
+  /** Null when the environment names no dataset; missing from older APIs. */
+  securityOnion?: SecurityOnionStatus | null;
 }
 
 /** A lab's environment as the viewer sees it: the shared copy, their team's, or their own. */

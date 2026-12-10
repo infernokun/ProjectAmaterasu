@@ -7,8 +7,10 @@ import { dateTime } from '../../../shared/format';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
+import { sentence } from '../../admin/servers/server-health';
 import { PlayApiService } from '../data/play-api.service';
-import { EnvironmentActionResult, EnvironmentView, LabRunView, LabState, PrepareProgress, Roster } from '../data/play.models';
+import { EnvironmentActionResult, EnvironmentView, LabRunView, LabState, PrepareProgress, Roster, SecurityOnionState, SecurityOnionStatus }
+  from '../data/play.models';
 
 const STATE_META: Record<LabState, { label: string; tone: string; verb: string }> = {
   STOPPED: { label: 'Not started', tone: 's-off', verb: 'Stopped' },
@@ -17,6 +19,27 @@ const STATE_META: Record<LabState, { label: string; tone: string; verb: string }
 };
 
 const EMPTY_ROSTER: Roster = { everyone: false, teamIds: [], playerIds: [] };
+
+const SO_META: Record<SecurityOnionState, { label: string; tone: string; busy?: boolean }> = {
+  loaded: { label: 'Loaded', tone: 's-active' },
+  loading: { label: 'Loading', tone: 's-work', busy: true },
+  unloading: { label: 'Removing', tone: 's-work', busy: true },
+  not_loaded: { label: 'Not loaded', tone: 's-warn' },
+  partial: { label: 'Partly loaded', tone: 's-warn' },
+  unknown: { label: 'Unknown', tone: 's-warn' },
+  missing: { label: 'Not uploaded', tone: 's-bad' },
+  failed: { label: 'Failed', tone: 's-bad' },
+  unreachable: { label: 'Unreachable', tone: 's-bad' },
+  no_server: { label: 'No server', tone: 's-bad' },
+};
+
+/** "16,503 records", or "8,734 of 16,503 records" while a load counts up; empty without a count. */
+export function datasetRecords(status: SecurityOnionStatus): string {
+  if (status.records == null) return '';
+  const n = (value: number) => value.toLocaleString('en-US');
+  return status.state === 'loading' && status.expectedRecords != null && status.expectedRecords !== status.records
+    ? `${n(status.records)} of ${n(status.expectedRecords)} records` : `${n(status.records)} ${status.records === 1 ? 'record' : 'records'}`;
+}
 
 /** "Preparing 12 copies: 5 ready, 2 starting, 3 in line, 1 failed". */
 export function prepareLine(progress: PrepareProgress): string {
@@ -69,6 +92,19 @@ type Busy = 'start' | 'pause' | 'stop' | 'prepare' | 'roster';
 
         @for (line of schedule(); track line) {
           <div class="small dim schedule"><app-icon name="clock" size="sm" />{{ line }}</div>
+        }
+
+        @if (r.securityOnion; as so) {
+          <div class="so stack tight" [attr.title]="so.server ? 'On ' + so.server : null">
+            <div class="row so-head small">
+              <app-icon name="shield" size="sm" />
+              <span>Security Onion · <span class="mono">{{ so.dataset }}</span></span>
+              <span [class]="'chip so-state ' + soMeta().tone">
+                @if (soMeta().busy) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<span class="dot"></span>}{{ soMeta().label }}</span>
+              @if (soRecords(); as records) {<span class="dim so-records">{{ records }}</span>}
+            </div>
+            @if (so.message) {<div class="small muted so-message">{{ sentence(so.message) }}</div>}
+          </div>
         }
 
         @if (rosterLine(); as line) {
@@ -144,6 +180,8 @@ type Busy = 'start' | 'pause' | 'stop' | 'prepare' | 'roster';
     .run-head .kpi-label { margin: 0; }
     .run-actions { gap: 8px; flex-wrap: wrap; }
     .schedule { display: flex; gap: 6px; align-items: center; }
+    .so-head { gap: 6px 8px; align-items: center; flex-wrap: wrap; }
+    .so-message { padding-left: 22px; }
     .roster { gap: 8px; align-items: center; }
     .picker { border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); padding: 10px 12px; }
     .choose { gap: 4px 18px; flex-wrap: wrap; }
@@ -164,6 +202,7 @@ export class LabRunComponent {
   readonly changed = output<EnvironmentView>();
 
   protected readonly fmt = { dateTime };
+  protected readonly sentence = sentence;
   protected readonly busy = signal<Busy | null>(null);
   protected readonly picking = signal(false);
   protected readonly everyone = signal(true);
@@ -198,6 +237,11 @@ export class LabRunComponent {
     const players = roster.playerIds.map(id => run.choices.players.find(player => player.id === id)?.username ?? 'a player');
     const names = [...teams, ...players];
     return names.length ? names.join(', ') : null;
+  });
+  protected readonly soMeta = computed(() => SO_META[this.run()?.securityOnion?.state ?? 'unknown'] ?? SO_META.unknown);
+  protected readonly soRecords = computed(() => {
+    const status = this.run()?.securityOnion;
+    return status ? datasetRecords(status) : '';
   });
   protected readonly picked = computed(() => this.everyone() || this.teamIds().length > 0 || this.playerIds().length > 0);
   protected readonly progressLine = computed(() => {

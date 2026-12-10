@@ -12,6 +12,7 @@ ProjectAmaterasu is a training lab and CTF platform. A lab is a Markdown scenari
 | [`amaterasu-rest`](amaterasu-rest/README.md) | Spring Boot 3.5 REST API (Java 25). Postgres for storage, Redis for caching |
 | [`amaterasu-proxmox`](amaterasu-proxmox/README.md) | Python helper CLI for Proxmox, and a Proxmox API mock under `mock/` |
 | [`amaterasu-docker-agent`](amaterasu-docker-agent/README.md) | HTTPS agent on each Docker lab host: runs lab copies as Compose projects, offline ([API](amaterasu-docker-agent/API.md)) |
+| [`amaterasu-so-agent`](amaterasu-so-agent/README.md) | HTTPS agent on the Security Onion node: loads a lab's dataset when staff start it and removes it when they stop it ([API](amaterasu-so-agent/API.md)) |
 | [`amaterasu-populate`](amaterasu-populate/README.md) | Scripts that seed sample labs and questions through the API |
 | [`amaterasu-labs`](amaterasu-labs/README.md) | Demo Docker labs (Linux Box Hunt, Web Basics, Pivot): compose files, images, scenarios and questions |
 | `amaterasu-dev` | Compose files for local Postgres, pgAdmin, Redis and a Docker-in-Docker SSH host |
@@ -27,7 +28,9 @@ Browser ──▶ amaterasu-web (nginx, :8764)
                 │                             └─▶ Redis      cache
                 ├── HTTPS ────▶ Docker hosts   one Compose project per lab deployment, through the Docker agent
                 │   (or SSH)                  (amaterasu-docker-agent) or over SSH
-                └── HTTPS ────▶ Proxmox nodes  template clones on per-lab bridges
+                ├── HTTPS ────▶ Proxmox nodes  template clones on per-lab bridges
+                └── HTTPS ────▶ Security Onion a lab's dataset, loaded while the lab runs
+                                              (amaterasu-so-agent)
 ```
 
 ## Quick start
@@ -128,6 +131,8 @@ An environment can limit how long its copies run (Copy lifetime in the builder; 
 Each deployment is its own Compose project, so published ports and fixed container, volume and network names are dropped to let several teams run the same lab on one host. Each VM lab gets its own `abrN` bridges with no host address, so labs cannot reach each other or the Proxmox host's networks. Students reach VMs through the Proxmox console.
 
 A compose lab's file is kept in the database and sent to whichever Docker host starts a copy. Labs saved before that kept it only on the SSH host they were uploaded to; it is copied in from the SSH Docker hosts the first time it is needed and by a minute job, so save it again in the builder if no host has it. Docker hosts never pull: a compose environment only starts on a host that has every image it uses (Admin, Servers lists each host's images and shows *Missing images* where one lacks them). A Docker host is reached either through the [Docker agent](amaterasu-docker-agent/README.md) (HTTPS with an API token; the agent also refuses privileged containers, host namespaces, devices and host mounts) or over SSH.
+
+A lab environment can name a **Security Onion dataset** (packet captures, Windows event logs and recorded host data, in a tar). While a lab using that environment is running or paused, the [Security Onion agent](amaterasu-so-agent/README.md) on the node keeps it loaded; when the lab stops, the agent deletes every record, stored packet and carved file it made, so the next start looks the same. The API checks every Security Onion server added in Admin, Servers on each lab change and every 20 seconds, so a node that was down or a load that failed is put right on its own; staff see the dataset's state and record count with the lab's Start, Pause and Stop. Datasets are uploaded once with `lab push-dataset` from the labs repo.
 
 A compose lab's way in is the service labelled `amaterasu.bastion: "true"` (see [`amaterasu-labs`](amaterasu-labs/README.md)). On an agent host the agent publishes its SSH port on the host's player address; the copy gets its own password like a Proxmox copy (kept encrypted, a new one for each fresh copy, the same one when resumed), and the card and lab page show the address, port and password to the same people. Admins and facilitators open a browser terminal in any running service of a copy on an agent host; players in its bastion only, as the bastion's user. SSH hosts publish no ports and set no login, so a bastion there is unreachable: use the agent for labs with one (the builder's check says so). New compose copies are placed by memory too: each service counts its `mem_limit` or `deploy.resources.limits.memory`, or `PLACEMENT_DOCKER_SERVICE_DEFAULT_MB` (256) without one.
 

@@ -63,7 +63,8 @@ class LabEnvironmentServiceTest {
     void setUp() {
         service = new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs());
+                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                mock(SecurityOnionDatasets.class));
         mockNode = server("s1", "proxmox-mock", LabStatus.ACTIVE);
         proxmox2 = server("s2", "proxmox2", LabStatus.OFFLINE);
         Lab hunt = Lab.builder().name("Linux Box Hunt").labType(LabType.VIRTUAL_MACHINE).vmIds(List.of(9003, 9004))
@@ -214,7 +215,8 @@ class LabEnvironmentServiceTest {
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs());
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                mock(SecurityOnionDatasets.class));
     }
 
     private static final long GIB = 1024L * 1024 * 1024;
@@ -261,7 +263,8 @@ class LabEnvironmentServiceTest {
         when(labs.startLab(any(), any(), any(), any())).thenReturn(new LabActionResult(true, shared, "started"));
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs());
+                real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), new LabRunJobs(),
+                mock(SecurityOnionDatasets.class));
     }
 
     /** 1.5 or 3 GB configured, half of it in use as the guest reports it, all of it held on the host. */

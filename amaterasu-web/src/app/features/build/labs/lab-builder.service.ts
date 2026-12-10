@@ -21,6 +21,8 @@ export interface CatalogLab {
   updatedAt: string | null;
   /** How long copies run; every limit null when they run until someone pauses them. */
   copyLifetime?: CopyLifetimeLimits;
+  /** Loaded into Security Onion while a lab using it runs or is paused; null for none. */
+  securityOnionDataset?: string | null;
 }
 
 /** In minutes, except maxExtensions; null is off. */
@@ -42,6 +44,8 @@ export interface LabRequest {
   dockerFile?: string;
   vms?: number[];
   copyLifetime?: CopyLifetimeLimits;
+  /** Left out keeps it; empty removes it. */
+  securityOnionDataset?: string;
 }
 
 export interface VmTemplate {
@@ -184,5 +188,6 @@ function toLab(raw: any): CatalogLab {
       extendMinutes: raw.extendMinutes ?? null,
       maxExtensions: raw.maxExtensions ?? null,
     },
+    securityOnionDataset: raw.securityOnionDataset ?? null,
   };
 }

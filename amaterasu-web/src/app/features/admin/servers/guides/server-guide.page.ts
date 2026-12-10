@@ -4,14 +4,16 @@ import { IconComponent } from '../../../../shared/ui/icon.component';
 import { PageHeaderComponent } from '../../../../shared/ui/page-header.component';
 import { DockerGuideComponent } from './docker-guide.component';
 import { ProxmoxGuideComponent } from './proxmox-guide.component';
+import { SecurityOnionGuideComponent } from './security-onion-guide.component';
 
-export type GuideKind = 'docker' | 'proxmox';
+export type GuideKind = 'docker' | 'proxmox' | 'security-onion';
 
 /** How to set up a lab server of each kind, with the setup files to copy or download. */
 @Component({
   selector: 'app-server-guide-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, RouterLinkActive, IconComponent, PageHeaderComponent, DockerGuideComponent, ProxmoxGuideComponent],
+  imports: [RouterLink, RouterLinkActive, IconComponent, PageHeaderComponent, DockerGuideComponent, ProxmoxGuideComponent,
+    SecurityOnionGuideComponent],
   template: `
     <div class="stack loose">
       <app-page-header title="Set up a server"
@@ -23,9 +25,13 @@ export type GuideKind = 'docker' | 'proxmox';
           <app-icon name="compose" size="sm" />Docker server</a>
         <a class="tab" routerLink="/admin/servers/guide/proxmox" routerLinkActive="on" ariaCurrentWhenActive="page">
           <app-icon name="layers" size="sm" />Proxmox server</a>
+        <a class="tab" routerLink="/admin/servers/guide/security-onion" routerLinkActive="on" ariaCurrentWhenActive="page">
+          <app-icon name="shield" size="sm" />Security Onion</a>
       </nav>
       @if (shown() === 'proxmox') {
         <app-proxmox-guide />
+      } @else if (shown() === 'security-onion') {
+        <app-security-onion-guide />
       } @else {
         <app-docker-guide />
       }
@@ -36,5 +42,8 @@ export type GuideKind = 'docker' | 'proxmox';
 export class ServerGuidePage {
   /** From the route, /admin/servers/guide/:kind. */
   readonly kind = input<string>();
-  protected readonly shown = computed<GuideKind>(() => (this.kind() === 'proxmox' ? 'proxmox' : 'docker'));
+  protected readonly shown = computed<GuideKind>(() => {
+    const kind = this.kind();
+    return kind === 'proxmox' || kind === 'security-onion' ? kind : 'docker';
+  });
 }

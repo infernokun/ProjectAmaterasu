@@ -6,7 +6,7 @@ import { ServerType } from '../../../enums/server-type.enum';
 import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
 import { CatalogLab, LabBuilderService } from './lab-builder.service';
-import { LabBuilderStore, limitValue } from './lab-builder.store';
+import { LabBuilderStore, datasetProblem, limitValue } from './lab-builder.store';
 
 const server = (id: string, type: ServerType, status: LabStatus | null = LabStatus.ACTIVE): Server => ({
   id, name: id, ipAddress: '10.0.0.1', port: 22, serverType: type, noNewLabs: false,
@@ -225,6 +225,60 @@ describe('LabBuilderStore', () => {
 
     expect(api.update.calls.mostRecent().args[1].copyLifetime)
       .toEqual({ lifetimeMinutes: 60, idlePauseMinutes: 30, extendMinutes: 15, maxExtensions: null });
+  });
+
+  it('creates an environment with a Security Onion dataset only when one is given, and refuses a bad name', async () => {
+    api.servers.and.returnValue(of([server('pve-a', ServerType.PROXMOX), server('so-main', ServerType.SECURITY_ONION)]));
+    api.create.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, vmIds: [9001] })));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init(null);
+    store.setType(LabType.VIRTUAL_MACHINE);
+    await flush();
+    expect(store.serversForType().map(s => s.id)).toEqual(['pve-a']);
+    store.update({ name: 'Hunt' });
+    store.toggleTemplate(9001);
+    await store.save();
+    expect('securityOnionDataset' in api.create.calls.mostRecent().args[0]).toBeFalse();
+
+    store.setDataset('Dead Air');
+    expect(store.datasetProblem()).toContain('lowercase letters');
+    expect(store.canSave()).toBeFalse();
+    expect(store.publishBlocker()).toBe('Fix the Security Onion dataset name first');
+    store.setDataset(' netwatch-dead-air ');
+    expect(store.canSave()).toBeTrue();
+  });
+
+  it('sends the dataset on edit only when it changed, and empty to remove it', async () => {
+    api.lab.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001], securityOnionDataset: 'dead-air' })));
+    api.update.and.callFake((_id, request) => of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001],
+      securityOnionDataset: request.securityOnionDataset === undefined ? 'dead-air' : request.securityOnionDataset || null })));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init('lab1');
+    await flush();
+    expect(store.dataset()).toBe('dead-air');
+
+    store.update({ name: 'Hunt 2' });
+    await store.save();
+    expect('securityOnionDataset' in api.update.calls.mostRecent().args[1]).toBeFalse();
+
+    store.setDataset('netwatch-dead-air');
+    await store.save();
+    expect(api.update.calls.mostRecent().args[1].securityOnionDataset).toBe('netwatch-dead-air');
+
+    store.setDataset('  ');
+    await store.save();
+    expect(api.update.calls.mostRecent().args[1].securityOnionDataset).toBe('');
+    expect(store.original()?.securityOnionDataset).toBeNull();
+  });
+
+  it('checks dataset names as the agent does', () => {
+    expect(datasetProblem('')).toBeNull();
+    expect(datasetProblem('dead-air')).toBeNull();
+    expect(datasetProblem('a')).not.toBeNull();
+    expect(datasetProblem('-air')).not.toBeNull();
+    expect(datasetProblem('Dead_Air')).not.toBeNull();
+    expect(datasetProblem('a'.repeat(63))).toBeNull();
+    expect(datasetProblem('a'.repeat(64))).not.toBeNull();
   });
 
   it('starts new environments without limits', async () => {

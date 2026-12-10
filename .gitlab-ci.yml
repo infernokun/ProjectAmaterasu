@@ -116,6 +116,8 @@ test-python:
     - python amaterasu-proxmox/mock/selftest.py
     # No Docker daemon here, so the agent's integration test skips itself
     - (cd amaterasu-docker-agent && python -m unittest discover -s tests -t .)
+    # Standard library only; also on 3.9, the Python Security Onion ships
+    - (cd amaterasu-so-agent && python -m unittest discover -s tests -t . && uv run --no-project --python 3.9 python -m unittest discover -s tests -t .)
   tags:
     - docker
   rules:
@@ -126,6 +128,7 @@ test-python:
         - amaterasu-proxmox/**/*
         - amaterasu-populate/**/*
         - amaterasu-docker-agent/**/*
+        - amaterasu-so-agent/**/*
         - requirements-dev.*
         - ruff.toml
         - .gitlab-ci.yml

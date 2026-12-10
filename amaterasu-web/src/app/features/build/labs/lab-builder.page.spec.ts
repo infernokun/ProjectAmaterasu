@@ -88,6 +88,33 @@ describe('LabBuilderPage copy lifetime', () => {
       .toEqual({ lifetimeMinutes: 60, idlePauseMinutes: 30, extendMinutes: 15, maxExtensions: null });
   });
 
+  it('edits the Security Onion dataset and explains a bad name once the field is left', async () => {
+    const el = fixture.nativeElement as HTMLElement;
+    const input = field('securityOnionDataset');
+    const help = () => input.closest('label')!.querySelector('.help')!;
+    expect(input.value).toBe('');
+    expect(help().textContent).toContain('Loaded into Security Onion while the lab runs or is paused');
+    input.value = 'Dead Air';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(help().classList).not.toContain('s-bad');
+    input.dispatchEvent(new Event('blur'));
+    fixture.detectChanges();
+    expect(help().textContent).toContain('lowercase letters, digits and dashes');
+    expect(input.classList).toContain('err');
+    const save = [...el.querySelectorAll<HTMLButtonElement>('.page-head .btn')].find(button => button.textContent!.includes('Save draft'))!;
+    expect(save.disabled).toBeTrue();
+    expect(save.title).toBe('Fix the Security Onion dataset name first');
+
+    input.value = 'dead-air';
+    input.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(save.disabled).toBeFalse();
+    save.click();
+    await settle();
+    expect(api.update.calls.mostRecent().args[1].securityOnionDataset).toBe('dead-air');
+  });
+
   it('offers Extend settings only with a lifetime', () => {
     type('lifetimeMinutes', '');
     expect(field('extendMinutes').disabled).toBeTrue();
