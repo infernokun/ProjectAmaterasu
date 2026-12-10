@@ -28,6 +28,16 @@ export function labTypeLabel(lab: Lab | undefined): string {
   }
 }
 
+/** The lab's type in plain words, for players. */
+export function plainTypeLabel(lab: Lab | undefined): string {
+  switch (lab?.labType) {
+    case LabType.VIRTUAL_MACHINE: return 'Virtual machines';
+    case LabType.MIXED: return 'Virtual machines and containers';
+    case LabType.DOCKER_COMPOSE: case LabType.DOCKER_CONTAINER: case LabType.KUBERNETES: return 'Containers';
+    default: return 'Lab';
+  }
+}
+
 const RUNNING = new Set<LabDisplayState>([LabStatus.ACTIVE, LabStatus.DEGRADED, LabStatus.ACTIVE_FAILED, LabStatus.FAILED_ACTIVE]);
 
 export const isRunningState = (state: LabDisplayState) => RUNNING.has(state);
@@ -160,17 +170,23 @@ export function unitCounts(tracker: LabTracker): { up: number; total: number; no
   return { up: services.filter(service => service.state === 'running').length, total: services.length, noun: 'services' };
 }
 
-/** The one-line explanation under a lab's name. */
-export function labDetail(tracker: LabTracker, state: LabDisplayState): string {
+/** The one-line explanation under a lab's name; players (`canRun` false) get it without servers or copies. */
+export function labDetail(tracker: LabTracker, state: LabDisplayState, canRun = true): string {
   const vm = isVm(tracker.labStarted);
   const { up, total, noun } = unitCounts(tracker);
   const server = tracker.remoteServer?.name ?? 'the server';
+  if (!canRun) {
+    const plain = playerDetail(state);
+    if (plain !== null) return plain;
+  }
   switch (state) {
     case LabStatus.ACTIVE: {
-      if (total === 0) return vm ? 'Running. Reach the VMs through the Proxmox console.' : 'Running.';
+      const viaConsole = canRun ? 'Reach the VMs through the Proxmox console.' : 'Use the console to get in.';
+      if (total === 0) return vm ? `Running. ${viaConsole}` : 'Running.';
       if (!vm) return `${up} of ${total} ${noun} running.${bastionOf(tracker) ? ' SSH in through the bastion or open its terminal.' : ''}`;
       const starting = (tracker.vms ?? []).filter(startingUp).length;
-      const reach = bastionOf(tracker) ? 'SSH in through the bastion or use the console.' : 'Reach them through the Proxmox console.';
+      const reach = bastionOf(tracker) ? 'SSH in through the bastion or use the console.'
+        : canRun ? 'Reach them through the Proxmox console.' : viaConsole;
       return `${up} of ${total} VMs running${starting ? `, ${starting} starting up` : ''}. ${reach}`;
     }
     case LabStatus.DEGRADED: {
@@ -192,6 +208,18 @@ export function labDetail(tracker: LabTracker, state: LabDisplayState): string {
     default:
       return labStateMeta(state).working ? `Working on ${server}. This usually takes under a minute.` : '';
   }
+}
+
+/** A player's line for the states that differ from staff's; null keeps the shared one. */
+function playerDetail(state: LabDisplayState): string | null {
+  switch (state) {
+    case LabStatus.DEGRADED: return 'Some parts of this lab are not running.';
+    case LabStatus.PAUSED: return 'Paused. Your progress is kept.';
+    case LabStatus.STOPPED: return 'Not running right now.';
+    case LabStatus.FAILED: return "Your lab couldn't start. Your instructor can start it again.";
+    case 'STARTING': case 'RESUMING': case 'RESTARTING': return 'Getting your lab ready. This usually takes under a minute.';
+  }
+  return labStateMeta(state).working ? 'Working on it. This usually takes under a minute.' : null;
 }
 
 /** What Stop destroys, for the confirmation. */

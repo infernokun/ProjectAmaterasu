@@ -31,7 +31,7 @@ import { LabFilesComponent } from './lab-files.component';
 import { LabLogsComponent } from './lab-logs.component';
 import { ServiceTerminalComponent } from './service-terminal.component';
 import {
-  allowedActions, bastionOf, changedAgo, hasContainers, hasVms, isRunningState, labActions, labTypeLabel, loginUser, pauseHelp, serviceName, stopWarning, vmLook,
+  allowedActions, bastionOf, changedAgo, hasContainers, hasVms, isRunningState, labActions, labTypeLabel, loginUser, pauseHelp, plainTypeLabel, serviceName, stopWarning, vmLook,
 } from './lab-view';
 
 type Tab = 'units' | 'terminal' | 'logs' | 'files' | 'activity';
@@ -99,7 +99,8 @@ export class LabConsolePage {
   /** The copy has VMs, containers, or both (a mixed lab). */
   protected readonly machines = computed(() => hasVms(this.tracker()?.labStarted));
   protected readonly containers = computed(() => hasContainers(this.tracker()?.labStarted));
-  protected readonly typeLabel = computed(() => labTypeLabel(this.tracker()?.labStarted));
+  protected readonly typeLabel = computed(() =>
+    (this.session.canRun() ? labTypeLabel : plainTypeLabel)(this.tracker()?.labStarted));
   protected readonly since = computed(() => (this.tracker() ? changedAgo(this.tracker()!) : ''));
   protected readonly services = computed(() => this.tracker()?.services ?? []);
   protected readonly vms = computed(() => this.tracker()?.vms ?? []);

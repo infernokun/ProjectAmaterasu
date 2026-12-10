@@ -8,8 +8,12 @@
           <app-status-badge [state]="state()" />
         </div>
         <div class="small muted row">
-          <span>{{ typeLabel() }} on {{ server() }}</span><span aria-hidden="true">·</span>
-          <app-mono-id [value]="tracker().id!" [text]="shortId()" [copyable]="true" label="lab id" />
+          @if (session.canRun()) {
+            <span>{{ typeLabel() }} on {{ server() }}</span><span aria-hidden="true">·</span>
+            <app-mono-id [value]="tracker().id!" [text]="shortId()" [copyable]="true" label="lab id" />
+          } @else {
+            <span>{{ typeLabel() }}</span>
+          }
           @if (since()) {
             <span aria-hidden="true">·</span><span>{{ since() }}</span>
           }
@@ -71,7 +75,7 @@
       <button type="button" class="btn sm" (click)="pause()" title="Bring the lab down and keep its progress"><app-icon name="pause" size="sm" />Pause</button>
     }
     @if (can().working) {
-      <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ meta().label }} on {{ server() }}</button>
+      <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ meta().label }}@if (session.canRun()) { on {{ server() }}}</button>
     }
     <span class="grow"></span>
     @if (can().canStop) {

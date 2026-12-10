@@ -1,8 +1,9 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Injector, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { NgTemplateOutlet } from '@angular/common';
 import { firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
+import { SessionStore } from '../../../core/stores/session.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { MonoIdComponent } from '../../../shared/ui/mono-id.component';
@@ -89,6 +90,7 @@ export class LabAccessComponent {
   private readonly api = inject(PlayApiService);
   private readonly clipboard = inject(Clipboard);
   private readonly version = inject(ACCESS_VERSION, { optional: true });
+  private readonly injector = inject(Injector);
 
   readonly tracker = input.required<LabTracker>();
   /** Card size: the command and password, no tips. */
@@ -184,7 +186,10 @@ export class LabAccessComponent {
       return access.password;
     } catch (error) {
       if (this.tracker().id !== trackerId) return null;
-      this.error.set(errorMessage(error) ?? (this.playerLogins() ? 'Your login could not be prepared.' : 'The password could not be loaded.'));
+      // Players get no server output; the session is looked up only here, as it starts the auth service
+      this.error.set(!this.injector.get(SessionStore).canRun()
+        ? (this.playerLogins() ? 'Your login could not be prepared. Try again in a minute.' : 'The password could not be loaded. Try again in a minute.')
+        : errorMessage(error) ?? (this.playerLogins() ? 'Your login could not be prepared.' : 'The password could not be loaded.'));
       return null;
     } finally {
       if (this.tracker().id === trackerId) this.loading.set(false);

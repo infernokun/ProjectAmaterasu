@@ -23,15 +23,15 @@ export function terminalUnavailable(error: unknown): string {
     const message = errorMessage(error);
     return message && message !== 'Access denied' ? message : 'Only those who work in this copy can open its terminal.';
   }
-  return unavailableReason(error).replace('open a console for this VM', 'open a terminal').replace('The console', 'The terminal');
+  return unavailableReason(error).replace('The console', 'The terminal');
 }
 
 /** Why a terminal socket closed: the agent's and relay's close codes, else a plain word. */
 export function terminalClosed(code: number, reason: string, exitCode: number | null): string {
   if (exitCode !== null) return `The shell exited${exitCode ? ` with code ${exitCode}` : ''}.`;
   if (code === CLOSE_NOT_ALLOWED) return reason || 'This terminal link expired. Reconnect to get a new one.';
-  if (code === 4404) return reason || 'The service has no running container.';
-  if (code === 4500) return reason || 'The shell could not be started in the container.';
+  if (code === 4404) return reason || "That part of the lab isn't running.";
+  if (code === 4500) return reason || "The terminal couldn't start.";
   if (code === 1006) return 'The connection to the API dropped.';
   return reason || 'The terminal was closed.';
 }
