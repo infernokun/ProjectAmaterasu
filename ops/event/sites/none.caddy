@@ -1,0 +1,1 @@
+# Nothing extra. Point TLS_EXTRA_SITES at a folder of *.caddy files to serve more sites with the event CA.

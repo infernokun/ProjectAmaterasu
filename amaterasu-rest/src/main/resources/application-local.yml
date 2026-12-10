@@ -68,7 +68,7 @@ amaterasu:
     check-memory: ${PLACEMENT_CHECK_MEMORY:true}
     # MB a Compose service without a memory limit counts for, per copy
     docker-service-default-mb: ${PLACEMENT_DOCKER_SERVICE_DEFAULT_MB:256}
-  # The event directory (lldap) behind the player services; off unless HUB_LDAP_SYNC is true
+  # An lldap directory kept in step with accounts (ops/event/README.md); off unless HUB_LDAP_SYNC is true
   hub-ldap:
     sync: ${HUB_LDAP_SYNC:false}
     base-dn: "${HUB_LDAP_BASE_DN:dc=event,dc=internal}"

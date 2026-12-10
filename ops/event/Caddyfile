@@ -14,5 +14,5 @@
 	reverse_proxy 127.0.0.1:{$WEB_PORT}
 }
 
-# Player services: hub/on.caddy with the hub profile, hub/off.caddy (nothing) without it
-import hub/{$HUB_PROXY:off}.caddy
+# More sites: every *.caddy in TLS_EXTRA_SITES (ops/event/sites by default, which serves nothing more)
+import sites/*.caddy
