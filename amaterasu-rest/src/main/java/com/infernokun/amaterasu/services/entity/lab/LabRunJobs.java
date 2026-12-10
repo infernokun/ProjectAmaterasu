@@ -82,6 +82,14 @@ public class LabRunJobs {
         }
     }
 
+    /** Cancels the lab's run if it is going and drops its progress, so a stopped or paused lab shows none. */
+    public void forget(String roomId) {
+        Job job = jobs.remove(roomId);
+        if (job != null && !job.done) {
+            job.cancelled = true;
+        }
+    }
+
     public PrepareProgress progress(String roomId) {
         Job job = jobs.get(roomId);
         return job == null ? null : job.progress();

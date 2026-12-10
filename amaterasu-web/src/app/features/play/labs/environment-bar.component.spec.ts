@@ -51,6 +51,11 @@ describe('EnvironmentBarComponent', () => {
   const copyButtons = (target: string) =>
     [...el().querySelectorAll<HTMLElement>(`.copy[data-target="${target}"] .btn`)];
   const copyLabels = (target: string) => copyButtons(target).map(b => b.textContent!.trim());
+  /** Copies that never started are behind the Not started filter; All shows every one. */
+  const showAll = () => {
+    el().querySelector<HTMLButtonElement>('[data-filter="all"]')!.click();
+    fixture.detectChanges();
+  };
 
   it('offers an admin Start on the shared copy, and shows Starting while it runs', async () => {
     render(view());
@@ -71,7 +76,7 @@ describe('EnvironmentBarComponent', () => {
     const failed = { ...running, labStatus: LabStatus.FAILED };
     render(view({ startsOn: 'proxmox-mock', copies: [copy({ trackerId: 't1', tracker: failed, status: 'FAILED',
       server: 'proxmox2', serverOnline: false, startsOn: 'proxmox2', freshOn: 'proxmox-mock' })] }));
-    expect(el().querySelector('.copy .on')!.textContent).toContain('on proxmox2 (offline)');
+    expect(el().querySelector('.copy .on')!.textContent).toContain('proxmox2 (offline)');
     expect(el().querySelector('.placement')).toBeNull();
     expect(copyLabels('shared')[0]).toBe('Start fresh on proxmox-mock');
     confirm.open.and.returnValue(of('confirm'));
@@ -146,6 +151,7 @@ describe('EnvironmentBarComponent', () => {
         server: 'pve-a', serverOnline: true }),
       copy({ target: 'solo', label: 'Solo copy', solo: true, members: 1 }),
     ] }));
+    showAll();
     expect(copyLabels('team:red')).toEqual(['Pause', 'Stop', 'Rebuild', 'Details']);
     expect(copyLabels('solo')).toEqual(['Start']);
     confirm.open.and.returnValue(of('confirm'));
@@ -183,6 +189,7 @@ describe('EnvironmentBarComponent', () => {
       copy({ target: 'team:green', label: 'Green', teamId: 'green', members: 1 }),
       copy({ target: 'solo', label: 'Solo copy', solo: true, members: 1 }),
     ] }));
+    showAll();
     expect(copyLabels('team:blue')).toEqual(['Start']);
     expect(copyLabels('team:red')).toEqual(['Pause', 'Stop', 'Details']);
     expect(copyLabels('solo')).toEqual(['Start']);
@@ -337,15 +344,18 @@ describe('EnvironmentBarComponent', () => {
         line: [{ target: 'team:blue', label: 'Blue', userId: null, teamId: 'blue', since: '2026-12-09T10:00:00Z' },
           { target: 'player:u3', label: 'bo', userId: 'u3', teamId: null, since: '2026-12-09T10:01:00Z' }], lineLength: 2 }));
       expect(el().querySelector('app-lab-run .state')!.textContent).toContain('Running');
+      showAll();
       expect(copyLabels('player:u2')).toEqual(['Pause', 'Stop', 'Rebuild', 'Details']);
       expect(copyLabels('solo')).toEqual(['Start']);
       expect(el().querySelector('.copy[data-target="player:u2"]')!.textContent).not.toContain('member');
       expect(el().querySelector('.player')).toBeNull();
-      const line = [...el().querySelectorAll('.line li')].map(li => li.textContent!.replace(/\s+/g, ' ').trim());
+      const line = [...el().querySelectorAll('tr.waiting')].map(tr => tr.textContent!.replace(/\s+/g, ' ').trim());
       expect(line[0]).toContain('Blue');
+      expect(line[0]).toContain('Waiting · 1st');
       expect(line[1]).toContain('bo');
+      expect(line[1]).toContain('Waiting · 2nd');
       api.leaveLine.and.returnValue(of({ successful: true, message: 'Left the line', environment: null }));
-      el().querySelector<HTMLElement>('.line [data-line="team:blue"] .btn')!.click();
+      el().querySelector<HTMLElement>('[data-line="team:blue"] .btn')!.click();
       await fixture.whenStable();
       expect(api.leaveLine).toHaveBeenCalledWith('lab1', 'team:blue');
     });
@@ -354,6 +364,83 @@ describe('EnvironmentBarComponent', () => {
       render(view({ labState: 'STOPPED', labRun }));
       expect(el().querySelector('.lab-state')).toBeNull();
       expect(el().querySelector('app-lab-run')).not.toBeNull();
+    });
+  });
+
+  describe('copies table', () => {
+    const red = { ...running, id: 't2', roomId: null, labOwner: { id: 'red' } };
+    const many = () => view({ mode: 'PER_PLAYER', ownedCopies: true, copyLabel: null, labState: 'RUNNING', copies: [
+      copy({ target: 'team:red', label: 'Red', teamId: 'red', members: 2, trackerId: 't2', tracker: red, status: 'RUNNING', server: 'dockerbox1', serverOnline: true }),
+      copy({ target: 'player:u1', label: 'ana', userId: 'u1', members: 1, trackerId: 'p1', tracker: { ...red, id: 'p1' }, status: 'RUNNING', server: 'dockerbox1', serverOnline: true }),
+      copy({ target: 'player:u2', label: 'bo', userId: 'u2', members: 1 }),
+      copy({ target: 'player:u3', label: 'cy', userId: 'u3', members: 1 }),
+      copy({ target: 'player:u4', label: 'di', userId: 'u4', members: 1 }),
+    ], line: [{ target: 'player:u4', label: 'di', userId: 'u4', teamId: null, since: '2026-12-09T10:00:00Z' }], lineLength: 1 });
+    const rowNames = () => [...el().querySelectorAll('tr.copy th.name strong')].map(n => n.textContent!.trim());
+
+    it('shows copies in use by default and counts the ones that never started', () => {
+      render(many());
+      expect(rowNames()).toEqual(['Red', 'ana', 'di']);
+      expect(el().querySelector('.summary')!.textContent).toContain('2 running · 1 waiting · 2 not started');
+      expect(el().querySelector('[data-line="player:u4"]')!.textContent).toContain('Waiting · 1st');
+      el().querySelector<HTMLButtonElement>('[data-filter="notStarted"]')!.click();
+      fixture.detectChanges();
+      expect(rowNames()).toEqual(['bo', 'cy']);
+    });
+
+    it('narrows to teams or players', () => {
+      render(many());
+      [...el().querySelectorAll<HTMLButtonElement>('.filters button')].find(b => b.textContent!.trim() === 'Teams')!.click();
+      fixture.detectChanges();
+      expect(rowNames()).toEqual(['Red']);
+    });
+
+    it('offers to show the copies that never started when nothing is in use', () => {
+      render(view({ mode: 'PER_PLAYER', ownedCopies: true, copyLabel: null, copies: [
+        copy({ target: 'player:u2', label: 'bo', userId: 'u2', members: 1 })] }));
+      expect(rowNames()).toEqual([]);
+      const empty = el().querySelector('.empty')!;
+      expect(empty.textContent).toContain('No copy is running or waiting.');
+      empty.querySelector<HTMLButtonElement>('button')!.click();
+      fixture.detectChanges();
+      expect(rowNames()).toEqual(['bo']);
+    });
+
+    it('pauses every selected running copy in turn', async () => {
+      render(many());
+      el().querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click();
+      fixture.detectChanges();
+      const bulk = [...el().querySelectorAll<HTMLButtonElement>('.bulk .btn')].map(b => b.textContent!.trim());
+      expect(bulk).toEqual(['Pause 2', 'Stop 2', 'Rebuild 2', 'Clear']);
+      api.environmentAction.and.returnValue(of({ successful: true, message: 'Environment paused', environment: null }));
+      el().querySelector<HTMLButtonElement>('.bulk .btn')!.click();
+      await fixture.whenStable();
+      expect(api.environmentAction.calls.allArgs()).toEqual([['lab1', 'pause', 'team:red'], ['lab1', 'pause', 'player:u1']]);
+    });
+
+    it('asks once before stopping several copies', async () => {
+      render(many());
+      el().querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click();
+      fixture.detectChanges();
+      confirm.open.and.returnValue(of('confirm'));
+      api.environmentAction.and.returnValue(of({ successful: true, message: 'Environment stopped', environment: null }));
+      [...el().querySelectorAll<HTMLButtonElement>('.bulk .btn')].find(b => b.textContent!.includes('Stop'))!.click();
+      await fixture.whenStable();
+      expect(confirm.open).toHaveBeenCalledTimes(1);
+      expect(confirm.open.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ title: 'Stop 2 copies of Hunt?', typeToConfirm: 'Hunt' }));
+      expect(api.environmentAction.calls.allArgs()).toEqual([['lab1', 'stop', 'team:red'], ['lab1', 'stop', 'player:u1']]);
+    });
+
+    it('finds a team or player by name once the list is long', () => {
+      const env = many();
+      env.copies = [...env.copies!, ...Array.from({ length: 6 }, (_, i) =>
+        copy({ target: `player:x${i}`, label: `extra${i}`, userId: `x${i}`, members: 1 }))];
+      render(env);
+      const search = el().querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = 'AN';
+      search.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      expect(rowNames()).toEqual(['ana']);
     });
   });
 });

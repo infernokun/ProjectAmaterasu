@@ -31,14 +31,14 @@ export class ShellComponent {
   private readonly router = inject(Router);
   private readonly crumbsService = inject(CrumbsService);
   protected readonly session = inject(SessionStore);
+  /** Injected here so the saved theme applies as soon as someone signs in. */
+  protected readonly theme = inject(ThemeStore);
   protected readonly rooms = inject(RoomsStore);
   private readonly trackers = inject(LabTrackersStore);
 
   private readonly content = viewChild(MatSidenavContent);
 
   constructor() {
-    // Applies the saved theme as soon as someone signs in
-    inject(ThemeStore);
     inject(AnnouncementToaster);
     effect(() => {
       if (!this.narrow()) {

@@ -36,6 +36,9 @@
         <a class="nav-item" routerLink="/account" routerLinkActive="on" ariaCurrentWhenActive="page" (click)="navigated()">
           <app-icon name="user" />Account
         </a>
+        <button type="button" class="nav-item theme-toggle" (click)="theme.toggle()">
+          <app-icon [name]="theme.theme() === 'dark' ? 'sun' : 'moon'" />{{ theme.theme() === 'dark' ? 'Light mode' : 'Dark mode' }}
+        </button>
         <button type="button" class="nav-item" (click)="signOut()"><app-icon name="signOut" />Sign out</button>
       </div>
     </aside>
