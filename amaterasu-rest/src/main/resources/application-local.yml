@@ -68,6 +68,15 @@ amaterasu:
     check-memory: ${PLACEMENT_CHECK_MEMORY:true}
     # MB a Compose service without a memory limit counts for, per copy
     docker-service-default-mb: ${PLACEMENT_DOCKER_SERVICE_DEFAULT_MB:256}
+  # The event directory (lldap) behind the player services; off unless HUB_LDAP_SYNC is true
+  hub-ldap:
+    sync: ${HUB_LDAP_SYNC:false}
+    base-dn: "${HUB_LDAP_BASE_DN:dc=event,dc=internal}"
+    admin-password: "${HUB_LDAP_ADMIN_PASSWORD:}"
+    email-domain: "${HUB_LDAP_EMAIL_DOMAIN:event.internal}"
+    http-url: "${HUB_LDAP_HTTP_URL:http://hub-ldap:17170}"
+    ldap-url: "${HUB_LDAP_URL:ldap://hub-ldap:3890}"
+    reconcile-ms: ${HUB_LDAP_RECONCILE_MS:300000}
 
 logging:
   level:
@@ -76,4 +85,4 @@ logging:
 
 rsa:
   private-key: ${RSA_PRIVATE_KEY_PATH:certs/private.pem}
-  public-key: ${RSA_PUBLIC_KEY_PATH:certs/public.pem}
+  public-key: ${RSA_PUBLIC_KEY_PATH:certs/public.pem}

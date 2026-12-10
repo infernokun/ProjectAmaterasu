@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.HubSyncEvent;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import com.infernokun.amaterasu.services.entity.AuditService;
@@ -64,7 +65,8 @@ public class AuthenticationService extends BaseService {
         // Self-registration always creates a plain member; roles are granted by an admin
         User newUser = new User(username, passwordEncoder.encode(request.getPassword()));
         newUser.setRole(Role.MEMBER);
-        userRepository.save(newUser);
+        User saved = userRepository.save(newUser);
+        events.publishEvent(HubSyncEvent.withPassword(saved.getId(), request.getPassword()));
 
         LOGGER.info("User registered: {}", newUser.getUsername());
         return true;
@@ -82,6 +84,8 @@ public class AuthenticationService extends BaseService {
             userRepository.markSignedIn(user.getId(), user.getLastSignIn());
             auditService.recordAs(user.getId(), user.getUsername(), "SIGN_IN", "USER", user.getId(),
                     user.getUsername(), teamIdOf(user), "From " + address);
+            // Existing players reach the event directory at their next sign in
+            events.publishEvent(HubSyncEvent.withPassword(user.getId(), password));
 
             return refreshTokenService.issue(user, request);
         } catch (AuthenticationException e) {
@@ -110,6 +114,7 @@ public class AuthenticationService extends BaseService {
         user.setRole(role == null ? Role.MEMBER : role);
         user.setTeam(team);
         User saved = userRepository.save(user);
+        events.publishEvent(HubSyncEvent.withPassword(saved.getId(), password));
         auditService.record("USER_CREATED", "USER", saved.getId(), saved.getUsername(), teamIdOf(saved),
                 "Role " + saved.getRole().name());
         return saved;
@@ -136,6 +141,7 @@ public class AuthenticationService extends BaseService {
         User saved = userRepository.save(user);
         auditService.record("USER_ROLE_CHANGED", "USER", saved.getId(), saved.getUsername(), teamIdOf(saved),
                 (previous == null ? "None" : previous.name()) + " to " + role.name());
+        events.publishEvent(HubSyncEvent.of(saved.getId()));
         return saved;
     }
 
@@ -150,6 +156,7 @@ public class AuthenticationService extends BaseService {
         validatePassword(change.getNewPassword());
         user.setPassword(passwordEncoder.encode(change.getNewPassword()));
         invalidateSessions(user);
+        events.publishEvent(HubSyncEvent.withPassword(user.getId(), change.getNewPassword()));
         auditService.record("PASSWORD_CHANGED", "USER", user.getId(), user.getUsername(), teamIdOf(user),
                 "Other sessions signed out");
         return refreshTokenService.issue(user, request);
@@ -160,6 +167,7 @@ public class AuthenticationService extends BaseService {
         validatePassword(newPassword);
         user.setPassword(passwordEncoder.encode(newPassword));
         User saved = invalidateSessions(user);
+        events.publishEvent(HubSyncEvent.withPassword(saved.getId(), newPassword));
         auditService.record("PASSWORD_RESET", "USER", saved.getId(), saved.getUsername(), teamIdOf(saved),
                 "Signed out everywhere");
         return saved;

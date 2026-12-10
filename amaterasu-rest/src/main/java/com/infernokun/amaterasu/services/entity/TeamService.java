@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.HubSyncEvent;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -95,6 +96,7 @@ public class TeamService extends BaseService {
     /** Renames a team or changes its description, leaving its labs alone. */
     public Team editTeam(String id, String name, String description) {
         Team team = findSiteTeam(id);
+        String before = team.getName();
         if (name != null) {
             team.setName(requireUniqueName(name, id));
         }
@@ -102,7 +104,12 @@ public class TeamService extends BaseService {
             team.setDescription(description.trim());
         }
         team.setUpdatedAt(LocalDateTime.now());
-        return teamRepository.save(team);
+        Team saved = teamRepository.save(team);
+        if (!saved.getName().equals(before)) {
+            // Directory team group follows the name
+            events.publishEvent(HubSyncEvent.of(members(id).stream().map(User::getId).toList()));
+        }
+        return saved;
     }
 
     public List<User> members(String teamId) {
