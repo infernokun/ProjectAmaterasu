@@ -333,6 +333,9 @@ services:
       OVERWRITE_SETTING_Register_Server: "false"
       OVERWRITE_SETTING_Allow_Marketing_Emails: "false"
       OVERWRITE_SETTING_Update_EnableChecker: "false"
+      # Email two-factor is on by default and can't work offline; directory sign-ins would never finish
+      OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_By_Email_Enabled: "false"
+      OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_By_Email_Auto_Opt_In: "false"
       OVERWRITE_SETTING_LDAP_Enable: "true"
       OVERWRITE_SETTING_LDAP_Host: hub-ldap
       OVERWRITE_SETTING_LDAP_Port: "3890"
@@ -343,11 +346,18 @@ services:
       OVERWRITE_SETTING_LDAP_Authentication_Password: "${HUB_LDAP_BIND_PASSWORD:-}"
       OVERWRITE_SETTING_LDAP_User_Search_Filter: "(objectClass=person)"
       OVERWRITE_SETTING_LDAP_User_Search_Field: uid
+      # The server type defaults to Active Directory, which reads these instead
+      OVERWRITE_SETTING_LDAP_AD_User_Search_Field: uid
+      OVERWRITE_SETTING_LDAP_AD_Username_Field: uid
+      OVERWRITE_SETTING_LDAP_AD_Email_Field: mail
+      OVERWRITE_SETTING_LDAP_AD_Name_Field: cn
       OVERWRITE_SETTING_LDAP_Username_Field: uid
       OVERWRITE_SETTING_LDAP_Unique_Identifier_Field: uid
       OVERWRITE_SETTING_LDAP_Email_Field: mail
       OVERWRITE_SETTING_LDAP_Name_Field: cn
-      OVERWRITE_SETTING_LDAP_Login_Fallback: "true"
+      # Off: a fallback signs in with a local copy of the password, so old passwords and disabled
+      # players would still get in. hub-admin signs in over the API only (hub-setup).
+      OVERWRITE_SETTING_LDAP_Login_Fallback: "false"
     ports:
       - "127.0.0.1:8773:3000"
     depends_on:

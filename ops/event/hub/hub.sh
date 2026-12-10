@@ -146,7 +146,13 @@ setup_chat() {
     | curl -fsS -H 'Content-Type: application/json' --data @- "$api/login")
   uid=$(jq -r .data.userId <<< "$auth") tok=$(jq -r .data.authToken <<< "$auth")
   [ -n "$uid" ] && [ "$uid" != null ] || die "cannot sign in to Rocket.Chat as hub-admin"
-  rc() { curl -fsS -H "X-User-Id: $uid" -H "X-Auth-Token: $tok" -H 'Content-Type: application/json' "$@"; }
+  # Setting changes also want the password, as its SHA-256
+  local h; h=$(printf %s "$(get_env HUB_CHAT_ADMIN_PASSWORD)" | sha256sum | cut -d' ' -f1)
+  rc() { curl -fsS -H "X-User-Id: $uid" -H "X-Auth-Token: $tok" -H 'x-2fa-method: password' -H "x-2fa-code: $h" \
+    -H 'Content-Type: application/json' "$@"; }
+  # Server type "Other": Active Directory (the default) searches sAMAccountName, which lldap lacks.
+  # An empty value can't be set from the environment.
+  rc --data '{"value":""}' "$api/settings/LDAP_Server_Type" >/dev/null
   local ch rid
   for ch in help announcements; do
     rc "$api/channels.info?roomName=$ch" >/dev/null 2>&1 || rc --data "{\"name\":\"$ch\",\"readOnly\":$([ $ch = announcements ] && echo true || echo false)}" "$api/channels.create" >/dev/null

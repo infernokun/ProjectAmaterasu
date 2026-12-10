@@ -20,7 +20,9 @@ The names are under `HUB_DOMAIN`, which defaults to `EVENT_HOSTNAME` (so `home.c
 
 Groups the API keeps: `players` (everyone), `event-staff` (Amaterasu admins and staff), `team-<name>` per team. BookStack maps `event-staff` to its Admin role; Nextcloud sees all of them as groups for sharing.
 
-The apps read the directory as `hub-bind`, a read-only account. Nextcloud and Rocket.Chat also have a local `hub-admin` account for when the directory is down, and Uptime Kuma has only that one (`HUB_*_ADMIN_PASSWORD` in `.env`). BookStack and HedgeDoc only use the directory.
+The apps read the directory as `hub-bind`, a read-only account. Nextcloud has a local `hub-admin` account for when the directory is down, and Uptime Kuma has only that one (`HUB_*_ADMIN_PASSWORD` in `.env`). Rocket.Chat's `hub-admin` signs in over its API only: LDAP fallback is off, because it would keep accepting old passwords and disabled players. BookStack and HedgeDoc only use the directory.
+
+Disabling a player in Amaterasu removes them from the directory, so no new sign-in works anywhere. Sessions they already have in a service last until that service expires them.
 
 ## Set up
 
