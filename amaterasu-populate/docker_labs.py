@@ -90,7 +90,8 @@ def create(lab: Path, spec: dict, server: dict, author: str) -> None:
     room = call("POST", "/room", json={
         "name": spec["name"], "surroundTag": spec["surroundTag"], "scenario": spec["scenario"],
         "environmentMode": spec["environmentMode"], "environmentId": environment["id"],
-        "teamCredit": "SEE_TEAMMATES", "published": False})
+        "teamCredit": "SEE_TEAMMATES", "published": False,
+        "pauseStopsAnswers": spec.get("pauseStopsAnswers", True)})
     for name in spec.get("files", []):
         with open(lab / "files" / name, "rb") as f:
             call("POST", f"/room/{room['id']}/files", files={"file": (name, f)}, data={"name": name})
