@@ -7,6 +7,7 @@ The event has no internet. Everything is built at home, carried in on a USB stic
 | `make-bundle.sh` | Run at home: builds `amaterasu-<sha>.tar.gz`, its `.sha256` and a copy of `amaterasu.sh` |
 | `amaterasu.sh` | Run on the laptop: `install`, `upgrade`, `status`, `backup-now`, `tls-root`, `reset-admin-password` |
 | `Caddyfile` | The HTTPS proxy of the `tls` profile |
+| `hub/` | Player services: home page, wiki, files, chat, pad and tools, with one account for all of them. See [hub/README.md](hub/README.md) |
 
 Lab servers that run Docker instead of Proxmox are set up from the same bundle, built with `--lab-server`. See [Docker lab servers](../docker-host/README.md).
 
@@ -125,6 +126,10 @@ Firefox keeps its own list. Either import the file under Settings, Privacy & Sec
 | `DNS_UPSTREAM` | blank | Where other names go. Blank answers them NXDOMAIN, since there is no internet |
 
 It also answers NXDOMAIN for `use-application-dns.net`, which tells Firefox not to switch on DNS over HTTPS by itself. Port 53 is published on `DNS_BIND` only, so it doesn't clash with systemd-resolved on `127.0.0.53`; never set `DNS_BIND` to `0.0.0.0`. Clients only use it if the Wi-Fi router's DHCP hands out `192.168.20.10` as the DNS server.
+
+## Player services: the `hub` profile
+
+`amaterasu.sh hub-setup` turns on the player services (home page, BookStack, Nextcloud, Rocket.Chat, HedgeDoc, CyberChef and other tools) behind the same Caddy, with an lldap directory that Amaterasu keeps in step with its own accounts, so players use one password everywhere. `amaterasu.sh kali` writes the Firefox policies and CA for the Kali laptops. See [hub/README.md](hub/README.md).
 
 ## Firewall
 

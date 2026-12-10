@@ -1,0 +1,81 @@
+# Player services (hub profile, HUB_PROXY=on). Each is a name under HUB_DOMAIN; the event DNS
+# already answers every name under EVENT_HOSTNAME. Ports are the loopback ports in docker-compose.yml.
+(hub) {
+	tls internal
+	encode zstd gzip
+}
+
+home.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8770
+}
+
+wiki.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8771
+}
+
+files.{$HUB_DOMAIN} {
+	import hub
+	redir /.well-known/carddav /remote.php/dav 301
+	redir /.well-known/caldav /remote.php/dav 301
+	header Strict-Transport-Security "max-age=15552000"
+	request_body {
+		max_size 2GB
+	}
+	reverse_proxy 127.0.0.1:8772
+}
+
+chat.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8773
+}
+
+pad.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8774
+}
+
+cyberchef.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8775
+}
+
+tools.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8776
+}
+
+devdocs.{$HUB_DOMAIN} {
+	import hub
+	# DevDocs runs in development mode (production fetches docs from the internet), which only allows localhost
+	reverse_proxy 127.0.0.1:8777 {
+		header_up Host localhost
+		header_up -X-Forwarded-Host
+	}
+}
+
+gtfobins.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8778
+}
+
+lolbas.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8779
+}
+
+draw.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8780
+}
+
+paste.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8781
+}
+
+status.{$HUB_DOMAIN} {
+	import hub
+	reverse_proxy 127.0.0.1:8782
+}
