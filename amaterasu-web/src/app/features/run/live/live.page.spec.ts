@@ -19,7 +19,7 @@ const live = (roomId: string, roomName: string): RoomLive => ({
 });
 
 const controls: LabControls = {
-  rules: { opensAt: null, closesAt: null, freezeAt: null, answersPerMinute: 10 }, submissionsPaused: true,
+  rules: { opensAt: null, closesAt: null, freezeAt: null, answersPerMinute: 10 }, answersClosed: true, labState: 'PAUSED', pauseStopsAnswers: true,
 };
 
 describe('LivePage room picker', () => {
@@ -83,15 +83,15 @@ describe('LivePage room picker', () => {
     expect(api.live).not.toHaveBeenCalled();
   });
 
-  it('shows the lab\'s pause and freeze controls', async () => {
+  it('shows whether the lab takes answers, and the freeze control', async () => {
     auth.signIn({ id: 'f1', username: 'dkim' }, 'FACILITATOR');
     const fixture = create([{ id: 'r1', name: 'Winter Range' }]);
     await settle(fixture);
     await fixture.whenStable();
     fixture.detectChanges();
     const bar = (fixture.nativeElement as HTMLElement).querySelector('app-manage-controls')!;
-    expect(bar.textContent).toContain('Paused');
-    expect(bar.textContent).toContain('Resume');
+    expect(bar.textContent).toContain('Closed while paused');
+    expect(bar.textContent).toContain('Freeze now');
   });
 
   it('lists the lab\'s copies and rebuilds one after the confirm step', async () => {
@@ -124,7 +124,7 @@ describe('LivePage room picker', () => {
       labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null, tracker: null,
       canControl: true, note: null, copiesRunning: 0, copies: [], ownedCopies: true, labState: 'RUNNING', labStartedAt: '2026-12-09T09:00:00Z',
       labRun: { state: 'RUNNING', changedAt: '2026-12-09T09:00:00Z', changedBy: 'dkim', autoRun: false, opensAt: null, closesAt: null,
-        prepareLeadMinutes: 10, roster: null, prepare: null, choices: { teams: [], players: [] } },
+        pauseStopsAnswers: true, session: null },
     }));
     api.pauseLab.and.returnValue(of({ successful: true, message: 'Lab paused', environment: null }));
     await settle(fixture);

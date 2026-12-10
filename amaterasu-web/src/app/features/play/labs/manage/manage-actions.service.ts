@@ -10,11 +10,12 @@ import { CopyRebuild, RebuildTarget } from '../copy-rebuild';
 import { ManagePlayers, SubmissionQuery } from './lab-manage.models';
 import {
   AcceptAnswerDialogComponent, AcceptDialogData, CreditDialogComponent, CreditDialogData, GiveAttemptsDialogComponent,
-  GiveAttemptsDialogData, PlayerStatusDialogComponent, PlayerStatusDialogData, ResetDialogComponent, ResetDialogData,
+  GiveAttemptsDialogData, PlayerStatusDialogComponent, PlayerStatusDialogData, ResetAllDialogComponent, ResetAllDialogData,
+  ResetDialogComponent, ResetDialogData,
   StartOverDialogComponent, StartOverDialogData, StartOverResult,
 } from './manage-dialogs';
 
-export type ManageTab = 'overview' | 'submissions' | 'players' | 'questions' | 'activity';
+export type ManageTab = 'overview' | 'submissions' | 'players' | 'questions' | 'sessions' | 'activity';
 
 /**
  * The lab management page's shared state and actions, provided by the page: the lab, the open tab,
@@ -55,6 +56,11 @@ export class ManageActions {
 
   async reset(data: Omit<ResetDialogData, 'labId'>): Promise<void> {
     await this.open(ResetDialogComponent, { ...data, labId: this.labId() });
+  }
+
+  /** Clears everyone's progress in the lab, after the reason and the lab's name are typed. */
+  async resetAll(): Promise<void> {
+    await this.open<ResetAllDialogData>(ResetAllDialogComponent, { labId: this.labId(), roomName: this.roomName() });
   }
 
   async giveAttempts(data: Omit<GiveAttemptsDialogData, 'labId'>): Promise<void> {

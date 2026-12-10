@@ -11,6 +11,10 @@ import com.infernokun.amaterasu.models.entities.ctf.RoomUser;
 import com.infernokun.amaterasu.models.entities.ctf.TeamPointsAward;
 import com.infernokun.amaterasu.models.entities.ctf.dto.CTFEntityAnswerRequest;
 import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabManage;
+import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabSessionView;
+import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabRunState;
+import com.infernokun.amaterasu.services.entity.lab.LabSessionService;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.services.entity.ctf.LabManageService;
@@ -57,6 +61,7 @@ public class LabManageController {
     private final CTFAnswerRepository answerRepository;
     private final CurrentUser currentUser;
     private final AuditService auditService;
+    private final LabSessionService labSessionService;
     private final ApplicationEventPublisher events;
 
     /**
@@ -98,35 +103,28 @@ public class LabManageController {
     public record Awarded(String userId, String teamId, int points, Integer total) {
     }
 
-    public record PauseRequest(Boolean paused) {
+    /** Resets every player's progress in the lab. {@code confirm} must be true. */
+    public record ResetAllRequest(String reason, Boolean confirm) {
     }
 
     /** A null {@code freezeAt} unfreezes the scoreboard. */
     public record FreezeRequest(@JsonFormat(shape = JsonFormat.Shape.STRING) Instant freezeAt) {
     }
 
-    /** The lab's live controls: its rules and whether submissions are paused. */
-    public record Controls(RoomRules rules, boolean submissionsPaused) {
+    /**
+     * The lab's live controls: its rules, and whether answers are refused now (a lab with an environment takes none
+     * while stopped, nor while paused when {@code pauseStopsAnswers}). {@code labState} is null without an environment.
+     */
+    public record Controls(RoomRules rules, boolean answersClosed, LabRunState labState, boolean pauseStopsAnswers) {
         static Controls of(Room room) {
-            return new Controls(RoomRules.of(room), room.isPaused());
+            return new Controls(RoomRules.of(room), room.answersClosed(),
+                    room.effectiveMode() == EnvironmentMode.NONE ? null : room.runState(), room.pausesAnswers());
         }
     }
 
     @GetMapping("/controls")
     public ResponseEntity<ApiResponse<Controls>> controls(@PathVariable String roomId) {
         return buildSuccessResponse("Controls", Controls.of(runnable(roomId)), HttpStatus.OK);
-    }
-
-    /** Pauses or resumes answers in the lab. Refused answers are not attempts. */
-    @PutMapping("/pause")
-    public ResponseEntity<ApiResponse<Controls>> pause(@PathVariable String roomId, @RequestBody PauseRequest request) {
-        Room room = runnable(roomId);
-        if (request == null || request.paused() == null) {
-            throw new IllegalArgumentException("Say whether to pause or resume submissions");
-        }
-        room.setSubmissionsPaused(request.paused());
-        Room saved = saveControls(room, request.paused() ? "SUBMISSIONS_PAUSED" : "SUBMISSIONS_RESUMED", null);
-        return buildSuccessResponse(request.paused() ? "Submissions paused" : "Submissions resumed", Controls.of(saved), HttpStatus.OK);
     }
 
     /** Freezes the scoreboard players see at a time, or unfreezes it. */
@@ -283,6 +281,26 @@ public class LabManageController {
         RoomPointsService.Reset reset = roomPointsService.reset(room, user, question, reason);
         return buildSuccessResponse("Reset " + (question != null ? question.getQuestion() : "the whole lab") + " for "
                 + user.getUsername(), reset, HttpStatus.OK);
+    }
+
+    /** Every session of the lab, newest first, with who joined each and how they stood when it ended. */
+    @GetMapping("/sessions")
+    public ResponseEntity<ApiResponse<List<LabSessionView>>> sessions(@PathVariable String roomId) {
+        return buildSuccessResponse("Sessions", labSessionService.sessions(runnable(roomId)), HttpStatus.OK);
+    }
+
+    /** Clears every player's answers, points and hints and the team awards in the lab; seats and sessions stay. */
+    @PostMapping("/reset-all")
+    public ResponseEntity<ApiResponse<RoomPointsService.ResetAll>> resetAll(@PathVariable String roomId,
+                                                                           @RequestBody ResetAllRequest request) {
+        Room room = runnable(roomId);
+        if (request == null || !Boolean.TRUE.equals(request.confirm())) {
+            throw new IllegalArgumentException("Resetting everyone's progress cannot be undone. Send confirm: true to go ahead.");
+        }
+        String reason = RoomPointsService.requireReason(request.reason());
+        RoomPointsService.ResetAll reset = roomPointsService.resetAll(room, reason);
+        return buildSuccessResponse("Reset progress for " + reset.players() + (reset.players() == 1 ? " player" : " players")
+                + " in " + room.getName(), reset, HttpStatus.OK);
     }
 
     @PostMapping("/attempts")

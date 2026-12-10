@@ -34,6 +34,10 @@ public class RoomUserService {
         return roomUserRepository.findByRoomIdOrderByPointsDesc(roomId);
     }
 
+    public List<RoomUser> findByRoomId(String roomId) {
+        return roomUserRepository.findByRoomId(roomId);
+    }
+
     public Optional<RoomUser> findByUserAndRoom(User user, Room room) {
         return roomUserRepository.findByUserAndRoom(user, room);
     }

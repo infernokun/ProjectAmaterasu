@@ -463,8 +463,9 @@ public class RoomPlayService {
                 List.copyOf(orEmpty(room.getCategories())),
                 room.getScenario(), room.effectiveMode(), canRun, room.effectiveTeamCredit(), room.effectiveTeamMode(),
                 currentUser.isAuthenticated() && currentUser.canSeeAdminScenario(room) ? room.getAdminScenario() : null,
-                room.phaseAt(clock), room.getOpensAt(), room.getClosesAt(), room.getFreezeAt(), frozen, room.isPaused(),
-                room.getAnswersPerMinute(), clock);
+                room.phaseAt(clock), room.getOpensAt(), room.getClosesAt(), room.getFreezeAt(), frozen, room.answersClosed(),
+                room.getAnswersPerMinute(), clock,
+                room.effectiveMode() == com.infernokun.amaterasu.models.enums.EnvironmentMode.NONE ? null : room.runState());
     }
 
     /** Admins and the lab's facilitators, who always see it live. */

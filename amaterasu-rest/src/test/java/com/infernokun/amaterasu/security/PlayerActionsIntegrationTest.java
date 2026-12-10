@@ -78,7 +78,7 @@ class PlayerActionsIntegrationTest extends IntegrationSupport {
     private Room lab(EnvironmentMode mode, Lab environment) {
         return roomRepository.save(Room.builder().name(unique("lab")).scenario("Find the flags.").surroundTag("AMATERASU{x}")
                 .teamCredit(TeamCredit.SEE_TEAMMATES).teamMode(TeamMode.SITE).environment(environment).environmentMode(mode)
-                .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+                .facilitators(new ArrayList<>(List.of(facilitator.getId()))).labState(com.infernokun.amaterasu.models.enums.LabRunState.RUNNING).build());
     }
 
     private Lab vmLab() {

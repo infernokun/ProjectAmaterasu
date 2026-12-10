@@ -11,6 +11,7 @@ import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.Role;
@@ -69,7 +70,7 @@ class CopyLifetimeIntegrationTest extends IntegrationSupport {
 
     private Room lab(EnvironmentMode mode) {
         return roomRepository.save(Room.builder().name(unique("lab")).scenario("## Situation\nGo.")
-                .environment(environment).environmentMode(mode)
+                .environment(environment).environmentMode(mode).labState(LabRunState.RUNNING)
                 .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
     }
 
@@ -132,7 +133,9 @@ class CopyLifetimeIntegrationTest extends IntegrationSupport {
     void aStartedCopyGetsADeadlineAndItsPlayersExtendIt() throws Exception {
         Room room = lab(EnvironmentMode.PER_TEAM);
         Team red = team();
-        String redPlayer = token(user(Role.MEMBER, red));
+        User redMember = user(Role.MEMBER, red);
+        inSession(room, redMember);
+        String redPlayer = token(redMember);
         String bluePlayer = token(user(Role.MEMBER, team()));
         String soloPlayer = token(user(Role.MEMBER, null));
         String redCopy = start(room, "team:" + red.getId());
@@ -174,7 +177,9 @@ class CopyLifetimeIntegrationTest extends IntegrationSupport {
     void theJanitorPausesAnExpiredCopyAndPlayersSeeWhy() throws Exception {
         Room room = lab(EnvironmentMode.PER_TEAM);
         Team red = team();
-        String redPlayer = token(user(Role.MEMBER, red));
+        User redMember = user(Role.MEMBER, red);
+        inSession(room, redMember);
+        String redPlayer = token(redMember);
         String redCopy = start(room, "team:" + red.getId());
         call(post(extend(redCopy)), redPlayer).andExpect(status().isOk());
         LabTracker tracker = labTrackerRepository.findById(redCopy).orElseThrow();
@@ -194,7 +199,7 @@ class CopyLifetimeIntegrationTest extends IntegrationSupport {
         roomRepository.save(running);
         JsonNode env = data(call(get("/api/room/" + room.getId() + "/environment"), redPlayer).andExpect(status().isOk()).andReturn());
         assertThat(env.get("status").asText()).isEqualTo("PAUSED");
-        assertThat(env.get("note").asText()).isEqualTo("Paused after 1 h 15 m. Open the lab again to resume it.");
+        assertThat(env.get("note").asText()).isEqualTo("Paused after 1 h 15 m. Resume your copy to carry on.");
 
         // A resume starts a new deadline and clears the reason, but the run's extends stay used
         start(room, "team:" + red.getId());

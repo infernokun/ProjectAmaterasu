@@ -40,14 +40,12 @@ describe('lab rules', () => {
     expect(rulesProblem(draft)).toBeNull();
   });
 
-  it('starts and stops the lab on its clock by default, and prepares the roster 10 minutes early', () => {
+  it('starts and stops the lab on its clock by default, and a pause closes the questions by default', () => {
     const draft = rulesDraft(room);
-    expect(runFrom(draft)).toEqual({ autoRun: true, prepareLeadMinutes: 10 });
-    expect(runFrom(rulesDraft({ ...room, autoRun: false, prepareLeadMinutes: 45 }))).toEqual({ autoRun: false, prepareLeadMinutes: 45 });
+    expect(runFrom(draft)).toEqual({ autoRun: true, pauseStopsAnswers: true });
+    expect(runFrom(rulesDraft({ ...room, autoRun: false, pauseStopsAnswers: false }))).toEqual({ autoRun: false, pauseStopsAnswers: false });
     expect(rulesChanged({ ...draft, autoRun: false }, room)).toBeTrue();
-    expect(rulesChanged({ ...draft, prepareLead: 20 }, room)).toBeTrue();
-    expect(rulesProblem({ ...draft, prepareLead: 241 })).toContain('0 to 240');
-    expect(rulesProblem({ ...draft, prepareLead: 1.5 })).toContain('0 to 240');
-    expect(rulesProblem({ ...draft, prepareLead: 0 })).toBeNull();
+    expect(rulesChanged({ ...draft, pauseStopsAnswers: false }, room)).toBeTrue();
+    expect(rulesChanged(draft, room)).toBeFalse();
   });
 });

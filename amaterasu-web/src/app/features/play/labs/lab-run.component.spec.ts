@@ -4,7 +4,7 @@ import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentView, LabRunView, SecurityOnionStatus } from '../data/play.models';
-import { LabRunComponent, datasetRecords, prepareLine } from './lab-run.component';
+import { LabRunComponent, datasetRecords } from './lab-run.component';
 
 describe('LabRunComponent', () => {
   let fixture: ComponentFixture<LabRunComponent>;
@@ -13,12 +13,8 @@ describe('LabRunComponent', () => {
 
   const future = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
   const run = (patch: Partial<LabRunView> = {}): LabRunView => ({
-    state: 'STOPPED', changedAt: null, changedBy: null, autoRun: true, opensAt: null, closesAt: null, prepareLeadMinutes: 10,
-    roster: null, prepare: null,
-    choices: {
-      teams: [{ id: 'red', name: 'Red', members: 3 }, { id: 'blue', name: 'Blue', members: 2 }],
-      players: [{ id: 'u1', username: 'ana', teamId: 'red' }, { id: 'u2', username: 'bo', teamId: null }],
-    },
+    state: 'STOPPED', changedAt: null, changedBy: null, autoRun: true, opensAt: null, closesAt: null, pauseStopsAnswers: true,
+    session: null,
     ...patch,
   });
   const view = (patch: Partial<LabRunView> = {}): EnvironmentView => ({
@@ -28,7 +24,7 @@ describe('LabRunComponent', () => {
   const done = { successful: true, message: 'Done', environment: null };
 
   function render(environment: EnvironmentView) {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['startLab', 'pauseLab', 'stopLab', 'prepareCopies', 'saveRoster']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['startLab', 'pauseLab', 'stopLab']);
     confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['open']);
     TestBed.configureTestingModule({
       imports: [LabRunComponent],
@@ -58,13 +54,14 @@ describe('LabRunComponent', () => {
   it('starts a stopped lab and passes on the new environment', async () => {
     render(view());
     expect(text(el().querySelector('.state'))).toBe('Not started');
-    expect(buttons()).toEqual(['Start lab', 'Prepare copies for…']);
+    expect(buttons()).toEqual(['Start lab']);
+    expect(el().querySelector('.session-line')).toBeNull();
     const started = view({ state: 'RUNNING' });
     api.startLab.and.returnValue(of({ successful: true, message: 'Lab started', environment: started }));
     const emitted: EnvironmentView[] = [];
     fixture.componentInstance.changed.subscribe(env => emitted.push(env));
     await click('Start lab');
-    expect(api.startLab).toHaveBeenCalledWith('lab1', undefined);
+    expect(api.startLab).toHaveBeenCalledWith('lab1');
     expect(emitted).toEqual([started]);
   });
 
@@ -73,7 +70,7 @@ describe('LabRunComponent', () => {
     expect(text(el().querySelector('.state'))).toBe('Running');
     expect(text(el().querySelector('.when'))).toContain('Started');
     expect(text(el().querySelector('.when'))).toContain('by dkim');
-    expect(buttons()).toEqual(['Pause lab', 'Stop lab', 'Prepare copies for…']);
+    expect(buttons()).toEqual(['Pause lab', 'Stop lab']);
     api.pauseLab.and.returnValue(of(done));
     await click('Pause lab');
     expect(api.pauseLab).toHaveBeenCalledWith('lab1');
@@ -82,10 +79,10 @@ describe('LabRunComponent', () => {
   it('resumes a paused lab', async () => {
     render(view({ state: 'PAUSED' }));
     expect(text(el().querySelector('.state'))).toBe('Paused');
-    expect(buttons()).toEqual(['Resume lab', 'Stop lab', 'Prepare copies for…']);
+    expect(buttons()).toEqual(['Resume lab', 'Stop lab']);
     api.startLab.and.returnValue(of(done));
     await click('Resume lab');
-    expect(api.startLab).toHaveBeenCalledWith('lab1', undefined);
+    expect(api.startLab).toHaveBeenCalledWith('lab1');
   });
 
   it('asks before stopping the lab, and can pause instead', async () => {
@@ -95,6 +92,7 @@ describe('LabRunComponent', () => {
     await click('Stop lab');
     const asked = confirm.open.calls.mostRecent().args[0];
     expect(asked.message).toContain('waiting line is emptied');
+    expect(asked.message).toContain('session ends');
     expect(asked.typeToConfirm).toBe('Hunt');
     expect(api.stopLab).toHaveBeenCalledWith('lab1');
 
@@ -112,75 +110,26 @@ describe('LabRunComponent', () => {
     expect(api.stopLab).not.toHaveBeenCalled();
   });
 
-  it('prepares copies for everyone by default', async () => {
+  it('shows the open session and how many joined it', () => {
+    render(view({ state: 'RUNNING', session: { id: 's1', number: 3, startedAt: null, startedBy: 'dkim', players: 12 } }));
+    expect(text(el().querySelector('.session-line'))).toBe('Session 3 · 12 players joined');
+  });
+
+  it('says what a pause does to the questions', () => {
     render(view({ state: 'RUNNING' }));
-    await click('Prepare copies for…');
-    api.prepareCopies.and.returnValue(of(done));
-    await click('Prepare');
-    expect(api.prepareCopies).toHaveBeenCalledWith('lab1', { everyone: true, teamIds: [], playerIds: [], save: false });
-    expect(el().querySelector('.picker')).toBeNull();
-  });
-
-  it('prepares chosen teams and players and saves them as the roster', async () => {
-    render(view({ state: 'RUNNING' }));
-    await click('Prepare copies for…');
-    const chosen = el().querySelectorAll<HTMLInputElement>('.picker input[type=radio]')[1];
-    chosen.click();
-    fixture.detectChanges();
-    expect(button('Prepare').disabled).toBeTrue();
-    el().querySelector<HTMLInputElement>('[data-team="blue"]')!.click();
-    el().querySelector<HTMLInputElement>('[data-player="u2"]')!.click();
-    el().querySelector<HTMLInputElement>('.save-roster')!.click();
-    fixture.detectChanges();
-    api.prepareCopies.and.returnValue(of(done));
-    await click('Prepare');
-    expect(api.prepareCopies).toHaveBeenCalledWith('lab1', { everyone: false, teamIds: ['blue'], playerIds: ['u2'], save: true });
-  });
-
-  it('starts a stopped lab with a roster from the picker', async () => {
-    render(view());
-    await click('Prepare copies for…');
-    el().querySelectorAll<HTMLInputElement>('.picker input[type=radio]')[1].click();
-    fixture.detectChanges();
-    el().querySelector<HTMLInputElement>('[data-team="red"]')!.click();
-    fixture.detectChanges();
-    api.startLab.and.returnValue(of(done));
-    await click('Start lab and prepare');
-    expect(api.startLab).toHaveBeenCalledWith('lab1', { everyone: false, teamIds: ['red'], playerIds: [], save: false });
-  });
-
-  it('shows the saved roster by name, opens the picker on it, and clears it', async () => {
-    render(view({ roster: { everyone: false, teamIds: ['red'], playerIds: ['u2'] } }));
-    expect(text(el().querySelector('.roster'))).toContain('Saved roster: Red, bo');
-    await click('Prepare copies for…');
-    expect(el().querySelector<HTMLInputElement>('[data-team="red"]')!.checked).toBeTrue();
-    expect(el().querySelector<HTMLInputElement>('[data-player="u2"]')!.checked).toBeTrue();
-    api.saveRoster.and.returnValue(of(done));
-    await click('Clear');
-    expect(api.saveRoster).toHaveBeenCalledWith('lab1', { everyone: false, teamIds: [], playerIds: [] });
-  });
-
-  it('shows how preparing goes, with the failures', () => {
-    render(view({ state: 'RUNNING', prepare: { total: 12, ready: 5, starting: 2, waiting: 3, failed: 1, done: false, cancelled: false,
-      startedAt: '2026-12-09T09:00:00Z', by: 'dkim', failures: ['Blue: no server has room'] } }));
-    expect(text(el().querySelector('.prep-line'))).toBe('Preparing 12 copies: 5 ready, 2 starting, 3 in line, 1 failed');
-    expect(el().querySelector<HTMLElement>('.progress .bar span')!.style.width).toBe('50%');
-    expect(text(el().querySelector('.failures'))).toContain('Blue: no server has room');
-  });
-
-  it('says when preparing finished', () => {
-    expect(prepareLine({ total: 3, ready: 3, starting: 0, waiting: 0, failed: 0, done: true, cancelled: false, startedAt: '', by: null,
-      failures: [] })).toBe('Prepared 3 copies: 3 ready');
+    expect(text(el().querySelector('.pause-line'))).toBe('Questions close while paused');
+    TestBed.resetTestingModule();
+    render(view({ state: 'RUNNING', pauseStopsAnswers: false }));
+    expect(text(el().querySelector('.pause-line'))).toBe('Questions stay open while paused');
   });
 
   it('shows when the lab starts and stops itself', () => {
     const opensAt = future(2);
-    render(view({ opensAt, closesAt: future(4), roster: { everyone: true, teamIds: [], playerIds: [] }, prepareLeadMinutes: 15 }));
+    render(view({ opensAt, closesAt: future(4) }));
     const lines = [...el().querySelectorAll('.schedule')].map(line => text(line));
     expect(lines[0]).toContain('Starts itself at');
-    expect(lines[0]).toContain('prepares the roster 15 min before');
     expect(lines[1]).toContain('Stops itself at');
-    expect(text(el().querySelector('.roster'))).toContain('everyone who can see the lab');
+    expect(el().querySelector('.picker-toggle')).toBeNull();
   });
 
   it('leaves the schedule out when the lab does not run itself', () => {

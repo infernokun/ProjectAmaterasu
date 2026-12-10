@@ -6,7 +6,6 @@ import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.EnvironmentView;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabCard;
-import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabRunView.Roster;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomLive;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomOverview;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomStandings;
@@ -32,7 +31,7 @@ import static com.infernokun.amaterasu.utils.AmaterasuConstants.buildSuccessResp
 /**
  * Lab views for players, the scoreboard and facilitators, and running a lab's environment. Only admins and the lab's
  * facilitators run it (the lab, and each copy) or see /live; SecurityConfig also limits them to staff. Players only
- * arrive, which brings up their copy once the lab is started, and leave the waiting line.
+ * join a started lab, which brings up their copy, and leave the waiting line.
  */
 @RestController
 @RequiredArgsConstructor
@@ -57,17 +56,6 @@ public class RoomPlayController {
     public record CopyRequest(String target, String remoteServerId, boolean fresh) {
     }
 
-    /** Whose copies to prepare; save keeps it as the lab's roster, which the schedule prepares before it opens. */
-    public record RosterRequest(Boolean everyone, List<String> teamIds, List<String> playerIds, Boolean save) {
-        Roster roster() {
-            return new Roster(Boolean.TRUE.equals(everyone), teamIds, playerIds);
-        }
-    }
-
-    /** Start lab, optionally preparing copies for a roster. */
-    public record LabStartRequest(RosterRequest roster) {
-    }
-
     @GetMapping("/cards")
     public ResponseEntity<ApiResponse<List<LabCard>>> cards() {
         return buildSuccessResponse("Labs", roomPlayService.cards(currentUser.id()), HttpStatus.OK);
@@ -85,15 +73,16 @@ public class RoomPlayController {
     }
 
     /**
-     * The caller opened the lab: once staff started it, their copy comes up (their team's, their own, or the shared
-     * one; through the running limit and line) and a paused one resumes. Before that it does nothing. Idempotent.
+     * The caller joins the running lab: they are in its session and their copy comes up (their team's, their own, or
+     * the shared one; through the running limit and line); a paused one resumes. Refused while the lab is stopped or
+     * paused. Joining again is how a player resumes their copy.
      */
-    @PostMapping("/{roomId}/environment/arrive")
-    public ResponseEntity<ApiResponse<EnvironmentActionResult>> arrive(@PathVariable String roomId) {
+    @PostMapping("/{roomId}/environment/join")
+    public ResponseEntity<ApiResponse<EnvironmentActionResult>> join(@PathVariable String roomId) {
         Room room = currentUser.requireCanSee(roomService.findByRoomId(roomId));
         // A copy that cannot start now is no fault of the request: still 200, with successful false
-        ResponseEntity<ApiResponse<EnvironmentActionResult>> response = acted(roomId, labEnvironmentService.arrive(room),
-                "Arrived", "Your copy could not start", environment -> true);
+        ResponseEntity<ApiResponse<EnvironmentActionResult>> response = acted(roomId, labEnvironmentService.join(room),
+                "Joined", "Your copy could not start", environment -> true);
         return response.getStatusCode().is2xxSuccessful() ? response
                 : buildSuccessResponse(response.getBody().getMessage(), response.getBody().getData(), HttpStatus.OK);
     }
@@ -108,42 +97,22 @@ public class RoomPlayController {
                 "Environment started", "The environment did not start");
     }
 
-    /** Start lab: arriving players get their copies from now on. A roster's copies are prepared too. */
+    /** Start lab, or resume a paused one: players may join from now on. */
     @PostMapping("/{roomId}/environment/lab/start")
-    public ResponseEntity<ApiResponse<EnvironmentActionResult>> startLab(@PathVariable String roomId,
-                                                                         @RequestBody(required = false) LabStartRequest request) {
-        RosterRequest roster = request == null ? null : request.roster();
-        return acted(roomId, labRunService.start(runnable(roomId), roster == null ? null : roster.roster(),
-                roster != null && Boolean.TRUE.equals(roster.save())), "Lab started", "The lab did not start", environment -> true);
+    public ResponseEntity<ApiResponse<EnvironmentActionResult>> startLab(@PathVariable String roomId) {
+        return acted(roomId, labRunService.start(runnable(roomId)), "Lab started", "The lab did not start", environment -> true);
     }
 
-    /** Pause lab: every copy pauses and keeps its state. */
+    /** Pause lab: every copy pauses and keeps its state; answers wait too when the lab says so. */
     @PostMapping("/{roomId}/environment/lab/pause")
     public ResponseEntity<ApiResponse<EnvironmentActionResult>> pauseLab(@PathVariable String roomId) {
         return acted(roomId, labRunService.pause(runnable(roomId)), "Lab paused", "The lab did not pause", environment -> true);
     }
 
-    /** Stop lab: every copy stops and the waiting line empties. */
+    /** Stop lab: every copy stops, the waiting line empties and the session ends. */
     @PostMapping("/{roomId}/environment/lab/stop")
     public ResponseEntity<ApiResponse<EnvironmentActionResult>> stopLab(@PathVariable String roomId) {
         return acted(roomId, labRunService.stop(runnable(roomId)), "Lab stopped", "The lab did not stop", environment -> true);
-    }
-
-    /** Prepares copies for a roster now, a few at a time. */
-    @PostMapping("/{roomId}/environment/lab/prepare")
-    public ResponseEntity<ApiResponse<EnvironmentActionResult>> prepare(@PathVariable String roomId,
-                                                                        @RequestBody RosterRequest request) {
-        return acted(roomId, labRunService.prepare(runnable(roomId), request == null ? null : request.roster(),
-                request != null && Boolean.TRUE.equals(request.save())), "Preparing copies", "Copies were not prepared",
-                environment -> true);
-    }
-
-    /** Saves the roster prepared before the lab opens; an empty one clears it. */
-    @PostMapping("/{roomId}/environment/lab/roster")
-    public ResponseEntity<ApiResponse<EnvironmentActionResult>> roster(@PathVariable String roomId,
-                                                                       @RequestBody(required = false) RosterRequest request) {
-        return acted(roomId, labRunService.saveRoster(runnable(roomId), request == null ? null : request.roster()),
-                "Roster saved", "The roster was not saved", environment -> true);
     }
 
     @PostMapping("/{roomId}/environment/pause")

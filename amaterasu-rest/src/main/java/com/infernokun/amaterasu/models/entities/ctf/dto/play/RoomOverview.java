@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.LabPhase;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.TeamCredit;
 import com.infernokun.amaterasu.models.enums.TeamMode;
 
@@ -28,7 +29,8 @@ public record RoomOverview(
      * {@code canRun} is true for the lab's facilitators and admins. {@code adminScenario} is only set for
      * those CurrentUser.canSeeAdminScenario lets read it, and left out of the JSON otherwise. {@code frozen}
      * says the viewer sees standings and solves as of {@code freezeAt}. {@code serverTime} lets a countdown
-     * correct for the viewer's clock.
+     * correct for the viewer's clock. {@code submissionsPaused}: answers are refused now because the lab is stopped,
+     * or paused with its questions; {@code labState} says which (left out for a lab without an environment).
      */
     public record RoomInfo(String id, String name, String surroundTag, String creator, List<String> facilitators,
                            List<String> categories,
@@ -39,7 +41,8 @@ public record RoomOverview(
                            @JsonFormat(shape = JsonFormat.Shape.STRING) Instant closesAt,
                            @JsonFormat(shape = JsonFormat.Shape.STRING) Instant freezeAt,
                            boolean frozen, boolean submissionsPaused, Integer answersPerMinute,
-                           @JsonFormat(shape = JsonFormat.Shape.STRING) Instant serverTime) {
+                           @JsonFormat(shape = JsonFormat.Shape.STRING) Instant serverTime,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) LabRunState labState) {
     }
 
     /** The viewer's standing in this lab and their team, if they are on one. Rank is 0 before they score. */

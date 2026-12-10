@@ -16,6 +16,19 @@ import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.lab.PlayerCopyWaitRepository;
+import com.infernokun.amaterasu.repositories.lab.LabSessionPlayerRepository;
+import com.infernokun.amaterasu.repositories.lab.LabSessionRepository;
+import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
+import com.infernokun.amaterasu.repositories.ctf.TeamPointsAwardRepository;
+import com.infernokun.amaterasu.models.entities.ctf.TeamPointsAward;
+import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
+import com.infernokun.amaterasu.models.entities.ctf.CTFEntityAnswer;
+import com.infernokun.amaterasu.models.entities.ctf.RoomUser;
+import com.infernokun.amaterasu.models.entities.lab.LabSession;
+import com.infernokun.amaterasu.models.entities.lab.LabSessionPlayer;
+import com.infernokun.amaterasu.models.enums.LabSessionEnd;
+import com.infernokun.amaterasu.models.enums.RoomUserStatus;
+import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService;
 import com.infernokun.amaterasu.services.alt.LabActionService;
 import com.infernokun.amaterasu.services.entity.lab.LabRunService;
 import com.infernokun.amaterasu.utils.AESUtil;
@@ -41,7 +54,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Staff start, pause and stop whole labs, prepare copies ahead, and labs run themselves on their clock. */
+/** Staff start, pause and stop whole labs, each run a session players join; labs also run themselves on their clock. */
 @SpringBootTest
 @AutoConfigureMockMvc
 class LabRunIntegrationTest extends IntegrationSupport {
@@ -50,6 +63,10 @@ class LabRunIntegrationTest extends IntegrationSupport {
     @Autowired LabRunService labRunService;
     @Autowired PlayerCopyWaitRepository waits;
     @Autowired DataMigrations migrations;
+    @Autowired LabSessionRepository sessions;
+    @Autowired LabSessionPlayerRepository sessionPlayers;
+    @Autowired CTFAnswerRepository answers;
+    @Autowired TeamPointsAwardRepository teamAwards;
 
     private final AtomicInteger inFlight = new AtomicInteger();
     private final AtomicInteger mostAtOnce = new AtomicInteger();
@@ -114,33 +131,63 @@ class LabRunIntegrationTest extends IntegrationSupport {
         return roomRepository.findById(room.getId()).orElseThrow();
     }
 
+    private JsonNode join(Room room, User player) throws Exception {
+        return act(room, "join", null, token(player));
+    }
+
+    private LabSession session(Room room) {
+        return sessions.findByRoomIdOrderByNumberDesc(room.getId()).getFirst();
+    }
+
+    private List<String> joined(LabSession session) {
+        return sessionPlayers.findBySessionIdOrderByJoinedAtAsc(session.getId()).stream().map(LabSessionPlayer::getUserId).toList();
+    }
+
+    private LabTracker copyOf(User player) {
+        return copies().stream().filter(tracker -> player.getId().equals(tracker.getOwnerUserId())).findFirst().orElse(null);
+    }
+
     @Test
-    void sharedLabsStartOnArrivalOnceStartedAndPauseAndStopWithTheLab() throws Exception {
+    void aSharedCopyStartsWithTheLabAndPlayersJoinIt() throws Exception {
         Room room = lab(EnvironmentMode.SHARED, null);
         User ana = user(Role.MEMBER, null);
         String staff = token(facilitator);
 
-        assertThat(act(room, "arrive", null, token(ana)).get("environment").get("trackerId").isNull()).isTrue();
+        JsonNode early = join(room, ana);
+        assertThat(early.get("successful").asBoolean()).isFalse();
+        assertThat(early.get("message").asText()).isEqualTo("Waiting for your instructor to start this lab.");
+        assertThat(sessions.findByRoomIdOrderByNumberDesc(room.getId())).isEmpty();
+
         JsonNode started = act(room, "lab/start", null, staff);
         assertThat(started.get("environment").get("labState").asText()).isEqualTo("RUNNING");
         assertThat(started.get("environment").get("labRun").get("changedBy").asText()).isEqualTo(facilitator.getUsername());
         assertThat(events(LabRunService.STARTED, room.getId())).hasSize(1);
-        assertThat(act(room, "arrive", null, token(ana)).get("environment").get("status").asText()).isEqualTo("RUNNING");
-        assertThat(copies()).hasSize(1);
+        // The shared copy is up before anyone joins; players see it only once they join
+        assertThat(copiesIn(LabStatus.ACTIVE)).isEqualTo(1);
         assertThat(copies().getFirst().isShared()).isTrue();
+        assertThat(environment(room, token(ana)).get("trackerId").isNull()).isTrue();
+        assertThat(environment(room, token(ana)).get("joined").asBoolean()).isFalse();
 
-        JsonNode paused = act(room, "lab/pause", null, staff);
-        assertThat(paused.get("environment").get("labState").asText()).isEqualTo("PAUSED");
+        JsonNode joined = join(room, ana).get("environment");
+        assertThat(joined.get("joined").asBoolean()).isTrue();
+        assertThat(joined.get("status").asText()).isEqualTo("RUNNING");
+        assertThat(joined(session(room))).containsExactly(ana.getId());
+        assertThat(environment(room, staff).get("labRun").get("session").get("players").asInt()).isEqualTo(1);
+
+        act(room, "lab/pause", null, staff);
         assertThat(copiesIn(LabStatus.PAUSED)).isEqualTo(1);
-        // Arriving on a paused lab does nothing
-        JsonNode waiting = act(room, "arrive", null, token(ana));
-        assertThat(waiting.get("message").asText()).isEqualTo("Your instructor paused this lab.");
+        assertThat(session(room).getPausedAt()).isNotNull();
+        JsonNode refused = join(room, ana);
+        assertThat(refused.get("successful").asBoolean()).isFalse();
+        assertThat(refused.get("message").asText()).isEqualTo("Your instructor paused this lab.");
         assertThat(copiesIn(LabStatus.PAUSED)).isEqualTo(1);
 
-        String firstStart = reload(room).getLabStartedAt().toString();
+        // Resumed, the copy waits for a player to come back
         act(room, "lab/start", null, staff);
-        assertThat(reload(room).getLabStartedAt().toString()).isNotEqualTo(firstStart);
-        act(room, "arrive", null, token(ana));
+        assertThat(copiesIn(LabStatus.PAUSED)).isEqualTo(1);
+        assertThat(session(room).getPausedAt()).isNull();
+        assertThat(session(room).getPauses()).isEqualTo(1);
+        join(room, ana);
         assertThat(copiesIn(LabStatus.ACTIVE)).isEqualTo(1);
 
         JsonNode stopped = act(room, "lab/stop", null, staff);
@@ -148,127 +195,191 @@ class LabRunIntegrationTest extends IntegrationSupport {
         assertThat(copiesIn(LabStatus.STOPPED)).isEqualTo(1);
         assertThat(environment(room, token(ana)).get("note").asText()).isEqualTo("Waiting for your instructor to start this lab.");
         assertThat(events(LabRunService.STOPPED, room.getId())).hasSize(1);
+        assertThat(session(room).getEndReason()).isEqualTo(LabSessionEnd.MANUAL);
     }
 
     @Test
-    void stopLabStopsEveryCopyAndEmptiesTheLine() throws Exception {
+    void openingTheLabMakesNothingAndJoiningMakesTheCopy() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER, null);
+        User ana = user(Role.MEMBER, null);
+        act(room, "lab/start", null, token(facilitator));
+
+        JsonNode opened = environment(room, token(ana));
+        assertThat(opened.get("labState").asText()).isEqualTo("RUNNING");
+        assertThat(opened.get("joined").asBoolean()).isFalse();
+        call(get("/api/room/" + room.getId() + "/overview"), token(ana)).andExpect(status().isOk());
+        assertThat(copies()).isEmpty();
+        assertThat(joined(session(room))).isEmpty();
+
+        assertThat(join(room, ana).get("environment").get("status").asText()).isEqualTo("RUNNING");
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(joined(session(room))).containsExactly(ana.getId());
+        // Joining again records nothing new
+        join(room, ana);
+        assertThat(joined(session(room))).containsExactly(ana.getId());
+        assertThat(events(LabEnvironmentService.JOINED, room.getId())).hasSize(1);
+    }
+
+    @Test
+    void resumingTheLabLeavesAbsentPlayersCopiesPaused() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER, null);
+        User ana = user(Role.MEMBER, null);
+        User bo = user(Role.MEMBER, null);
+        String staff = token(facilitator);
+        act(room, "lab/start", null, staff);
+        join(room, ana);
+        join(room, bo);
+
+        act(room, "lab/pause", null, staff);
+        act(room, "lab/start", null, staff);
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+
+        // Ana comes back: only her copy resumes
+        join(room, ana);
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+
+        // New players can join a resumed lab, and staff resume any copy
+        User cy = user(Role.MEMBER, null);
+        join(room, cy);
+        assertThat(copyOf(cy).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        act(room, "start", Map.of("target", "player:" + bo.getId()), staff);
+        assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(joined(session(room))).containsExactly(ana.getId(), bo.getId(), cy.getId());
+        assertThat(session(room).getNumber()).isEqualTo(1);
+    }
+
+    @Test
+    void stopLabStopsEveryCopyEmptiesTheLineAndEndsTheSessionButKeepsScores() throws Exception {
         Room room = lab(EnvironmentMode.PER_PLAYER, 1);
         Team red = team();
         User ana = user(Role.MEMBER, red);
         User bo = user(Role.MEMBER, null);
         User cy = user(Role.MEMBER, null);
         String staff = token(facilitator);
+        CTFEntity question = ctfEntityRepository.save(challenge(room, "First", null, 0));
+        RoomUser seat = join(bo, room);
+        seat.setPoints(150);
+        seat = roomUserRepository.save(seat);
+        answers.save(CTFEntityAnswer.builder().roomUser(seat).ctfEntity(question).correct(true).attempts(1).score(150).build());
+
         act(room, "lab/start", null, staff);
-        act(room, "arrive", null, token(ana));
-        act(room, "arrive", null, token(bo));
-        act(room, "arrive", null, token(cy));
+        join(room, ana);
+        join(room, bo);
+        join(room, cy);
         assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).hasSize(2);
 
         act(room, "lab/pause", null, staff);
         assertThat(copiesIn(LabStatus.PAUSED)).isEqualTo(1);
-        // Paused copies hold no slot, but the line waits for the lab
         assertThat(copiesIn(LabStatus.ACTIVE)).isZero();
 
         act(room, "lab/stop", null, staff);
         assertThat(copiesIn(LabStatus.ACTIVE) + copiesIn(LabStatus.PAUSED)).isZero();
         assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).isEmpty();
         assertThat(reload(room).runState()).isEqualTo(LabRunState.STOPPED);
+
+        LabSession ended = session(room);
+        assertThat(ended.getEndedAt()).isNotNull();
+        assertThat(ended.getEndedBy()).isEqualTo(facilitator.getUsername());
+        assertThat(ended.getPausedAt()).isNull();
+        assertThat(ended.getPauses()).isEqualTo(1);
+        // Scores stay, and the session keeps how each player stood
+        assertThat(roomUserRepository.findById(seat.getId()).orElseThrow().getPoints()).isEqualTo(150);
+        assertThat(answers.findByRoomUserId(seat.getId())).hasSize(1);
+        LabSessionPlayer boAtEnd = sessionPlayers.findBySessionIdOrderByJoinedAtAsc(ended.getId()).stream()
+                .filter(player -> player.getUserId().equals(bo.getId())).findFirst().orElseThrow();
+        assertThat(boAtEnd.getPoints()).isEqualTo(150);
+        assertThat(boAtEnd.getSolved()).isEqualTo(1);
+
+        // The next start is a new session nobody joined yet
+        act(room, "lab/start", null, staff);
+        assertThat(session(room).getNumber()).isEqualTo(2);
+        assertThat(joined(session(room))).isEmpty();
+        assertThat(environment(room, token(bo)).get("joined").asBoolean()).isFalse();
+        assertThat(environment(room, token(bo)).get("trackerId").isNull()).isTrue();
     }
 
     @Test
-    void preparingCopiesRunsAFewAtATimeWithinTheLimit() throws Exception {
-        Room room = lab(EnvironmentMode.PER_PLAYER, 3);
-        Team red = team();
-        User ana = user(Role.MEMBER, red);
-        user(Role.MEMBER, red);
-        List<User> solo = new ArrayList<>();
-        for (int i = 0; i < 4; i++) {
-            solo.add(user(Role.MEMBER, null));
-        }
-        List<String> playerIds = new ArrayList<>(solo.stream().map(User::getId).toList());
-        playerIds.add(ana.getId());
-
-        JsonNode prepared = act(room, "lab/prepare", Map.of("teamIds", List.of(red.getId()), "playerIds", playerIds), token(facilitator));
-
-        // Red once (Ana is on it), four players: three copies within the limit, two in line
-        JsonNode progress = prepared.get("environment").get("labRun").get("prepare");
-        assertThat(progress.get("total").asInt()).isEqualTo(5);
-        assertThat(progress.get("ready").asInt()).isEqualTo(3);
-        assertThat(progress.get("waiting").asInt()).isEqualTo(2);
-        assertThat(progress.get("failed").asInt()).isZero();
-        assertThat(progress.get("done").asBoolean()).isTrue();
-        assertThat(copiesIn(LabStatus.ACTIVE)).isEqualTo(3);
-        assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).hasSize(2);
-        // VM labs start at most two at a time
-        assertThat(mostAtOnce.get()).isBetween(1, 2);
-        assertThat(events(LabRunService.PREPARED, room.getId())).hasSize(1);
-        // Prepared before the lab starts, players still wait for it
-        assertThat(environment(room, token(ana)).get("labState").asText()).isEqualTo("STOPPED");
-    }
-
-    @Test
-    void containerLabsPrepareSixAtATimeAndEveryoneMeansEveryPlayer() throws Exception {
-        box.setLabType(LabType.DOCKER_COMPOSE);
-        box.setVmIds(new ArrayList<>());
-        labRepository.save(box);
+    void staffSeeEverySessionWithWhoJoinedAndHowTheyStood() throws Exception {
         Room room = lab(EnvironmentMode.PER_PLAYER, null);
-        server(ServerType.DOCKER_HOST, true);
-        List<User> mine = new ArrayList<>();
-        for (int i = 0; i < 8; i++) {
-            mine.add(user(Role.MEMBER, null));
-        }
-        int batch = labRunService.batchSize(room);
-        assertThat(batch).isEqualTo(6);
+        User ana = user(Role.MEMBER, null);
+        String staff = token(facilitator);
+        RoomUser seat = join(ana, room);
+        act(room, "lab/start", null, staff);
+        join(room, ana);
+        seat.setPoints(40);
+        seat = roomUserRepository.save(seat);
+        act(room, "lab/stop", null, staff);
+        seat.setPoints(90);
+        roomUserRepository.save(seat);
+        act(room, "lab/start", null, staff);
 
-        act(room, "lab/prepare", Map.of("everyone", true), token(facilitator));
-
-        assertThat(mostAtOnce.get()).isLessThanOrEqualTo(6);
-        for (User player : mine) {
-            assertThat(copies()).anyMatch(tracker -> player.getId().equals(tracker.getOwnerUserId())
-                    && tracker.getLabStatus() == LabStatus.ACTIVE);
-        }
-        // Staff accounts get no copy
-        assertThat(copies()).noneMatch(tracker -> facilitator.getId().equals(tracker.getOwnerUserId()));
+        String url = "/api/room/" + room.getId() + "/manage/sessions";
+        call(get(url), token(ana)).andExpect(status().isForbidden());
+        JsonNode list = data(call(get(url), staff).andExpect(status().isOk()).andReturn());
+        assertThat(list).hasSize(2);
+        assertThat(list.get(0).get("number").asInt()).isEqualTo(2);
+        assertThat(list.get(0).get("endedAt").isNull()).isTrue();
+        assertThat(list.get(0).get("players")).isEmpty();
+        JsonNode first = list.get(1);
+        assertThat(first.get("startedBy").asText()).isEqualTo(facilitator.getUsername());
+        assertThat(first.get("endedBy").asText()).isEqualTo(facilitator.getUsername());
+        assertThat(first.get("endReason").asText()).isEqualTo("MANUAL");
+        assertThat(first.get("players")).hasSize(1);
+        assertThat(first.get("players").get(0).get("username").asText()).isEqualTo(ana.getUsername());
+        // As of the end, not as of now
+        assertThat(first.get("players").get(0).get("points").asInt()).isEqualTo(40);
+        assertThat(first.get("players").get(0).get("solved").asInt()).isZero();
     }
 
     @Test
-    void theLabStartsAndStopsOnItsClockAndPreparesItsRosterAhead() throws Exception {
+    void removedAndBannedPlayersCannotJoin() throws Exception {
+        Room room = lab(EnvironmentMode.SHARED, null);
+        User banned = user(Role.MEMBER, null);
+        RoomUser seat = join(banned, room);
+        seat.setRoomUserStatus(RoomUserStatus.BANNED);
+        roomUserRepository.save(seat);
+        act(room, "lab/start", null, token(facilitator));
+        send(post(path(room, "join")), null, token(banned)).andExpect(status().isForbidden());
+        assertThat(joined(session(room))).isEmpty();
+    }
+
+    @Test
+    void theLabStartsAndStopsOnItsClockWithASessionEachTime() throws Exception {
         Instant opens = Instant.now().plus(Duration.ofHours(1)).truncatedTo(ChronoUnit.SECONDS);
         Instant closes = opens.plus(Duration.ofHours(2));
         Room room = lab(EnvironmentMode.SHARED, null);
         room.setOpensAt(opens);
         room.setClosesAt(closes);
-        room.setPrepareLeadMinutes(10);
         room = roomRepository.save(room);
-        act(room, "lab/roster", Map.of("everyone", true), token(facilitator));
 
-        labRunService.runSchedule(opens.minus(Duration.ofMinutes(11)));
+        labRunService.runSchedule(opens.minus(Duration.ofMinutes(10)));
         assertThat(copies()).isEmpty();
         assertThat(reload(room).runState()).isEqualTo(LabRunState.STOPPED);
-
-        // Ten minutes ahead: the roster's copies, but the lab is not started yet
-        labRunService.runSchedule(opens.minus(Duration.ofMinutes(10)));
-        assertThat(copiesIn(LabStatus.ACTIVE)).isEqualTo(1);
-        assertThat(reload(room).runState()).isEqualTo(LabRunState.STOPPED);
-        assertThat(reload(room).getPreparedFor()).isEqualTo(opens);
-        labRunService.runSchedule(opens.minus(Duration.ofMinutes(5)));
-        assertThat(events(LabRunService.AUTO_PREPARED, room.getId())).hasSize(1);
 
         labRunService.runSchedule(opens);
         assertThat(reload(room).runState()).isEqualTo(LabRunState.RUNNING);
         assertThat(reload(room).getLabStateBy()).isEqualTo("system");
         assertThat(events(LabRunService.AUTO_STARTED, room.getId())).hasSize(1);
+        assertThat(copiesIn(LabStatus.ACTIVE)).isEqualTo(1);
+        assertThat(session(room).getStartedBy()).isEqualTo("system");
+        assertThat(session(room).isOpen()).isTrue();
 
         // Stopped by hand, it is not started again for the same time, nor after a restart (state is stored)
         act(room, "lab/stop", null, token(facilitator));
+        assertThat(session(room).getEndReason()).isEqualTo(LabSessionEnd.MANUAL);
         labRunService.runSchedule(opens.plus(Duration.ofMinutes(1)));
         assertThat(reload(room).runState()).isEqualTo(LabRunState.STOPPED);
         assertThat(events(LabRunService.AUTO_STARTED, room.getId())).hasSize(1);
 
         act(room, "lab/start", null, token(facilitator));
+        assertThat(session(room).getNumber()).isEqualTo(2);
         labRunService.runSchedule(closes);
         assertThat(reload(room).runState()).isEqualTo(LabRunState.STOPPED);
         assertThat(copiesIn(LabStatus.ACTIVE)).isZero();
+        assertThat(session(room).getEndReason()).isEqualTo(LabSessionEnd.SCHEDULE);
+        assertThat(session(room).getEndedBy()).isEqualTo("system");
         labRunService.runSchedule(closes.plus(Duration.ofMinutes(3)));
         assertThat(events(LabRunService.AUTO_STOPPED, room.getId())).hasSize(1);
         assertThat(reload(room).getAutoStoppedFor()).isEqualTo(closes);
@@ -302,8 +413,8 @@ class LabRunIntegrationTest extends IntegrationSupport {
     void playersCannotRunTheLab() throws Exception {
         Room room = lab(EnvironmentMode.PER_TEAM, null);
         String player = token(user(Role.MEMBER, null));
-        for (String action : List.of("lab/start", "lab/pause", "lab/stop", "lab/prepare", "lab/roster", "start", "pause", "stop", "rebuild")) {
-            send(post(path(room, action)), Map.of("everyone", true), player).andExpect(status().isForbidden());
+        for (String action : List.of("lab/start", "lab/pause", "lab/stop", "start", "pause", "stop", "rebuild")) {
+            send(post(path(room, action)), null, player).andExpect(status().isForbidden());
         }
         // A facilitator of another lab neither
         String other = token(user(Role.FACILITATOR, null));
@@ -335,17 +446,77 @@ class LabRunIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void aFailedCopyWaitsForStaffInsteadOfStartingOnEveryArrival() throws Exception {
+    void aFailedCopyWaitsForStaffInsteadOfStartingOnEveryJoin() throws Exception {
         Room room = lab(EnvironmentMode.PER_PLAYER, null);
         User ana = user(Role.MEMBER, null);
         act(room, "lab/start", null, token(facilitator));
         labTrackerRepository.save(LabTracker.builder().labStarted(box).ownerUserId(ana.getId()).labStatus(LabStatus.FAILED)
                 .remoteServer(server).build());
 
-        JsonNode arrived = act(room, "arrive", null, token(ana));
-        assertThat(arrived.get("successful").asBoolean()).isFalse();
-        assertThat(arrived.get("environment").get("note").asText()).isEqualTo("Your copy could not start. Your instructor can start it again.");
+        JsonNode joined = join(room, ana);
+        assertThat(joined.get("successful").asBoolean()).isFalse();
+        assertThat(joined.get("environment").get("note").asText()).isEqualTo("Your copy could not start. Your instructor can start it again.");
         assertThat(mostAtOnce.get()).isZero();
     }
 
+    @Test
+    void labsRunningFromBeforeSessionsGetOneJoinedByTheirCopiesPlayers() {
+        Room room = lab(EnvironmentMode.PER_PLAYER, null);
+        room.setLabState(LabRunState.RUNNING);
+        room.setLabStateBy("ops");
+        room = roomRepository.save(room);
+        Team red = team();
+        User ana = user(Role.MEMBER, red);
+        User bo = user(Role.MEMBER, red);
+        User cy = user(Role.MEMBER, null);
+        User di = user(Role.MEMBER, null);
+        labTrackerRepository.save(LabTracker.builder().labStarted(box).labOwner(red).labStatus(LabStatus.ACTIVE).build());
+        labTrackerRepository.save(LabTracker.builder().labStarted(box).ownerUserId(cy.getId()).labStatus(LabStatus.ACTIVE).build());
+        labTrackerRepository.save(LabTracker.builder().labStarted(box).ownerUserId(di.getId()).labStatus(LabStatus.STOPPED).build());
+
+        migrations.sessionsForRunningLabs();
+        migrations.sessionsForRunningLabs();
+
+        assertThat(sessions.findByRoomIdOrderByNumberDesc(room.getId())).hasSize(1);
+        assertThat(session(room).getStartedBy()).isEqualTo("ops");
+        assertThat(joined(session(room))).containsExactlyInAnyOrder(ana.getId(), bo.getId(), cy.getId());
+    }
+
+    @Test
+    void resettingAllProgressClearsScoresButKeepsSeatsAndSessions() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER, null);
+        Team red = team();
+        User ana = user(Role.MEMBER, red);
+        String staff = token(facilitator);
+        CTFEntity question = ctfEntityRepository.save(challenge(room, "First", null, 0));
+        RoomUser seat = join(ana, room);
+        seat.setPoints(150);
+        seat = roomUserRepository.save(seat);
+        answers.save(CTFEntityAnswer.builder().roomUser(seat).ctfEntity(question).correct(true).attempts(1).score(150).build());
+        teamAwards.save(TeamPointsAward.builder().roomId(room.getId()).teamId(red.getId()).teamName(red.getName()).points(20)
+                .reason("Fast").build());
+        act(room, "lab/start", null, staff);
+        join(room, ana);
+        act(room, "lab/stop", null, staff);
+
+        String url = "/api/room/" + room.getId() + "/manage/reset-all";
+        send(post(url), Map.of("reason", "Dry run", "confirm", true), token(ana)).andExpect(status().isForbidden());
+        send(post(url), Map.of("reason", "Dry run"), staff).andExpect(status().isBadRequest());
+        send(post(url), Map.of("reason", " ", "confirm", true), staff).andExpect(status().isBadRequest());
+        JsonNode reset = data(send(post(url), Map.of("reason", "Dry run", "confirm", true), staff).andExpect(status().isOk()).andReturn());
+
+        assertThat(reset.get("players").asInt()).isEqualTo(1);
+        assertThat(reset.get("answers").asInt()).isEqualTo(1);
+        assertThat(reset.get("teamAwards").asInt()).isEqualTo(1);
+        RoomUser after = roomUserRepository.findById(seat.getId()).orElseThrow();
+        assertThat(after.getPoints()).isZero();
+        assertThat(after.getPointsHistory()).last().satisfies(entry -> assertThat(entry.getReason()).contains("Dry run"));
+        assertThat(answers.findByRoomUserId(seat.getId())).isEmpty();
+        assertThat(teamAwards.findByRoomId(room.getId())).isEmpty();
+        assertThat(events("LAB_PROGRESS_RESET", room.getId())).hasSize(1);
+        // The session keeps how Ana stood when it ended
+        LabSessionPlayer kept = sessionPlayers.findBySessionIdOrderByJoinedAtAsc(session(room).getId()).getFirst();
+        assertThat(kept.getPoints()).isEqualTo(150);
+        assertThat(kept.getSolved()).isEqualTo(1);
+    }
 }

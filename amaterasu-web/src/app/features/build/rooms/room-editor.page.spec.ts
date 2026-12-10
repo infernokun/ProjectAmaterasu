@@ -148,7 +148,7 @@ describe('RoomEditorPage', () => {
     save().click();
     await fixture.whenStable();
     expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({
-      environmentMode: 'PER_PLAYER', environmentId: 'lab1', maxPlayerCopies: 8, autoRun: true, prepareLeadMinutes: 10,
+      environmentMode: 'PER_PLAYER', environmentId: 'lab1', maxPlayerCopies: 8, autoRun: true, pauseStopsAnswers: true,
     }));
   });
 
@@ -181,23 +181,25 @@ describe('RoomEditorPage', () => {
     expect([...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')).toBeUndefined();
   });
 
-  it('sends whether the lab starts and stops itself, and how early the roster is prepared', async () => {
+  it('sends whether the lab starts and stops itself, and what a pause does', async () => {
     goTo('teams');
     const auto = el().querySelector<HTMLInputElement>('.auto-run input')!;
     expect(auto.checked).toBeTrue();
     expect(el().querySelector('.auto-run')!.textContent).toContain('Start the lab at opens-at and stop it at closes-at');
-    const lead = el().querySelector<HTMLInputElement>('.prepare-lead')!;
-    expect(lead.value).toBe('10');
-    lead.value = '30';
-    lead.dispatchEvent(new Event('input'));
+    const pause = el().querySelector('.pause-stops')!;
+    expect(pause.textContent).toContain('When the lab is paused');
+    const [machinesOnly, both] = [...pause.querySelectorAll<HTMLInputElement>('input[type=radio]')];
+    expect(both.checked).toBeTrue();
+    expect(machinesOnly.parentElement!.textContent).toContain('Pause the machines only (questions stay open)');
+    machinesOnly.click();
     auto.click();
     fixture.detectChanges();
     api.updateRoom.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
       scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null,
-      teamCredit: 'SEE_TEAMMATES' as const, published: true, autoRun: false, prepareLeadMinutes: 30 }));
+      teamCredit: 'SEE_TEAMMATES' as const, published: true, autoRun: false, pauseStopsAnswers: false }));
     [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === 'Save')!.click();
     await fixture.whenStable();
-    expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({ autoRun: false, prepareLeadMinutes: 30 }));
+    expect(api.updateRoom).toHaveBeenCalledWith('r1', jasmine.objectContaining({ autoRun: false, pauseStopsAnswers: false }));
   });
 
   const saveLab = async (adminScenario = '') => {

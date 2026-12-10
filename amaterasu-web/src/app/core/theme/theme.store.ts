@@ -30,16 +30,25 @@ export const ThemeStore = signalStore(
       return pref === 'system' ? (systemDark() ? 'dark' : 'light') : pref;
     }),
   })),
-  withMethods((store, session = inject(SessionStore)) => ({
-    setPreference(preference: ThemePreference): void {
+  withMethods((store, session = inject(SessionStore)) => {
+    const setPreference = (preference: ThemePreference): void => {
       patchState(store, { preference });
       writeStorage(DEVICE_THEME_KEY, preference);
       const userId = session.user()?.id;
       if (userId) {
         writeStorage(userThemeKey(userId), preference);
       }
-    },
-  })),
+    };
+    return {
+      setPreference,
+      /** Shows the other theme; landing back on the system's own theme goes back to matching it. */
+      toggle(): void {
+        const target: Theme = store.theme() === 'dark' ? 'light' : 'dark';
+        const system: Theme = store.systemDark() ? 'dark' : 'light';
+        setPreference(target === system ? 'system' : target);
+      },
+    };
+  }),
   withHooks({
     onInit(store, document = inject(DOCUMENT), session = inject(SessionStore)) {
       const media = document.defaultView?.matchMedia?.('(prefers-color-scheme: dark)');

@@ -39,10 +39,31 @@ export function ordinal(n: number): string {
 /** The key a player's place in line is busy under; their request names no target. */
 const OWN = 'own';
 
+type Bucket = 'running' | 'paused' | 'failed' | 'waiting' | 'notStarted';
+export type CopyFilter = 'inUse' | Bucket | 'all';
+type Kind = 'team' | 'player' | 'shared';
+type BulkAction = 'start' | 'pause' | 'stop' | 'rebuild';
+
+/** One line of the copies table: a copy, a place in line, or a copy that is also in line. */
+export interface CopyRow {
+  target: string;
+  label: string;
+  kind: Kind;
+  copy: EnvironmentCopy | null;
+  wait: WaitingCopy | null;
+  position: number | null;
+  bucket: Bucket;
+}
+
+const kindOf = (target: string): Kind =>
+  target === 'shared' ? 'shared' : target.startsWith('team:') ? 'team' : 'player';
+
+let nextUid = 0;
+
 /**
- * A lab's environment. Players see whether the lab runs, their copy's status and, while it runs, how to
- * get in, or their place in line. Admins and the lab's facilitators start, pause and stop the lab, and
- * get every copy with its own Start, Pause, Stop and Rebuild.
+ * A lab's environment. Players see whether the lab runs, join it with a click (and come back to a paused
+ * copy the same way), then their copy's status and how to get in, or their place in line. Admins and the
+ * lab's facilitators start, pause and stop the lab, and get every copy with its own Start, Pause, Stop and Rebuild.
  */
 @Component({
   selector: 'app-environment-bar',
@@ -109,12 +130,34 @@ const OWN = 'own';
                   <button type="button" class="btn sm" [disabled]="!!busy()[own]" (click)="leaveLine()">
                     @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Leave line</button>
                 </div>
+              } @else if (!joined()) {
+                @if (!environment().note) {
+                <div class="banner join-lab" role="status">
+                  <app-icon name="play" size="sm" />
+                  <div class="stack tight">
+                    <strong>This lab is running</strong>
+                    <span class="small dim">{{ joinLine() }}</span>
+                  </div>
+                  <button type="button" class="btn sm primary" [disabled]="!!busy()[own]" (click)="join()">
+                    @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Join lab</button>
+                </div>
+                }
               } @else if (status() === 'FAILED') {
                 <div class="small dim note copy-state" role="status"><app-icon name="alert" size="sm" />{{ environment().note || failedNote }}</div>
               } @else if (status() === 'PAUSED') {
-                <div class="small dim note copy-state auto-paused" role="status"><app-icon name="clock" size="sm" />{{ tracker()?.autoPauseReason ? tracker()!.autoPauseReason + '. ' : '' }}Your copy is paused; progress is kept. Your instructor can resume it.</div>
-              } @else if (status() === 'STARTING' || (status() === 'NOT_RUNNING' && !environment().note)) {
+                <div class="banner rejoin" role="status">
+                  <app-icon name="pause" size="sm" />
+                  <span class="small dim grow">{{ tracker()?.autoPauseReason ? tracker()!.autoPauseReason + '. ' : '' }}Your copy is paused; your progress is kept.</span>
+                  <button type="button" class="btn sm primary" [disabled]="!!busy()[own]" (click)="join()">
+                    @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="play" size="sm" />}Resume my copy</button>
+                </div>
+              } @else if (status() === 'STARTING' || busy()[own]) {
                 <div class="small dim note copy-state" role="status"><app-icon name="spinner" size="sm" [spin]="true" />{{ startingLine() }}</div>
+              } @else if (status() === 'NOT_RUNNING' && !environment().note) {
+                <div class="banner rejoin" role="status">
+                  <span class="small dim grow">{{ environment().mode === 'SHARED' ? 'You are not in the shared copy right now.' : 'Your copy is not running.' }}</span>
+                  <button type="button" class="btn sm primary" (click)="join()"><app-icon name="play" size="sm" />Rejoin</button>
+                </div>
               }
             }
           }
@@ -124,15 +167,15 @@ const OWN = 'own';
         </div>
       }
 
-      @if (environment().canControl && copies().length) {
+      @if (environment().canControl && (copies().length || waiting().length)) {
         <div class="copies stack tight" aria-label="Copies">
           <div class="row between copies-head">
-            <span class="nav-label">{{ environment().mode === 'SHARED' ? 'Shared copy' : 'Copies' }}</span>
-            @if (environment().mode !== 'SHARED' && teamCopiesToStart().length) {
-              <button type="button" class="btn sm" [disabled]="startingAll() || !!environment().cannotStart" (click)="startAll()">
-                @if (startingAll()) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="play" size="sm" />}
-                Start for every team</button>
-            }
+            <div class="row tight-row">
+              <span class="nav-label" id="{{ uid }}-caption">{{ environment().mode === 'SHARED' ? 'Shared copy' : 'Copies' }}</span>
+              @if (environment().mode !== 'SHARED') {
+                <span class="small muted summary">{{ summary() }}</span>
+              }
+            </div>
           </div>
           @if (runsOn().length) {
             <div class="row runs small" aria-label="Servers this environment can run on">
@@ -150,83 +193,159 @@ const OWN = 'own';
               <div class="small dim placement" role="status"><app-icon name="server" size="sm" />New copies start on <strong class="mono">{{ server }}</strong></div>
             }
           }
-          @for (copy of copies(); track copy.target) {
-            <div class="row between copy" [attr.data-target]="copy.target">
-              <div class="row tight-row copy-name">
-                <strong>{{ copy.label }}</strong>
-                @if (copy.target !== 'shared' && !copy.userId) {
-                  <span class="small muted">{{ copy.members }} {{ copy.members === 1 ? 'member' : 'members' }}</span>
-                }
-                <app-status-badge [tone]="copyMeta(copy).tone" [label]="copyMeta(copy).label" />
-                @if (copyTrackers().get(copy.target); as t) {
-                  @if (copyStatus(copy) === 'RUNNING') {
-                    <app-copy-lifetime [tracker]="t" [allowExtend]="true" (extended)="applyTracker($event)" />
-                  } @else if (copyStatus(copy) === 'PAUSED' && t.autoPauseReason) {
-                    <span class="small muted reason">{{ t.autoPauseReason }}</span>
-                  }
-                }
-                @if (copy.server) {
-                  <span class="small on" [class.down]="!copy.serverOnline">on <span class="mono">{{ copy.server }}</span>@if (!copy.serverOnline) { (offline)}</span>
+          @if (environment().mode !== 'SHARED') {
+            <div class="row filters">
+              <div class="seg" role="group" aria-label="Show copies">
+                @for (option of filterOptions(); track option.value) {
+                  <button type="button" [class.on]="filter() === option.value" [attr.aria-pressed]="filter() === option.value"
+                          [attr.data-filter]="option.value" (click)="setFilter(option.value)">{{ option.label }} <span class="num dim">{{ option.count }}</span></button>
                 }
               </div>
-              <div class="row copy-actions">
-                @if (busy()[copy.target]; as action) {
-                  <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabels[action] }}</button>
-                } @else if (stranded(copy)) {
-                  @if (copy.freshOn) {
-                    <button type="button" class="btn sm primary" (click)="startFresh(copy)"><app-icon name="play" size="sm" />Start fresh on {{ copy.freshOn }}</button>
-                  } @else {
-                    <button type="button" class="btn sm" disabled [attr.title]="copy.server + ' is offline and no other server can run this'"><app-icon name="play" size="sm" />Start</button>
+              @if (hasBothKinds()) {
+                <div class="seg" role="group" aria-label="Teams or players">
+                  @for (option of kindOptions; track option.value) {
+                    <button type="button" [class.on]="kind() === option.value" [attr.aria-pressed]="kind() === option.value"
+                            (click)="kind.set(option.value)">{{ option.label }}</button>
                   }
-                } @else {
-                  @switch (copyStatus(copy)) {
-                    @case ('NOT_RUNNING') {
-                      <button type="button" class="btn sm primary" [disabled]="!!environment().cannotStart"
-                              [attr.title]="environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start</button>
-                    }
-                    @case ('FAILED') {
-                      <button type="button" class="btn sm primary" [disabled]="!copy.server && !!environment().cannotStart"
-                              [attr.title]="copy.server ? null : environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />{{ copy.server ? 'Start again' : 'Start a fresh copy' }}</button>
-                    }
-                    @case ('PAUSED') {
-                      <button type="button" class="btn sm primary" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Resume</button>
-                    }
-                    @case ('RUNNING') {
-                      <button type="button" class="btn sm" (click)="act(copy, 'pause')"><app-icon name="pause" size="sm" />Pause</button>
-                    }
-                  }
-                  @if (copyStatus(copy) === 'RUNNING' || copyStatus(copy) === 'PAUSED') {
-                    <button type="button" class="btn sm danger" (click)="stop(copy)"><app-icon name="stop" size="sm" />Stop</button>
-                  }
-                  @if (copy.server && copyStatus(copy) !== 'NOT_RUNNING') {
-                    <button type="button" class="btn sm" (click)="rebuild(copy)" [attr.aria-label]="'Rebuild ' + copy.label">
-                      <app-icon name="refresh" size="sm" />Rebuild</button>
-                  }
-                  @if (copy.trackerId && copyStatus(copy) !== 'NOT_RUNNING') {
-                    <a class="btn sm ghost" [routerLink]="['/labs', labId(), 'details']" [queryParams]="{ copy: copy.trackerId }"
-                       [attr.aria-label]="'Details of ' + copy.label">Details</a>
-                  }
-                }
-              </div>
+                </div>
+              }
+              @if (rows().length > searchFrom) {
+                <input class="input search" type="search" placeholder="Find a team or player" aria-label="Find a team or player"
+                       [value]="query()" (input)="query.set($any($event.target).value)">
+              }
             </div>
           }
-          @if (waiting().length) {
-            <div class="line stack tight" aria-label="Waiting line">
-              <span class="nav-label">Waiting · {{ waiting().length }}</span>
-              <ol class="line-list">
-                @for (wait of waiting(); track wait.target) {
-                  <li class="row between copy" [attr.data-line]="wait.target">
-                    <span><strong>{{ wait.label }}</strong> <span class="small muted">{{ wait.teamId ? 'team' : 'player' }}</span></span>
-                    <button type="button" class="btn sm ghost" [disabled]="!!busy()['line:' + wait.target]"
-                            (click)="takeOutOfLine(wait)" [attr.aria-label]="'Take ' + wait.label + ' out of the line'">Take out</button>
-                  </li>
-                }
-              </ol>
+          @if (selectedRows().length) {
+            <div class="row bulk" role="group" aria-label="Selected copies">
+              <strong class="small">{{ selectedRows().length }} selected</strong>
+              @for (action of bulkActions(); track action.action) {
+                <button type="button" class="btn sm" [class.danger]="action.action === 'stop'" [disabled]="bulkBusy()"
+                        (click)="runBulk(action.action)">{{ action.label }} {{ action.count }}</button>
+              }
+              <button type="button" class="btn sm ghost" [disabled]="bulkBusy()" (click)="selected.set([])">Clear</button>
+              @if (bulkBusy()) {<app-icon name="spinner" size="sm" [spin]="true" />}
+            </div>
+          }
+          @if (visibleRows().length) {
+            <div class="table-wrap" tabindex="0" role="region" [attr.aria-labelledby]="uid + '-caption'">
+              <table class="t copies-table">
+                <thead>
+                  <tr>
+                    @if (selectable()) {
+                      <th class="pick"><label class="check"><input type="checkbox" [checked]="allVisibleSelected()"
+                          [indeterminate]="someVisibleSelected()" (change)="toggleAll($any($event.target).checked)"
+                          aria-label="Select every copy shown"></label></th>
+                    }
+                    <th scope="col">{{ environment().mode === 'SHARED' ? 'Copy' : 'Team or player' }}</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Server</th>
+                    <th scope="col" class="r"><span class="visually-hidden">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of visibleRows(); track row.target; let i = $index) {
+                    <tr class="copy" [class.waiting]="row.bucket === 'waiting'" [attr.data-target]="row.copy ? row.target : null"
+                        [attr.data-line]="row.wait ? row.target : null">
+                      @if (selectable()) {
+                        <td class="pick">
+                          @if (row.copy && row.bucket !== 'waiting') {
+                            <label class="check"><input type="checkbox" [checked]="isSelected(row.target)"
+                                (change)="toggle(row.target, $any($event.target).checked)" [attr.aria-label]="'Select ' + row.label"></label>
+                          }
+                        </td>
+                      }
+                      <th scope="row" class="name">
+                        <strong>{{ row.label }}</strong>
+                        @if (row.kind !== 'shared') {
+                          <span class="small muted kind">{{ kindLine(row) }}</span>
+                        }
+                      </th>
+                      <td class="state">
+                        @if (row.bucket === 'waiting') {
+                          <app-status-badge tone="work" [label]="'Waiting · ' + ordinal(row.position!)" />
+                        } @else if (row.copy; as copy) {
+                          <app-status-badge [tone]="copyMeta(copy).tone" [label]="copyMeta(copy).label" />
+                          @if (copyTrackers().get(copy.target); as t) {
+                            @if (copyStatus(copy) === 'RUNNING') {
+                              <app-copy-lifetime [tracker]="t" [allowExtend]="true" (extended)="applyTracker($event)" />
+                            } @else if (copyStatus(copy) === 'PAUSED' && t.autoPauseReason) {
+                              <span class="small muted reason">{{ t.autoPauseReason }}</span>
+                            }
+                          }
+                        }
+                      </td>
+                      <td class="server">
+                        @if (row.copy?.server; as server) {
+                          <span class="small on mono" [class.down]="!row.copy!.serverOnline">{{ server }}@if (!row.copy!.serverOnline) { (offline)}</span>
+                        } @else {
+                          <span class="small dim">—</span>
+                        }
+                      </td>
+                      <td class="r acts">
+                        <div class="row copy-actions">
+                          @if (row.bucket === 'waiting') {
+                            <button type="button" class="btn sm ghost" [disabled]="!!busy()['line:' + row.target]"
+                                    (click)="takeOutOfLine(row.wait!)" [attr.aria-label]="'Take ' + row.label + ' out of the line'">Take out</button>
+                          } @else if (row.copy; as copy) {
+                            @if (busy()[copy.target]; as action) {
+                              <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabels[action] }}</button>
+                            } @else if (stranded(copy)) {
+                              @if (copy.freshOn) {
+                                <button type="button" class="btn sm primary" (click)="startFresh(copy)"><app-icon name="play" size="sm" />Start fresh on {{ copy.freshOn }}</button>
+                              } @else {
+                                <button type="button" class="btn sm" disabled [attr.title]="copy.server + ' is offline and no other server can run this'"><app-icon name="play" size="sm" />Start</button>
+                              }
+                            } @else {
+                              @switch (copyStatus(copy)) {
+                                @case ('NOT_RUNNING') {
+                                  <button type="button" class="btn sm primary" [disabled]="!!environment().cannotStart"
+                                          [attr.title]="environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Start</button>
+                                }
+                                @case ('FAILED') {
+                                  <button type="button" class="btn sm primary" [disabled]="!copy.server && !!environment().cannotStart"
+                                          [attr.title]="copy.server ? null : environment().cannotStart || null" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />{{ copy.server ? 'Start again' : 'Start a fresh copy' }}</button>
+                                }
+                                @case ('PAUSED') {
+                                  <button type="button" class="btn sm primary" (click)="act(copy, 'start')"><app-icon name="play" size="sm" />Resume</button>
+                                }
+                                @case ('RUNNING') {
+                                  <button type="button" class="btn sm" (click)="act(copy, 'pause')"><app-icon name="pause" size="sm" />Pause</button>
+                                }
+                              }
+                              @if (hasMore(copy)) {
+                                <button type="button" class="iconbtn more" [attr.popovertarget]="uid + '-menu-' + i"
+                                        [attr.aria-label]="'More for ' + copy.label"><app-icon name="more" size="sm" /></button>
+                                <div class="more-menu" popover="auto" [id]="uid + '-menu-' + i" #menu>
+                                  @if (copyStatus(copy) === 'RUNNING' || copyStatus(copy) === 'PAUSED') {
+                                    <button type="button" class="btn sm ghost danger" (click)="closeMenu(menu); stop(copy)"><app-icon name="stop" size="sm" />Stop</button>
+                                  }
+                                  @if (copy.server && copyStatus(copy) !== 'NOT_RUNNING') {
+                                    <button type="button" class="btn sm ghost" (click)="closeMenu(menu); rebuild(copy)" [attr.aria-label]="'Rebuild ' + copy.label">
+                                      <app-icon name="refresh" size="sm" />Rebuild</button>
+                                  }
+                                  @if (copy.trackerId && copyStatus(copy) !== 'NOT_RUNNING') {
+                                    <a class="btn sm ghost" [routerLink]="['/labs', labId(), 'details']" [queryParams]="{ copy: copy.trackerId }"
+                                       (click)="closeMenu(menu)" [attr.aria-label]="'Details of ' + copy.label">Details</a>
+                                  }
+                                </div>
+                              }
+                            }
+                          }
+                        </div>
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <div class="small muted empty" role="status">{{ emptyLine() }}
+              @if (filter() === 'inUse' && counts().notStarted) {
+                <button type="button" class="btn sm ghost" (click)="setFilter('notStarted')">Show the {{ counts().notStarted }} not started</button>
+              }
             </div>
           }
         </div>
-      } @else if (environment().canControl && waiting().length) {
-        <div class="small muted">{{ waiting().length }} waiting for a copy</div>
       }
     </section>
   `,
@@ -243,15 +362,35 @@ const OWN = 'own';
     .on { color: var(--text-3); }
     .on.down { color: var(--bad); }
     .copies { border-top: 1px solid var(--border); padding-top: 10px; }
-    .copy { gap: 8px; padding: 4px 0; }
-    .copy-name { flex-wrap: wrap; }
-    .line-wait { display: flex; gap: 10px; align-items: flex-start; }
-    .line-wait > .stack { flex: 1; min-width: 0; }
-    .line { border-top: 1px dashed var(--border); padding-top: 8px; }
-    .line-list { margin: 0; padding-left: 1.4em; }
+    .copies-head { flex-wrap: wrap; }
+    .filters, .bulk { gap: 8px; flex-wrap: wrap; align-items: center; }
+    .filters .search { flex: 1 1 180px; max-width: 260px; }
+    .bulk { padding: 6px 10px; border-radius: 8px; background: var(--accent-soft); }
+    .copies-table { container-type: inline-size; }
+    .copies-table th.name { font-weight: inherit; text-align: left; white-space: nowrap; }
+    .copies-table .kind { display: block; }
+    .copies-table .state { min-width: 0; }
+    .copies-table .state > * { margin-inline-end: 6px; vertical-align: middle; }
+    .copies-table .pick { width: 1%; }
+    .copies-table .acts { width: 1%; white-space: nowrap; }
+    .copy-actions { justify-content: flex-end; flex-wrap: nowrap; }
+    .iconbtn.more { width: 32px; height: 32px; }
+    .more-menu { padding: 6px; border: 1px solid var(--border-2); border-radius: 10px; background: var(--surface);
+      color: var(--text); box-shadow: 0 8px 24px rgb(0 0 0 / .25); }
+    .more-menu:popover-open { display: flex; flex-direction: column; gap: 2px; min-width: 150px; }
+    .more-menu .btn { justify-content: flex-start; }
+    @supports (position-area: block-end) {
+      .more-menu { inset: auto; margin: 4px 0; position-area: block-end span-inline-start;
+        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+    }
+    .empty { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .line-wait, .join-lab { display: flex; gap: 10px; align-items: flex-start; }
+    .line-wait > .stack, .join-lab > .stack { flex: 1; min-width: 0; }
+    .rejoin { display: flex; gap: 10px; align-items: center; }
+    .rejoin .grow { flex: 1; min-width: 0; }
     app-lab-run { border-top: 1px solid var(--border); padding-top: 10px; }
     @media (max-width: 560px) {
-      .line-wait { flex-wrap: wrap; }
+      .line-wait, .join-lab, .rejoin { flex-wrap: wrap; }
     }
   `,
 })
@@ -272,7 +411,17 @@ export class EnvironmentBarComponent {
   protected readonly busyLabels: Record<Action, string> = { start: 'Starting', pause: 'Pausing', stop: 'Stopping', rebuild: 'Rebuilding' };
   /** Requests in flight, by copy target. */
   protected readonly busy = signal<Record<string, Action>>({});
-  protected readonly startingAll = signal(false);
+  protected readonly uid = `env-${nextUid++}`;
+  /** The search box shows from this many rows. */
+  protected readonly searchFrom = 8;
+  protected readonly filter = signal<CopyFilter>('inUse');
+  protected readonly kind = signal<'both' | 'team' | 'player'>('both');
+  protected readonly query = signal('');
+  protected readonly selected = signal<string[]>([]);
+  protected readonly bulkBusy = signal(false);
+  protected readonly kindOptions = [
+    { value: 'both' as const, label: 'Both' }, { value: 'team' as const, label: 'Teams' }, { value: 'player' as const, label: 'Players' },
+  ];
 
   protected readonly tracker = computed(() => trackerOf(this.environment()));
   protected readonly copies = computed<EnvironmentCopy[]>(() => this.environment().copies ?? []);
@@ -302,11 +451,111 @@ export class EnvironmentBarComponent {
       cell: fitCell(fit, server),
     })))
     .sort((a, b) => Number(b.ready) - Number(a.ready) || a.serverName.localeCompare(b.serverName)));
-  protected readonly teamCopiesToStart = computed(() => this.copies()
-    .filter(copy => copy.target.startsWith('team:') && this.copyStatus(copy) === 'NOT_RUNNING'));
 
   protected readonly waiting = computed<WaitingCopy[]>(() => this.environment().line ?? []);
+
+  /** Every copy and every place in line, as one list; a copy that waits shows as waiting. */
+  protected readonly rows = computed<CopyRow[]>(() => {
+    const line = this.waiting();
+    const place = new Map(line.map((wait, i) => [wait.target, { wait, position: i + 1 }] as const));
+    const rows: CopyRow[] = this.copies().map(copy => {
+      const queued = place.get(copy.target);
+      return { target: copy.target, label: copy.label, kind: kindOf(copy.target), copy, wait: queued?.wait ?? null,
+        position: queued?.position ?? null, bucket: queued && this.copyStatus(copy) === 'NOT_RUNNING' ? 'waiting' : this.bucketOf(copy) };
+    });
+    const listed = new Set(rows.map(row => row.target));
+    line.forEach((wait, i) => {
+      if (!listed.has(wait.target)) {
+        rows.push({ target: wait.target, label: wait.label, kind: kindOf(wait.target), copy: null, wait, position: i + 1, bucket: 'waiting' });
+      }
+    });
+    return rows;
+  });
+  protected readonly counts = computed(() => {
+    const counts: Record<Bucket | 'inUse' | 'all', number> = { running: 0, paused: 0, failed: 0, waiting: 0, notStarted: 0, inUse: 0, all: 0 };
+    for (const row of this.rowsOfKind()) {
+      counts[row.bucket]++;
+      counts.all++;
+      if (row.bucket !== 'notStarted') counts.inUse++;
+    }
+    return counts;
+  });
+  /** "6 running · 1 waiting · 4 not started". */
+  protected readonly summary = computed(() => {
+    const counts = this.counts();
+    const parts = ([['running', 'running'], ['paused', 'paused'], ['failed', 'failed'], ['waiting', 'waiting'],
+      ['notStarted', 'not started']] as const).filter(([key]) => counts[key]).map(([key, label]) => `${counts[key]} ${label}`);
+    const cap = this.capLine();
+    return [...parts, ...(cap ? [cap] : [])].join(' · ');
+  });
+  protected readonly filterOptions = computed(() => {
+    const counts = this.counts();
+    const options: { value: CopyFilter; label: string; count: number }[] = [
+      { value: 'inUse', label: 'In use', count: counts.inUse },
+      { value: 'running', label: 'Running', count: counts.running },
+      { value: 'paused', label: 'Paused', count: counts.paused },
+      { value: 'failed', label: 'Failed', count: counts.failed },
+      { value: 'waiting', label: 'Waiting', count: counts.waiting },
+      { value: 'notStarted', label: 'Not started', count: counts.notStarted },
+      { value: 'all', label: 'All', count: counts.all },
+    ];
+    return options.filter(option => ['inUse', 'all'].includes(option.value) || option.count || option.value === this.filter());
+  });
+  protected readonly hasBothKinds = computed(() => {
+    const kinds = new Set(this.rows().map(row => row.kind));
+    return kinds.has('team') && kinds.has('player');
+  });
+  private readonly rowsOfKind = computed(() => {
+    const kind = this.kind();
+    return kind === 'both' || !this.hasBothKinds() ? this.rows() : this.rows().filter(row => row.kind === kind);
+  });
+  /** A shared lab has one copy and shows it whatever its state. */
+  protected readonly visibleRows = computed(() => {
+    if (this.environment().mode === 'SHARED') return this.rows();
+    const filter = this.filter();
+    const query = this.query().trim().toLowerCase();
+    return this.rowsOfKind()
+      .filter(row => filter === 'all' || (filter === 'inUse' ? row.bucket !== 'notStarted' : row.bucket === filter))
+      .filter(row => !query || row.label.toLowerCase().includes(query));
+  });
+  protected readonly emptyLine = computed(() => {
+    if (this.query().trim()) return 'No team or player by that name here.';
+    return this.filter() === 'inUse' ? 'No copy is running or waiting.' : 'No copies here.';
+  });
+  protected readonly selectable = computed(() => this.environment().mode !== 'SHARED');
+  private readonly selectableVisible = computed(() =>
+    this.visibleRows().filter(row => row.copy && row.bucket !== 'waiting').map(row => row.target));
+  protected readonly selectedRows = computed(() => {
+    const chosen = new Set(this.selected());
+    return this.rows().filter(row => row.copy && chosen.has(row.target));
+  });
+  protected readonly allVisibleSelected = computed(() => {
+    const visible = this.selectableVisible();
+    const chosen = new Set(this.selected());
+    return visible.length > 0 && visible.every(target => chosen.has(target));
+  });
+  protected readonly someVisibleSelected = computed(() =>
+    !this.allVisibleSelected() && this.selectableVisible().some(target => this.selected().includes(target)));
+  /** What the selected copies can do, with how many each applies to. */
+  protected readonly bulkActions = computed(() => {
+    const copies = this.selectedRows().map(row => row.copy!);
+    const actions: { action: BulkAction; label: string; count: number }[] = [
+      { action: 'start', label: 'Start', count: copies.filter(copy => this.canBulk(copy, 'start')).length },
+      { action: 'pause', label: 'Pause', count: copies.filter(copy => this.canBulk(copy, 'pause')).length },
+      { action: 'stop', label: 'Stop', count: copies.filter(copy => this.canBulk(copy, 'stop')).length },
+      { action: 'rebuild', label: 'Rebuild', count: copies.filter(copy => this.canBulk(copy, 'rebuild')).length },
+    ];
+    return actions.filter(action => action.count);
+  });
   protected readonly labState = computed(() => this.environment().labState ?? 'STOPPED');
+  /** A player joins each session before they get a copy; staff never need to. */
+  protected readonly joined = computed(() => this.environment().joined === true);
+  protected readonly joinLine = computed(() => {
+    const environment = this.environment();
+    if (environment.mode === 'SHARED') return 'Join to get your login to the shared copy.';
+    return environment.copyLabel && environment.copyLabel !== 'Your copy'
+      ? `Join to work in ${environment.copyLabel}.` : 'Join to start your own copy.';
+  });
   /** "3 of 6 copies running", for a lab with a copy per team or player and a limit. */
   protected readonly capLine = computed(() => {
     const environment = this.environment();
@@ -360,6 +609,109 @@ export class EnvironmentBarComponent {
     return !!copy.server && copy.serverOnline === false && this.copyStatus(copy) !== 'NOT_RUNNING';
   }
 
+  private bucketOf(copy: EnvironmentCopy): Bucket {
+    switch (this.copyStatus(copy)) {
+      case 'RUNNING': case 'STARTING': return 'running';
+      case 'PAUSED': return 'paused';
+      case 'FAILED': return 'failed';
+      default: return 'notStarted';
+    }
+  }
+
+  /** "Team · 3 members" or "Player". */
+  protected kindLine(row: CopyRow): string {
+    if (row.kind === 'player') return row.target === 'solo' ? 'Players without a team' : 'Player';
+    const members = row.copy?.members;
+    return members ? `Team · ${members} ${members === 1 ? 'member' : 'members'}` : 'Team';
+  }
+
+  protected setFilter(filter: CopyFilter): void {
+    this.filter.set(filter);
+    this.selected.set([]);
+  }
+
+  protected isSelected(target: string): boolean {
+    return this.selected().includes(target);
+  }
+
+  protected toggle(target: string, on: boolean): void {
+    this.selected.update(chosen => on ? [...new Set([...chosen, target])] : chosen.filter(t => t !== target));
+  }
+
+  protected toggleAll(on: boolean): void {
+    const visible = this.selectableVisible();
+    this.selected.update(chosen => on ? [...new Set([...chosen, ...visible])] : chosen.filter(t => !visible.includes(t)));
+  }
+
+  /** Stop, Rebuild and Details live behind the row's More button. */
+  protected hasMore(copy: EnvironmentCopy): boolean {
+    const status = this.copyStatus(copy);
+    return status === 'RUNNING' || status === 'PAUSED' || (!!copy.server && status !== 'NOT_RUNNING')
+      || (!!copy.trackerId && status !== 'NOT_RUNNING');
+  }
+
+  protected closeMenu(menu: HTMLElement): void {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+  }
+
+  private canBulk(copy: EnvironmentCopy, action: BulkAction): boolean {
+    if (this.busy()[copy.target] || this.stranded(copy)) return false;
+    const status = this.copyStatus(copy);
+    switch (action) {
+      case 'start': return (status === 'NOT_RUNNING' && !this.environment().cannotStart) || status === 'PAUSED'
+        || (status === 'FAILED' && (!!copy.server || !this.environment().cannotStart));
+      case 'pause': return status === 'RUNNING';
+      case 'stop': return status === 'RUNNING' || status === 'PAUSED';
+      case 'rebuild': return !!copy.server && status !== 'NOT_RUNNING';
+    }
+  }
+
+  /** Runs one action on every selected copy it applies to, one after another; Stop and Rebuild ask once first. */
+  protected async runBulk(action: BulkAction): Promise<void> {
+    const copies = this.selectedRows().map(row => row.copy!).filter(copy => this.canBulk(copy, action));
+    if (!copies.length) return;
+    const name = this.environment().labName;
+    const n = copies.length;
+    const what = `${n} ${n === 1 ? 'copy' : 'copies'}`;
+    if (action === 'stop' || action === 'rebuild') {
+      const choice = await firstValueFrom(this.confirm.open(action === 'stop' ? {
+        title: `Stop ${what} of ${name}?`,
+        message: `${copies.map(copy => copy.label).join(', ')} lose their progress in these copies. To keep it, pause instead.`,
+        confirmLabel: 'Stop and destroy', alternativeLabel: 'Pause instead', typeToConfirm: name,
+      } : {
+        title: `Rebuild ${what} of ${name}?`,
+        message: `${copies.map(copy => copy.label).join(', ')} get a fresh copy on the same server. Work inside the copies is lost; scores and answers stay.`,
+        confirmLabel: 'Rebuild',
+      }));
+      if (choice === 'alternative') {
+        await this.runEach(copies.filter(copy => this.copyStatus(copy) === 'RUNNING'), 'pause');
+        return;
+      }
+      if (choice !== 'confirm') return;
+    }
+    await this.runEach(copies, action);
+  }
+
+  private async runEach(copies: EnvironmentCopy[], action: BulkAction): Promise<void> {
+    this.bulkBusy.set(true);
+    let done = 0;
+    try {
+      for (const copy of copies) {
+        if (await this.act(copy, action, false)) done++;
+      }
+    } finally {
+      this.bulkBusy.set(false);
+    }
+    this.selected.set([]);
+    const verb = { start: 'Started', pause: 'Paused', stop: 'Stopped', rebuild: 'Rebuilt' }[action];
+    const failed = copies.length - done;
+    if (failed) {
+      this.toast.show(`${verb} ${done} of ${copies.length} copies. ${failed} did not work.`, 'bad', 6000);
+    } else {
+      this.toast.success(`${verb} ${done} ${done === 1 ? 'copy' : 'copies'}`);
+    }
+  }
+
   protected async startFresh(copy: EnvironmentCopy): Promise<void> {
     const name = this.environment().labName;
     const what = this.vm() ? 'VMs' : this.environment().labType === 'MIXED' ? 'VMs and containers' : 'containers';
@@ -399,23 +751,17 @@ export class EnvironmentBarComponent {
     if (choice === 'confirm') await this.act(copy, 'rebuild');
   }
 
-  /** Starts the team copies that are not running, one after another. */
-  protected async startAll(): Promise<void> {
-    const copies = this.teamCopiesToStart();
-    this.startingAll.set(true);
-    let started = 0;
+  /** Joins the running lab, or comes back to it: the API starts, queues or resumes the player's copy. */
+  protected async join(): Promise<void> {
+    this.busy.update(busy => ({ ...busy, [OWN]: 'start' }));
     try {
-      for (const copy of copies) {
-        if (await this.act(copy, 'start', false)) started++;
-      }
+      const result = await firstValueFrom(this.api.join(this.labId()));
+      if (result.environment) this.changed.emit(result.environment);
+      if (result.successful === false) this.toast.show(result.message || 'Could not join the lab. Try again.', 'bad', 6000);
+    } catch (error) {
+      this.reportFailure(error, 'Join');
     } finally {
-      this.startingAll.set(false);
-    }
-    const failed = copies.length - started;
-    if (failed) {
-      this.toast.show(`Started ${started} of ${copies.length} team copies. ${failed} did not start.`, 'bad', 6000);
-    } else {
-      this.toast.success(`Started ${started} team ${started === 1 ? 'copy' : 'copies'}`);
+      this.busy.update(({ [OWN]: _, ...rest }) => rest);
     }
   }
 
