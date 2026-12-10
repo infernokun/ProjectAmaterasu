@@ -35,9 +35,13 @@ class Agent:
         if node and not elastic.get("ok"):
             problems.append("Elasticsearch is " + (elastic.get("status") or elastic.get("error") or "not answering"))
         return {"status": "ok" if not problems else "degraded",
-                "agent": {"version": __version__, "revision": self.config.revision},
+                "agent": {"version": __version__, "revision": self.config.revision, "features": list(FEATURES)},
                 "securityOnion": node.get("securityOnion") or {}, "elasticsearch": elastic,
                 "tls": {"fingerprintSha256": self.fingerprint}, "problems": problems}
+
+
+# What this agent can do beyond loading records, for tools that build datasets for it
+FEATURES = ("kibana",)
 
 
 class Handler(BaseHTTPRequestHandler):

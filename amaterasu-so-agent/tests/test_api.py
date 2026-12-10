@@ -66,6 +66,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual("ok", out["status"])
         self.assertEqual(__version__, out["agent"]["version"])
         self.assertEqual(self.agent.fingerprint, out["tls"]["fingerprintSha256"])
+        self.assertIn("kibana", out["agent"]["features"])
 
     def test_stats(self):
         status, out = self.call("GET", "/v1/stats")
@@ -77,7 +78,7 @@ class ApiTest(unittest.TestCase):
         status, out = self.call("PUT", "/v1/datasets/dead-air", raw=dataset())
         self.assertEqual(200, status, out)
         self.assertEqual("not_loaded", out["state"])
-        self.assertEqual({"pcap": 2, "evtx": 1, "ndjson": 1}, out["staged"]["files"])
+        self.assertEqual({"pcap": 2, "evtx": 1, "ndjson": 1, "kibana": 0}, out["staged"]["files"])
         status, out = self.call("POST", "/v1/datasets/dead-air/load")
         self.assertEqual(202, status)
         out = self.wait("dead-air", "loaded")
@@ -93,6 +94,17 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([], self.node.records())
         self.assertEqual((200, {"name": "dead-air", "removed": True}), self.call("DELETE", "/v1/datasets/dead-air"))
         self.assertEqual(404, self.call("GET", "/v1/datasets/dead-air")[0])
+
+    def test_kibana_objects_are_reported(self):
+        self.assertEqual(200, self.call("PUT", "/v1/datasets/dead-air", raw=dataset(kibana=True))[0])
+        self.call("POST", "/v1/datasets/dead-air/load")
+        out = self.wait("dead-air", "loaded")
+        self.assertEqual({"space": "dead-air", "objects": 2}, out["kibana"])
+        self.assertRegex(out["job"]["message"], r"^11 records in \d+s; 2 Kibana objects in space dead-air$")
+        self.call("POST", "/v1/datasets/dead-air/unload")
+        out = self.wait("dead-air", "not_loaded")
+        self.assertEqual("11 records deleted; Kibana space dead-air deleted", out["job"]["message"])
+        self.assertIsNone(out["kibana"])
 
     def test_failed_load_is_reported(self):
         self.call("PUT", "/v1/datasets/dead-air", raw=dataset())

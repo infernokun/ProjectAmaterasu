@@ -1,6 +1,6 @@
 {
   "name": "amaterasu-so-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Loads and unloads Amaterasu lab datasets on a Security Onion node",
   "scripts": {
     "start": "python3 main.py",

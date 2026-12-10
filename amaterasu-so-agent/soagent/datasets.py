@@ -102,7 +102,8 @@ class Datasets:
         entry = entry or {}
         return {"name": name, "state": self.state(entry, job), "staged": entry.get("staged"),
                 "loaded": bool(entry.get("loaded")), "loadedAt": entry.get("loadedAt"),
-                "expectedRecords": entry.get("records"), "job": job.view() if job else None}
+                "expectedRecords": entry.get("records"), "kibana": entry.get("kibana"),
+                "job": job.view() if job else None}
 
     def list(self):
         entries = {e["name"]: e for e in self.helper("status").get("datasets", [])}
@@ -189,6 +190,13 @@ class Datasets:
                     f"{result.get('records', 0)} records in {result.get('seconds', 0)}s"
             else:
                 job.message = f"{result.get('deleted', 0)} records deleted" if result.get("unloaded") else "nothing loaded"
+            space = result.get("kibana")
+            if space and space.get("error"):
+                job.message += f"; Kibana space {space['space']}: {space['error']}"
+            elif space and job.action == "load":
+                job.message += f"; {space.get('objects', 0)} Kibana objects in space {space['space']}"
+            elif space and space.get("deleted"):
+                job.message += f"; Kibana space {space['space']} deleted"
             LOGGER.info("%s: %s", name, job.message)
         except AgentError as e:
             job.state = "failed"

@@ -1,7 +1,9 @@
-"""Stand-ins for so-import-pcap, so-import-evtx and so-elasticsearch-query over a JSON file of records.
+"""Stand-ins for so-import-pcap, so-import-evtx, so-elasticsearch-query and Kibana (curl) over JSON files.
 
-FAKE_SO_STORE is the file; FAKE_SO_FAIL=pcap makes so-import-pcap add its records and then fail. Records in
-FAKE_SO_STORE.late arrive at the next count, as Zeek's logs reach Elasticsearch after so-import-pcap returns."""
+FAKE_SO_STORE is the records file; FAKE_SO_FAIL=pcap makes so-import-pcap add its records and then fail. Records in
+FAKE_SO_STORE.late arrive at the next count, as Zeek's logs reach Elasticsearch after so-import-pcap returns.
+FAKE_SO_STORE.calls logs each Elasticsearch call ("METHOD path"); FAKE_SO_STORE.kibana holds Kibana's spaces and
+saved objects. FAKE_KIBANA_FAIL=import makes every import fail, =down makes curl unable to connect."""
 import hashlib
 import json
 import os
@@ -44,8 +46,15 @@ def ids_of(body):
     return set(q["terms"]["import.id"] if "terms" in q else q["bool"]["filter"][0]["terms"]["import.id"])
 
 
+def log_call(method, path):
+    with open(STORE + ".calls", "a") as f:
+        f.write(f"{method} {path}\n")
+
+
 def query(args):
     path, body, data = args[0], None, None
+    method = args[args.index("-X") + 1] if "-X" in args else ("POST" if "-d" in args or "--data-binary" in args else "GET")
+    log_call(method, path)
     if "-d" in args:
         body = json.loads(args[args.index("-d") + 1])
     if "--data-binary" in args:
@@ -73,9 +82,61 @@ def query(args):
         out = {"count": sum(1 for d in docs if d.get("import", {}).get("id") in ids_of(body))}
     elif path.endswith("_search"):
         out = {"hits": {"hits": []}}
+    elif method == "PUT" and path.startswith("_data_stream/"):
+        out = {"acknowledged": True}
+    elif method == "PUT" and path.endswith("/_mapping"):
+        out = {"acknowledged": True}
     else:
         out = {}
     print(json.dumps(out))
+
+
+def kibana(args):
+    """curl against Kibana: prints the body, a newline and the status (the helper passes -w '\\n%{http_code}')."""
+    if os.environ.get("FAKE_KIBANA_FAIL") == "down":
+        sys.exit(7)
+    method = args[args.index("-X") + 1] if "-X" in args else "GET"
+    url = next(a for a in args if a.startswith("http"))
+    path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+    path, _, query_string = path.partition("?")
+    state_file = STORE + ".kibana"
+    try:
+        with open(state_file) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {"spaces": {}, "objects": {}}
+    status, out = 404, {"statusCode": 404, "message": "Not Found"}
+    if path.startswith("/api/spaces/space/"):
+        space = path.rsplit("/", 1)[1]
+        if method == "GET" and space in state["spaces"]:
+            status, out = 200, state["spaces"][space]
+        elif method == "DELETE" and space in state["spaces"]:
+            del state["spaces"][space]
+            state["objects"].pop(space, None)
+            status, out = 204, {}
+    elif path == "/api/spaces/space" and method == "POST":
+        body = json.loads(args[args.index("-d") + 1])
+        state["spaces"][body["id"]] = body
+        status, out = 200, body
+    elif path.endswith("/api/saved_objects/_import") and method == "POST":
+        space = path.split("/")[2]
+        upload = next(a for a in args if a.startswith("file=@"))[len("file=@"):]
+        with open(upload) as f:
+            objects = [json.loads(line) for line in f if line.strip()]
+        objects = [o for o in objects if "type" in o and "id" in o]
+        if space not in state["spaces"]:
+            status, out = 404, {"message": f"Saved objects space {space} not found"}
+        elif os.environ.get("FAKE_KIBANA_FAIL") == "import":
+            status, out = 200, {"success": False, "successCount": 0, "errors": [{"id": "x", "error": {"type": "unknown"}}]}
+        else:
+            stored = state["objects"].setdefault(space, {})
+            for o in objects:
+                if "overwrite=true" in query_string or f"{o['type']}:{o['id']}" not in stored:
+                    stored[f"{o['type']}:{o['id']}"] = o
+            status, out = 200, {"success": True, "successCount": len(objects)}
+    with open(state_file, "w") as f:
+        json.dump(state, f)
+    print(json.dumps(out) + "\n" + str(status), end="")
 
 
 if __name__ == "__main__":
@@ -84,5 +145,7 @@ if __name__ == "__main__":
         import_files("pcap", args)
     elif tool == "so-import-evtx":
         import_files("evtx", args)
+    elif tool == "curl":
+        kibana(args)
     else:
         query(args)

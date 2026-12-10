@@ -24,7 +24,7 @@ The same body as the Docker agent's:
 | 404 | `not_found` | Unknown dataset or route; loading a dataset that is not staged |
 | 409 | `conflict` | Replacing or removing a loaded dataset, or one being loaded or unloaded |
 | 413 | `too_large` | An upload over `AGENT_MAX_UPLOAD_MB` (default 4096) |
-| 422 | `invalid_dataset` | Not a tar, empty, or holding anything but `pcap/*.pcap`, `evtx/*.evtx`, `ndjson/*.ndjson` |
+| 422 | `invalid_dataset` | Not a tar, empty, or holding anything but `pcap/*.pcap`, `evtx/*.evtx`, `ndjson/*.ndjson`, `kibana/*.ndjson` |
 | 502 | `helper_error` | The helper failed; `details` has the last lines of its output |
 | 504 | `timeout` | The helper ran past `AGENT_CMD_TIMEOUT` (reads) or `AGENT_JOB_TIMEOUT` (loads) |
 
@@ -41,7 +41,7 @@ No auth. `200 {"status": "ok"}`.
 ```json
 {
   "status": "ok",
-  "agent": {"version": "0.1.0", "revision": "abc1234"},
+  "agent": {"version": "0.2.0", "revision": "abc1234", "features": ["kibana"]},
   "securityOnion": {"version": "3.4.0", "hostname": "securityonion-main"},
   "elasticsearch": {"ok": true, "status": "green"},
   "tls": {"fingerprintSha256": "AB:CD:..."},
@@ -50,7 +50,8 @@ No auth. `200 {"status": "ok"}`.
 ```
 
 `status` is `degraded`, with `problems`, when the helper cannot run or Elasticsearch is red or not
-answering. Yellow is normal on a single node.
+answering. Yellow is normal on a single node. `agent.features` lists what this agent can do beyond loading
+records (`kibana`: datasets may carry Kibana objects), so a tool can leave out what an older agent would refuse.
 
 ### `GET /v1/stats`
 
@@ -71,15 +72,20 @@ A dataset as every call returns it:
 {
   "name": "netwatch-dead-air",
   "state": "loaded",
-  "staged": {"sha256": "…", "size": 21708800, "stagedAt": 1797300000.1, "files": {"pcap": 4, "evtx": 0, "ndjson": 0}},
+  "staged": {"sha256": "…", "size": 21708800, "stagedAt": 1797300000.1,
+             "files": {"pcap": 4, "evtx": 0, "ndjson": 0, "kibana": 0}},
   "loaded": true,
   "loadedAt": 1797300066.4,
   "records": 16503,
   "expectedRecords": 16503,
-  "job": {"action": "load", "state": "succeeded", "message": "loaded in 66s", "requestedAt": 1797300000.2,
+  "kibana": null,
+  "job": {"action": "load", "state": "succeeded", "message": "16503 records in 66s", "requestedAt": 1797300000.2,
           "startedAt": 1797300000.3, "finishedAt": 1797300066.4}
 }
 ```
+
+`kibana` is `null` unless the loaded dataset carries Kibana objects (below); then it is
+`{"space": "<name>", "objects": 31}`, or `{"space": "<name>", "error": "…"}` when the import failed.
 
 | `state` | Meaning |
 | ------- | ------- |
@@ -94,6 +100,26 @@ A dataset as every call returns it:
 count the load ended with. Zeek and Suricata records reach Elasticsearch a minute or more after
 `so-import-pcap` returns, so a load waits until the count holds still before it says `loaded`, and an
 unload keeps deleting until two checks in a row find nothing. Times are Unix seconds.
+
+### Kibana objects
+
+A dataset may also carry `kibana/*.ndjson`: Kibana saved objects (data views, dashboards, Lens
+visualizations, saved searches, a space's advanced settings) in Kibana's export format. A load, once the
+records are in:
+
+- creates the Kibana space whose id is the dataset's name, named after it (`dead-air` becomes *Dead Air*),
+  unless it exists;
+- imports each file into that space, replacing objects with the same ids (`overwrite=true`). Ids that
+  exist in another space get new ones in this space, with references between the objects kept.
+
+An unload deletes that space with everything in it. The agent owns the space named after a dataset with
+Kibana objects: don't keep anything else in it. Grant players access to it with a Kibana role whose
+privileges name `space:<dataset>`.
+
+Kibana is an extra: when the import fails, the records still load, `kibana.error` and the job's message say
+why, and the next load (after an unload) tries again. Kibana is reached as Security Onion's own scripts
+reach it (`AMATERASU_SO_KIBANA`, default `http://localhost:5601`, with the credentials in
+`AMATERASU_SO_CURL_CONFIG`, default `/opt/so/conf/elasticsearch/curl.config`).
 
 ### `GET /v1/datasets`
 

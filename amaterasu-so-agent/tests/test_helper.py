@@ -21,7 +21,7 @@ class HelperTest(unittest.TestCase):
 
     def test_load_and_unload_leave_nothing(self):
         meta = self.helper("stage", "dead-air", stdin=dataset())
-        self.assertEqual({"pcap": 2, "evtx": 1, "ndjson": 1}, meta["files"])
+        self.assertEqual({"pcap": 2, "evtx": 1, "ndjson": 1, "kibana": 0}, meta["files"])
         self.helper("load", "dead-air")
         # 3 per pcap and evtx, 2 replayed: every one tagged with the dataset's import ids
         self.assertEqual(11, len(self.node.records()))
@@ -101,6 +101,8 @@ class HelperTest(unittest.TestCase):
     def test_stage_refuses_anything_else(self):
         for members, word in [({"pcap/a.pcap": b"x", "etc/passwd": b"x"}, "Unexpected member"),
                               ({"../pcap/a.pcap": b"x"}, "Unexpected member"),
+                              ({"pcap/a.pcap": b"x", "kibana/objects.json": b"{}"}, "Unexpected member"),
+                              ({"kibana/lab.ndjson": b"{}"}, "empty"),
                               ({}, "empty")]:
             out = self.helper("stage", "bad", stdin=dataset(members), ok=False)
             self.assertIn(word, out["error"])
@@ -116,6 +118,61 @@ class HelperTest(unittest.TestCase):
         self.helper("unload", "dead-air")
         self.assertTrue(self.helper("remove", "dead-air")["removed"])
         self.assertEqual([], self.helper("status")["datasets"])
+
+    def test_replay_maps_the_tag_before_writing(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.helper("load", "dead-air")
+        calls = self.node.calls()
+        bulk = next(i for i, c in enumerate(calls) if c.startswith("POST _bulk"))
+        self.assertLess(calls.index("PUT _data_stream/logs-test-import"), bulk)
+        self.assertLess(calls.index("PUT logs-test-import/_mapping"), bulk)
+
+    def test_kibana_objects_get_their_own_space(self):
+        meta = self.helper("stage", "dead-air", stdin=dataset(kibana=True))
+        self.assertEqual(1, meta["files"]["kibana"])
+        out = self.helper("load", "dead-air")
+        self.assertEqual({"space": "dead-air", "objects": 2}, out["kibana"])
+        self.assertEqual(11, out["records"])
+        kibana = self.node.kibana()
+        self.assertEqual("Dead Air", kibana["spaces"]["dead-air"]["name"])
+        self.assertEqual({"index-pattern:dv", "dashboard:board"}, set(kibana["objects"]["dead-air"]))
+        self.assertEqual({"space": "dead-air", "objects": 2}, self.helper("status")["datasets"][0]["kibana"])
+        out = self.helper("unload", "dead-air")
+        self.assertEqual({"space": "dead-air", "deleted": True}, out["kibana"])
+        self.assertEqual({}, self.node.kibana()["spaces"])
+        self.assertEqual([], self.node.records())
+
+    def test_a_space_that_exists_is_reused_and_its_objects_replaced(self):
+        self.helper("stage", "dead-air", stdin=dataset(kibana=True))
+        self.helper("load", "dead-air")
+        self.helper("unload", "dead-air")
+        self.helper("load", "dead-air")
+        kibana = self.node.kibana()
+        self.assertEqual(["dead-air"], list(kibana["spaces"]))
+        self.assertEqual(2, len(kibana["objects"]["dead-air"]))
+
+    def test_kibana_trouble_does_not_stop_the_records(self):
+        self.helper("stage", "dead-air", stdin=dataset(kibana=True))
+        for fail, words in (("import", "Kibana answered 200"), ("down", "curl exited 7")):
+            os.environ["FAKE_KIBANA_FAIL"] = fail
+            out = self.helper("load", "dead-air")
+            self.assertEqual(11, out["records"])
+            self.assertIn(words, out["kibana"]["error"])
+            self.assertEqual(11, self.helper("unload", "dead-air")["deleted"])
+        os.environ.pop("FAKE_KIBANA_FAIL")
+
+    def test_unload_without_state_removes_the_space(self):
+        self.helper("stage", "dead-air", stdin=dataset(kibana=True))
+        self.helper("load", "dead-air")
+        os.unlink(os.path.join(self.node.env["AMATERASU_SO_BASE"], "state", "dead-air.json"))
+        self.assertTrue(self.helper("unload", "dead-air")["kibana"]["deleted"])
+        self.assertEqual({}, self.node.kibana()["spaces"])
+
+    def test_a_dataset_without_kibana_objects_leaves_kibana_alone(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.assertIsNone(self.helper("load", "dead-air")["kibana"])
+        self.assertIsNone(self.helper("unload", "dead-air")["kibana"])
+        self.assertEqual({"spaces": {}, "objects": {}}, self.node.kibana())
 
     def test_names_are_checked(self):
         for bad in ("../x", "A", "-x", "x" * 64):
