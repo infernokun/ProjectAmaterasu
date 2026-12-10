@@ -565,3 +565,66 @@ export class PlayerStatusDialogComponent {
     }
   }
 }
+
+/** Resets everyone's progress in the lab. */
+export interface ResetAllDialogData {
+  labId: string;
+  roomName: string;
+}
+
+@Component({
+  selector: 'app-reset-all-dialog',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [IconComponent],
+  template: `
+    <form class="modal" (submit)="submit($event)" aria-labelledby="ra-h" novalidate>
+      <div class="row between"><h2 class="h2" id="ra-h">Reset all progress in {{ data.roomName }}?</h2>
+        <button type="button" class="iconbtn" aria-label="Close" (click)="ref.close()"><app-icon name="close" /></button></div>
+      <div class="banner warn"><app-icon name="alert" /><div>
+        Every player's answers, attempts and hints in this lab are removed, everyone's points go to 0 and team awards are removed.
+        Players keep their place in the lab, and past sessions stay. This cannot be undone.
+      </div></div>
+      <label class="field"><span class="label">Reason</span>
+        <input class="input reason" [value]="reason()" [attr.maxlength]="maxReason" (input)="reason.set($any($event.target).value)"
+               placeholder="Shown in everyone's points history and the audit log"></label>
+      <label class="field"><span class="label">Type {{ data.roomName }} to confirm</span>
+        <input class="input typed" [value]="typed()" (input)="typed.set($any($event.target).value)" autocomplete="off"></label>
+      @if (error()) {
+        <div class="banner bad" role="alert"><app-icon name="alert" /><div>{{ error() }}</div></div>
+      }
+      <div class="row end">
+        <button type="button" class="btn ghost" (click)="ref.close()">Cancel</button>
+        <button type="submit" class="btn danger solid" [disabled]="!ready() || busy()">
+          @if (busy()) {<app-icon name="spinner" size="sm" [spin]="true" />}Reset all progress</button>
+      </div>
+    </form>
+  `,
+  styles: `.modal { max-width: none; border: 0; box-shadow: none; }`,
+})
+export class ResetAllDialogComponent {
+  protected readonly data = inject<ResetAllDialogData>(MAT_DIALOG_DATA);
+  protected readonly ref = inject<MatDialogRef<ResetAllDialogComponent, string>>(MatDialogRef);
+  private readonly api = inject(LabManageApi);
+
+  protected readonly maxReason = MAX_REASON;
+  protected readonly reason = signal('');
+  protected readonly typed = signal('');
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  protected readonly ready = computed(() => !!this.reason().trim() && this.typed().trim() === this.data.roomName);
+
+  protected async submit(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!this.ready()) return;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      const result = await firstValueFrom(this.api.resetAll(this.data.labId, this.reason().trim()));
+      this.ref.close(result.message);
+    } catch (error) {
+      this.error.set(errorMessage(error) ?? 'Progress could not be reset.');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+}

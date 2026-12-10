@@ -1,5 +1,5 @@
 import { toLocalInput } from '../../../core/time';
-import { AuthorRoom, DEFAULT_PREPARE_LEAD_MINUTES, RoomRules } from './authoring.service';
+import { AuthorRoom, RoomRules } from './authoring.service';
 
 export type ClockMode = 'none' | 'times' | 'duration';
 
@@ -16,11 +16,11 @@ export interface RulesDraft {
   rate: number | null;
   /** Start the lab at opens-at and stop it at closes-at. */
   autoRun: boolean;
-  /** Minutes before opening that the saved roster is prepared. */
-  prepareLead: number | null;
+  /** Pausing the lab also closes its questions; machines pause either way. */
+  pauseStopsAnswers: boolean;
 }
 
-type RoomClock = Pick<AuthorRoom, 'opensAt' | 'closesAt' | 'freezeAt' | 'answersPerMinute'> & Partial<Pick<AuthorRoom, 'autoRun' | 'prepareLeadMinutes'>>;
+type RoomClock = Pick<AuthorRoom, 'opensAt' | 'closesAt' | 'freezeAt' | 'answersPerMinute'> & Partial<Pick<AuthorRoom, 'autoRun' | 'pauseStopsAnswers'>>;
 
 export const DEFAULT_ANSWERS_PER_MINUTE = 10;
 
@@ -35,13 +35,13 @@ export function rulesDraft(room: RoomClock | null | undefined): RulesDraft {
     freeze: toLocalInput(room?.freezeAt ?? null),
     rate: room ? room.answersPerMinute ?? 0 : DEFAULT_ANSWERS_PER_MINUTE,
     autoRun: room?.autoRun ?? true,
-    prepareLead: room?.prepareLeadMinutes ?? DEFAULT_PREPARE_LEAD_MINUTES,
+    pauseStopsAnswers: room?.pauseStopsAnswers ?? true,
   };
 }
 
-/** The lab's own start and stop, sent beside the rules. */
-export function runFrom(draft: RulesDraft): { autoRun: boolean; prepareLeadMinutes: number } {
-  return { autoRun: draft.autoRun, prepareLeadMinutes: Math.round(draft.prepareLead ?? 0) };
+/** The lab's own start and stop, and what a pause does, sent beside the rules. */
+export function runFrom(draft: RulesDraft): { autoRun: boolean; pauseStopsAnswers: boolean } {
+  return { autoRun: draft.autoRun, pauseStopsAnswers: draft.pauseStopsAnswers };
 }
 
 function iso(local: string): string | null {
@@ -72,9 +72,6 @@ export function rulesProblem(draft: RulesDraft): string | null {
   }
   if (draft.clock === 'duration' && !((draft.amount ?? 0) > 0)) return 'Say how long the lab stays open.';
   if (draft.rate !== null && (draft.rate < 0 || draft.rate > 600)) return 'Answers per minute is 0 for no limit, or up to 600.';
-  if (draft.prepareLead !== null && !(Number.isInteger(draft.prepareLead) && draft.prepareLead >= 0 && draft.prepareLead <= 240)) {
-    return 'Prepare the roster 0 to 240 minutes before the lab opens.';
-  }
   return null;
 }
 
@@ -87,5 +84,5 @@ export function rulesChanged(draft: RulesDraft, room: Parameters<typeof rulesDra
     ? saved.clock !== 'none'
     : draft.opens !== saved.opens || draft.closes !== saved.closes;
   return clockChanged || draft.freeze !== saved.freeze || rate(draft.rate) !== rate(saved.rate)
-    || draft.autoRun !== saved.autoRun || (draft.prepareLead ?? 0) !== (saved.prepareLead ?? 0);
+    || draft.autoRun !== saved.autoRun || draft.pauseStopsAnswers !== saved.pauseStopsAnswers;
 }

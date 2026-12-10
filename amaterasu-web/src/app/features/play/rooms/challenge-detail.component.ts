@@ -80,7 +80,10 @@ export class ChallengeDetailComponent {
     if (!room) return null;
     if (room.phase === 'CLOSED') return `This lab closed ${dateTime(room.closesAt)}. Answers are no longer accepted.`;
     if (room.phase === 'UPCOMING') return `Answers open with the lab ${dateTime(room.opensAt)}.`;
-    if (room.submissionsPaused) return 'Submissions are paused. Answers are not accepted until the facilitators resume them.';
+    if (room.submissionsPaused) {
+      return room.labState === 'PAUSED' ? 'This lab is paused. Answers open again when your instructor resumes it.'
+        : 'This lab has not started. Answers open once your instructor starts it.';
+    }
     return null;
   });
   protected readonly canAnswer = computed(() =>

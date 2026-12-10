@@ -4,8 +4,8 @@ import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 import { of } from 'rxjs';
 import { LabManageApi } from './lab-manage-api.service';
 import {
-  AcceptAnswerDialogComponent, CreditDialogComponent, GiveAttemptsDialogComponent, PlayerStatusDialogComponent, ResetDialogComponent,
-  StartOverDialogComponent, othersText,
+  AcceptAnswerDialogComponent, CreditDialogComponent, GiveAttemptsDialogComponent, PlayerStatusDialogComponent, ResetAllDialogComponent,
+  ResetDialogComponent, StartOverDialogComponent, othersText,
 } from './manage-dialogs';
 import { PlayerCopy } from './lab-manage.models';
 
@@ -14,7 +14,8 @@ describe('Lab management dialogs', () => {
   let ref: { close: jasmine.Spy };
 
   function create<T>(component: Type<T>, data: unknown) {
-    api = jasmine.createSpyObj<LabManageApi>('LabManageApi', ['credit', 'acceptAnswer', 'reset', 'giveAttempts', 'startOver', 'setStatus']);
+    api = jasmine.createSpyObj<LabManageApi>('LabManageApi', ['credit', 'acceptAnswer', 'reset', 'giveAttempts', 'startOver', 'setStatus',
+      'resetAll']);
     ref = { close: jasmine.createSpy('close') };
     TestBed.configureTestingModule({
       imports: [component],
@@ -238,5 +239,26 @@ describe('Lab management dialogs', () => {
     expect(othersText({ others: 2, otherNames: ['ana', 'ben'] })).toBe('ana and ben');
     expect(othersText({ others: 4, otherNames: ['ana', 'ben'] })).toBe('ana, ben and 2 others');
     expect(othersText({ others: 3, otherNames: [] })).toBe('3 other people');
+  });
+
+  it("resets everyone's progress only with a reason and the lab's name typed", async () => {
+    const fixture = create(ResetAllDialogComponent, { labId: 'r1', roomName: 'Pivot' });
+    const el = fixture.nativeElement as HTMLElement;
+    const submit = el.querySelector('button[type=submit]') as HTMLButtonElement;
+    expect(el.textContent).toContain('past sessions stay');
+    type(el.querySelector<HTMLInputElement>('input.reason')!, 'Dry run before the event');
+    fixture.detectChanges();
+    expect(submit.disabled).toBeTrue();
+    type(el.querySelector<HTMLInputElement>('input.typed')!, 'pivot');
+    fixture.detectChanges();
+    expect(submit.disabled).toBeTrue();
+    type(el.querySelector<HTMLInputElement>('input.typed')!, 'Pivot');
+    fixture.detectChanges();
+    expect(submit.disabled).toBeFalse();
+    api.resetAll.and.returnValue(of({ data: { players: 4, answers: 9, teamAwards: 1 }, message: 'Reset progress for 4 players in Pivot' }));
+    submit.click();
+    expect(api.resetAll).toHaveBeenCalledWith('r1', 'Dry run before the event');
+    await fixture.whenStable();
+    expect(ref.close).toHaveBeenCalledWith('Reset progress for 4 players in Pivot');
   });
 });

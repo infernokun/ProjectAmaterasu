@@ -119,33 +119,17 @@ export interface WaitingCopy {
   since: string;
 }
 
-/** Whether staff have started the lab: players get copies only while it runs. */
+/** Whether staff have started the lab: players join it, and get copies, only while it runs. */
 export type LabState = 'STOPPED' | 'RUNNING' | 'PAUSED';
 
-/** Who gets a copy prepared: everyone who can see the lab, or chosen teams and players. */
-export interface Roster {
-  everyone: boolean;
-  teamIds: string[];
-  playerIds: string[];
-}
-
-/** The last or ongoing prepare run. */
-export interface PrepareProgress {
-  total: number;
-  ready: number;
-  starting: number;
-  waiting: number;
-  failed: number;
-  done: boolean;
-  cancelled: boolean;
-  startedAt: string;
-  by: string | null;
-  failures: string[];
-}
-
-export interface RosterChoices {
-  teams: { id: string; name: string; members: number }[];
-  players: { id: string; username: string; teamId: string | null }[];
+/** The lab's open session: from Start to Stop. */
+export interface LabSessionSummary {
+  id: string;
+  number: number;
+  startedAt: string | null;
+  startedBy: string | null;
+  /** How many players joined it. */
+  players: number;
 }
 
 export type SecurityOnionState = 'loaded' | 'loading' | 'unloading' | 'not_loaded' | 'missing' | 'failed' | 'partial'
@@ -171,11 +155,10 @@ export interface LabRunView {
   autoRun: boolean;
   opensAt: string | null;
   closesAt: string | null;
-  prepareLeadMinutes: number;
-  /** The saved roster, prepared before the lab opens; null when none. */
-  roster: Roster | null;
-  prepare: PrepareProgress | null;
-  choices: RosterChoices;
+  /** Pausing the lab also closes its questions. */
+  pauseStopsAnswers: boolean;
+  /** Null while the lab is stopped. */
+  session: LabSessionSummary | null;
   /** Null when the environment names no dataset; missing from older APIs. */
   securityOnion?: SecurityOnionStatus | null;
 }
@@ -218,6 +201,8 @@ export interface EnvironmentView {
   labStartedAt?: string | null;
   /** For those who run the lab; null for players. */
   labRun?: LabRunView | null;
+  /** The viewer joined the lab's current session; until then a player sees no copy. */
+  joined?: boolean;
 }
 
 /** One lab in the Labs list, from GET /api/room/cards. */
@@ -268,7 +253,10 @@ export interface RoomOverview {
     freezeAt?: string | null;
     /** The viewer sees standings and solves as of freezeAt. */
     frozen?: boolean;
+    /** Answers are refused now: the lab is stopped, or paused with its questions. */
     submissionsPaused?: boolean;
+    /** Left out for a lab without an environment. */
+    labState?: LabState;
     /** Null or 0 is no limit. */
     answersPerMinute?: number | null;
     /** The server's clock when the overview was made, so countdowns can correct for the viewer's. */

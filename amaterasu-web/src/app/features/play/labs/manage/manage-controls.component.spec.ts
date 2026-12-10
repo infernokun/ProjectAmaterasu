@@ -11,13 +11,14 @@ describe('ManageControlsComponent', () => {
   let api: jasmine.SpyObj<LabManageApi>;
   let actions: ManageActions;
   const controls = (patch: Partial<LabControls> = {}, freezeAt: string | null = null): LabControls => ({
-    rules: { opensAt: null, closesAt: null, freezeAt, answersPerMinute: 10 }, submissionsPaused: false, ...patch,
+    rules: { opensAt: null, closesAt: null, freezeAt, answersPerMinute: 10 }, answersClosed: false, labState: 'RUNNING',
+    pauseStopsAnswers: true, ...patch,
   });
   const el = () => fixture.nativeElement as HTMLElement;
   const button = (label: string) => [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim() === label)!;
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj<LabManageApi>('LabManageApi', ['controls', 'pause', 'freeze']);
+    api = jasmine.createSpyObj<LabManageApi>('LabManageApi', ['controls', 'freeze']);
     api.controls.and.returnValue(of(controls()));
     TestBed.configureTestingModule({
       imports: [ManageControlsComponent],
@@ -35,22 +36,27 @@ describe('ManageControlsComponent', () => {
     fixture.detectChanges();
   });
 
-  it('shows open submissions, a live scoreboard and the answer rate', () => {
-    expect(el().textContent).toContain('Open');
+  it('shows open answers, a live scoreboard and the answer rate, with no pause switch of its own', () => {
+    expect(el().querySelector('.answers')!.textContent).toContain('Open');
+    expect(button('Pause')).toBeUndefined();
     expect(el().textContent).toContain('Live');
     expect(el().textContent).toContain('10 answers a minute');
   });
 
-  it('pauses submissions and tells every tab', async () => {
-    api.pause.and.returnValue(of({ data: controls({ submissionsPaused: true }), message: 'Submissions paused' }));
-    const before = actions.version();
-    button('Pause').click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    expect(api.pause).toHaveBeenCalledWith('r1', true);
-    expect(el().querySelector('.chip')!.textContent).toContain('Paused');
-    expect(button('Resume')).toBeDefined();
-    expect(actions.version()).toBeGreaterThan(before);
+  it('says answers are closed while the lab is paused or not started, and has no answers line without a run', async () => {
+    const render = async (value: LabControls) => {
+      api.controls.and.returnValue(of(value));
+      actions.changed();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    await render(controls({ answersClosed: true, labState: 'PAUSED' }));
+    expect(el().querySelector('.answers')!.textContent).toContain('Closed while paused');
+    await render(controls({ answersClosed: true, labState: 'STOPPED' }));
+    expect(el().querySelector('.answers')!.textContent).toContain('Closed until the lab starts');
+    await render(controls({ labState: null }));
+    expect(el().querySelector('.answers')).toBeNull();
   });
 
   it('freezes the scoreboard now and unfreezes it', async () => {
