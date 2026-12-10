@@ -53,6 +53,18 @@ describe('ThemeStore', () => {
     expect(root.getAttribute('data-theme')).toBe('dark');
   });
 
+  it('toggles to the other theme, and back to matching the system when that is what it shows', () => {
+    const store = TestBed.inject(ThemeStore);
+    const system = store.theme();
+    const other = system === 'dark' ? 'light' : 'dark';
+    store.toggle();
+    expect(store.preference()).toBe(other);
+    expect(store.theme()).toBe(other);
+    store.toggle();
+    expect(store.preference()).toBe('system');
+    expect(store.theme()).toBe(system);
+  });
+
   it('keeps working when storage throws', () => {
     spyOn(Storage.prototype, 'setItem').and.throwError('blocked');
     const store = TestBed.inject(ThemeStore);

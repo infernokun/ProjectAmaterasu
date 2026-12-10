@@ -207,6 +207,29 @@ class LabRunIntegrationTest extends IntegrationSupport {
     }
 
     @Test
+    void stoppingOrPausingTheLabClearsWhatTheLastPrepareSaid() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER, 3);
+        user(Role.MEMBER, null);
+        user(Role.MEMBER, null);
+        String staff = token(facilitator);
+        act(room, "lab/start", null, staff);
+
+        act(room, "lab/prepare", Map.of("everyone", true), staff);
+        assertThat(prepareOf(room, staff).path("done").asBoolean()).isTrue();
+
+        act(room, "lab/pause", null, staff);
+        assertThat(prepareOf(room, staff).isMissingNode() || prepareOf(room, staff).isNull()).isTrue();
+
+        act(room, "lab/prepare", Map.of("everyone", true), staff);
+        act(room, "lab/stop", null, staff);
+        assertThat(prepareOf(room, staff).isMissingNode() || prepareOf(room, staff).isNull()).isTrue();
+    }
+
+    private JsonNode prepareOf(Room room, String token) throws Exception {
+        return environment(room, token).path("labRun").path("prepare");
+    }
+
+    @Test
     void containerLabsPrepareSixAtATimeAndEveryoneMeansEveryPlayer() throws Exception {
         box.setLabType(LabType.DOCKER_COMPOSE);
         box.setVmIds(new ArrayList<>());

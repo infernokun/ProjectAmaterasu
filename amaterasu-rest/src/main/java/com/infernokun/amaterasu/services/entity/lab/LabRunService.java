@@ -224,7 +224,7 @@ public class LabRunService {
             room.setLabStateBy(actor.username());
             roomRepository.save(room);
         }
-        jobs.cancel(roomId);
+        jobs.forget(roomId);
         List<LabTracker> up = environments.trackers(room).stream().filter(tracker -> UP.contains(tracker.getLabStatus())).toList();
         Outcomes outcomes = Outcomes.of(up, batchSize(room), tracker -> environments.pauseCopy(tracker, actorId(actor)));
         auditService.recordAs(auditId(actor), actor.username(), PAUSED, "ROOM", roomId, room.getName(), null,
@@ -242,7 +242,7 @@ public class LabRunService {
             room.setLabStateBy(actor.username());
             roomRepository.save(room);
         }
-        jobs.cancel(roomId);
+        jobs.forget(roomId);
         line.clear(roomId);
         List<LabTracker> deployed = environments.trackers(room).stream()
                 .filter(tracker -> LabEnvironmentService.deployedOn(tracker) != null).toList();
@@ -339,7 +339,15 @@ public class LabRunService {
             switch (result.outcome()) {
                 case READY, STARTED, BUSY -> job.ready.incrementAndGet();
                 case WAITING -> job.waiting.incrementAndGet();
-                case FAILED -> job.fail(result.message());
+                case FAILED -> {
+                    // Batches start together, so the last ones can find the room taken: they wait in line instead
+                    if (!owner.isShared() && availability.placement(room.getEnvironment()).isEmpty()) {
+                        line.enqueue(room, owner, owner.playerId());
+                        job.waiting.incrementAndGet();
+                    } else {
+                        job.fail(result.message());
+                    }
+                }
             }
         } catch (RuntimeException e) {
             job.fail(owner.target() + ": " + e.getMessage());
