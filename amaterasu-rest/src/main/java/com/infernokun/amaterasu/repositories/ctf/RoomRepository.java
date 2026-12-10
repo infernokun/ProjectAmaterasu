@@ -12,4 +12,6 @@ public interface RoomRepository extends JpaRepository<Room, String> {
     Optional<Room> findByName(String name);
 
     List<Room> findAllByIdIn(List<String> ids);
+
+    List<Room> findByCreatorId(String userId);
 }

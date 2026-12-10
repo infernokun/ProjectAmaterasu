@@ -429,8 +429,17 @@ public class LabAccountService {
                 return;
             }
             Seen seen = look(account);
-            if (seen.tracker() == null || seen.tracker().getLabStatus() == LabStatus.DELETED || seen.user() == null) {
+            if (seen.tracker() == null || seen.tracker().getLabStatus() == LabStatus.DELETED) {
                 repository.delete(account);
+                return;
+            }
+            if (seen.user() == null) {
+                // The account was deleted: its login leaves the copy, now or when the copy next runs
+                Applied applied = apply(removing(account), seen.tracker(), CopyAccounts.Action.REMOVE);
+                if (applied.account().isApplied()) {
+                    repository.delete(applied.account());
+                }
+                audit(REMOVED, applied.account(), seen.tracker(), applied.account().getUsername(), "Account deleted; " + applied.outcome());
                 return;
             }
             if (account.getState() == LabAccountState.ACTIVE && !seen.plays()) {
@@ -439,6 +448,12 @@ public class LabAccountService {
                 unlock(account, seen.tracker(), seen.user().getUsername());
             }
         }
+    }
+
+    private LabAccount removing(LabAccount account) {
+        account.setState(LabAccountState.REMOVED);
+        account.setApplied(false);
+        return repository.save(account);
     }
 
     private void lock(LabAccount account, LabTracker tracker, String player) {
@@ -539,15 +554,17 @@ public class LabAccountService {
             return;
         }
         synchronized (lockFor(snapshot.getTrackerId(), snapshot.getUserId())) {
-            LabAccount account = repository.findById(snapshot.getId()).orElse(null);
-            if (account == null) {
+            LabAccount found = repository.findById(snapshot.getId()).orElse(null);
+            if (found == null) {
                 return;
             }
-            Seen seen = look(account);
-            if (seen.tracker() == null || seen.tracker().getLabStatus() == LabStatus.DELETED || seen.user() == null) {
-                repository.delete(account);
+            Seen seen = look(found);
+            if (seen.tracker() == null || seen.tracker().getLabStatus() == LabStatus.DELETED) {
+                repository.delete(found);
                 return;
             }
+            // The player's account was deleted: the login goes
+            LabAccount account = seen.user() == null && found.getState() != LabAccountState.REMOVED ? removing(found) : found;
             LabTracker tracker = seen.tracker();
             boolean current = Objects.equals(account.getGeneration(), tracker.currentGeneration());
             switch (account.getState()) {

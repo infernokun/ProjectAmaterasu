@@ -4,7 +4,6 @@ import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.repositories.TeamRepository;
-import com.infernokun.amaterasu.repositories.ctf.LabTeamMemberRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
@@ -28,7 +27,6 @@ import java.util.Optional;
 public class UserService extends BaseService implements UserDetailsService {
     private final UserRepository userRepository;
     private final TeamRepository teamRepository;
-    private final LabTeamMemberRepository labTeamMemberRepository;
     private final PasswordEncoder passwordEncoder;
     private final ApplicationEventPublisher events;
 
@@ -66,14 +64,6 @@ public class UserService extends BaseService implements UserDetailsService {
 
     public List<User> createManyUsers(List<User> users) {
         return userRepository.saveAll(users);
-    }
-
-    public User deleteUser(String id) {
-        User deletedUser = findUserById(id);
-        labTeamMemberRepository.deleteAll(labTeamMemberRepository.findByUserId(deletedUser.getId()));
-        userRepository.deleteById(deletedUser.getId());
-        events.publishEvent(PlayerAccessChangedEvent.of(deletedUser.getId()));
-        return deletedUser;
     }
 
     public User updateUser(String id, User user) {
