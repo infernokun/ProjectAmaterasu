@@ -4,8 +4,9 @@ A small HTTPS service on the Security Onion node. The Amaterasu API drives it th
 [Docker agent](../amaterasu-docker-agent/README.md): when staff start a lab that has a Security Onion
 dataset, the API asks the agent to load it; when they stop the lab, to unload it. A load imports the
 dataset's packet captures and Windows event logs with Security Onion's own `so-import-pcap` and
-`so-import-evtx`, and replays recorded host data into Elasticsearch. An unload deletes every record,
-stored packet and carved file that load made, so a lab can start, stop and start again on the same node
+`so-import-evtx`, replays recorded host data into Elasticsearch and imports the dataset's Kibana objects
+(dashboards, saved searches) into a Kibana space of its own. An unload deletes every record, stored packet
+and carved file that load made, and that space, so a lab can start, stop and start again on the same node
 and look the same each time. The API is in [API.md](API.md).
 
 It uses only the Python that Security Onion ships (3.9 on 3.x) and its standard library: nothing to
@@ -57,8 +58,10 @@ A dataset is a tar holding any of:
 | `pcap/*.pcap` | `so-import-pcap`: Zeek, Suricata, stored packets for PCAP pivots | `import.id` = the file's MD5 |
 | `evtx/*.evtx` | `so-import-evtx` | `import.id` = the file's MD5 |
 | `ndjson/*.ndjson` | Elasticsearch `_bulk` with `pipeline=_none`: `create` lines with their data stream, recorded from a real agent | `import.id` = `amaterasu-NAME` |
+| `kibana/*.ndjson` | Kibana's saved-objects import, into a space named after the dataset (created if missing, deleted on unload) | (not records) |
 
-Anything else in the tar is refused. Upload it with `PUT /v1/datasets/{name}` (the labs repo's
+Before replaying ndjson the helper maps `import.id` in each target data stream, since some (Elastic Defend's)
+don't map fields they don't know and the tag would otherwise be unsearchable. Anything else in the tar is refused. Upload it with `PUT /v1/datasets/{name}` (the labs repo's
 `lab push-dataset` does this). A dataset that is loaded cannot be replaced or removed until it is unloaded.
 
 The same files always get the same import ids, so an unload finds every record even if the state file is
