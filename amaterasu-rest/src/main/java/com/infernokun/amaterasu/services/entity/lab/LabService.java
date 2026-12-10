@@ -183,6 +183,10 @@ public class LabService extends BaseService {
     public Lab createLab(LabRequest labRequest, RemoteServer remoteServer) {
         requireValidLab(labRequest);
         Lab created = doCreateLab(labRequest, remoteServer);
+        if (labRequest.getSecurityOnionDataset() != null && !labRequest.getSecurityOnionDataset().isBlank()) {
+            applyDataset(created, labRequest.getSecurityOnionDataset());
+            created = labRepository.save(created);
+        }
         auditService.record("LAB_CREATED", "LAB", created.getId(), created.getName(), null,
                 created.getLabType() + (remoteServer != null ? " on " + remoteServer.getName() : ""));
         return created;
@@ -198,6 +202,7 @@ public class LabService extends BaseService {
         if (labRequest.getCapacity() < 1) {
             throw new IllegalArgumentException("A lab needs room for at least one team copy");
         }
+        applyDataset(new Lab(), labRequest.getSecurityOnionDataset());
         if ((labRequest.getLabType() == LabType.VIRTUAL_MACHINE || labRequest.getLabType() == LabType.MIXED)
                 && (labRequest.getVms() == null || labRequest.getVms().isEmpty())) {
             throw new IllegalArgumentException("Pick at least one VM template");
@@ -237,6 +242,20 @@ public class LabService extends BaseService {
         lab.setMaxExtensions(CopyLifetimes.positive(lifetime.maxExtensions()));
     }
 
+    private static final java.util.regex.Pattern DATASET = java.util.regex.Pattern.compile("[a-z0-9][a-z0-9-]{1,62}");
+
+    /** null keeps the dataset, blank removes it; otherwise it must be a name the Security Onion agent accepts. */
+    static void applyDataset(Lab lab, String dataset) {
+        if (dataset == null) {
+            return;
+        }
+        String name = dataset.trim();
+        if (!name.isEmpty() && !DATASET.matcher(name).matches()) {
+            throw new IllegalArgumentException("A Security Onion dataset name is 2-63 lowercase letters, digits and dashes");
+        }
+        lab.setSecurityOnionDataset(name.isEmpty() ? null : name);
+    }
+
     /** Edits a lab's details. Compose files change through uploadLabFile. */
     public Lab editLab(String id, LabRequest changes) {
         Lab lab = findLabById(id);
@@ -260,6 +279,7 @@ public class LabService extends BaseService {
         }
         requireValidLifetime(changes.getCopyLifetime());
         applyLifetime(lab, changes.getCopyLifetime());
+        applyDataset(lab, changes.getSecurityOnionDataset());
         lab.setUpdatedAt(LocalDateTime.now());
         Lab saved = labRepository.save(lab);
         auditService.record("LAB_UPDATED", "LAB", saved.getId(), saved.getName(), null, null);

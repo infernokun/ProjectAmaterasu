@@ -7,8 +7,8 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { sentence } from './server-health';
 import { NewServer, ServerCheck } from './servers.service';
 
-/** What is being added: a Docker host through its agent or over SSH, or a Proxmox node. */
-export type ServerKind = 'AGENT' | 'SSH' | 'PROXMOX';
+/** What is being added: a Docker host through its agent or over SSH, a Proxmox node, or a Security Onion node. */
+export type ServerKind = 'AGENT' | 'SSH' | 'PROXMOX' | 'SECURITY_ONION';
 
 export interface AddServerData {
   validate: (server: NewServer) => Promise<ServerCheck>;
@@ -31,18 +31,18 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
         <button type="button" [class.on]="kind() === 'AGENT'" (click)="pick('AGENT')">Docker host (agent)</button>
         <button type="button" [class.on]="kind() === 'SSH'" (click)="pick('SSH')">Docker host over SSH</button>
         <button type="button" [class.on]="kind() === 'PROXMOX'" (click)="pick('PROXMOX')">Proxmox node</button>
+        <button type="button" [class.on]="kind() === 'SECURITY_ONION'" (click)="pick('SECURITY_ONION')">Security Onion</button>
       </div>
-      <a class="small" [routerLink]="['/admin/servers/guide', kind() === 'PROXMOX' ? 'proxmox' : 'docker']" (click)="ref.close()">
-        How to set up a {{ kind() === 'PROXMOX' ? 'Proxmox node' : 'Docker server' }}</a>
+      <a class="small" [routerLink]="['/admin/servers/guide', guide().kind]" (click)="ref.close()">How to set up a {{ guide().label }}</a>
       <div class="form-grid">
         <label class="field"><span class="label">Name</span>
-          <input class="input mono" [value]="name()" (input)="edit(name, $event)" [placeholder]="kind() === 'PROXMOX' ? 'pve-c' : 'dock-03'" required>
+          <input class="input mono" [value]="name()" (input)="edit(name, $event)" [placeholder]="kind() === 'PROXMOX' ? 'pve-c' : securityOnion() ? 'so-main' : 'dock-03'" required>
         </label>
         <label class="field"><span class="label">Address</span>
           <input class="input mono" [value]="address()" (input)="edit(address, $event)" placeholder="10.20.0.13" required>
         </label>
       </div>
-      @if (agent()) {
+      @if (agent() || securityOnion()) {
         <div class="form-grid">
           <label class="field"><span class="label">Agent port</span>
             <input class="input num" type="number" min="1" max="65535" [value]="port()" (input)="edit(port, $event)">
@@ -50,7 +50,9 @@ type TestState = 'idle' | 'running' | 'ok' | 'failed';
         </div>
         <label class="field"><span class="label">API token</span>
           <input class="input mono" type="password" autocomplete="off" [value]="apiToken()" (input)="edit(apiToken, $event)">
-          <span class="help">The agent writes it to /config/token on first start. Stored encrypted.</span>
+          <span class="help">{{ securityOnion()
+            ? 'The installer writes it to /etc/amaterasu-so-agent/token on the node. Stored encrypted.'
+            : 'The agent writes it to /config/token on first start. Stored encrypted.' }}</span>
         </label>
       } @else if (docker()) {
         <div class="form-grid">
@@ -114,8 +116,12 @@ export class AddServerDialogComponent {
   protected readonly agent = computed(() => this.kind() === 'AGENT');
   /** A Docker host over SSH. */
   protected readonly docker = computed(() => this.kind() === 'SSH');
+  protected readonly securityOnion = computed(() => this.kind() === 'SECURITY_ONION');
   protected readonly okText = computed(() => this.agent() ? 'The agent accepted the token and Docker answers.'
-    : this.docker() ? 'Connected over SSH and found Docker.' : 'Token accepted by the node.');
+    : this.docker() ? 'Connected over SSH and found Docker.'
+      : this.securityOnion() ? 'The agent accepted the token and Elasticsearch answers.' : 'Token accepted by the node.');
+  protected readonly guide = computed(() => this.kind() === 'PROXMOX' ? { kind: 'proxmox', label: 'Proxmox node' }
+    : this.securityOnion() ? { kind: 'security-onion', label: 'Security Onion node' } : { kind: 'docker', label: 'Docker server' });
   protected readonly name = signal('');
   protected readonly address = signal('');
   protected readonly port = signal('8443');
@@ -130,13 +136,17 @@ export class AddServerDialogComponent {
   protected readonly adding = signal(false);
 
   protected readonly complete = computed(() => !!this.name().trim() && !!this.address().trim() && Number(this.port()) > 0
-    && (this.agent() ? !!this.apiToken().trim()
+    && (this.agent() || this.securityOnion() ? !!this.apiToken().trim()
       : this.docker() ? !!this.username().trim() && !!this.password()
         : /^.+=.+$/.test(this.apiToken().trim()) && !!this.nodeName().trim()));
 
   private request(): NewServer {
-    const serverType = this.kind() === 'PROXMOX' ? ServerType.PROXMOX : ServerType.DOCKER_HOST;
+    const serverType = this.kind() === 'PROXMOX' ? ServerType.PROXMOX
+      : this.securityOnion() ? ServerType.SECURITY_ONION : ServerType.DOCKER_HOST;
     const base = { serverType, name: this.name().trim(), ipAddress: this.address().trim(), port: Number(this.port()) };
+    if (this.securityOnion()) {
+      return { ...base, apiToken: this.apiToken().trim() };
+    }
     if (this.agent()) {
       return { ...base, dockerConnection: 'AGENT', apiToken: this.apiToken().trim() };
     }
@@ -147,7 +157,7 @@ export class AddServerDialogComponent {
 
   protected pick(kind: ServerKind): void {
     this.kind.set(kind);
-    this.port.set(kind === 'PROXMOX' ? '8006' : kind === 'AGENT' ? '8443' : '22');
+    this.port.set(kind === 'PROXMOX' ? '8006' : kind === 'AGENT' ? '8443' : kind === 'SECURITY_ONION' ? '9443' : '22');
     this.apiToken.set('');
     this.test.set('idle');
   }

@@ -1,5 +1,5 @@
-# The agent's package is first-party for import sorting
-src = [".", "amaterasu-docker-agent"]
+# The agents' packages are first-party for import sorting
+src = [".", "amaterasu-docker-agent", "amaterasu-so-agent"]
 
 [lint]
 select = ["E", "F", "I"]

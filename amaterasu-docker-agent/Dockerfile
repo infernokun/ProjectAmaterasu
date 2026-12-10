@@ -13,7 +13,7 @@ RUN --mount=from=ghcr.io/astral-sh/uv:0.13.7,source=/uv,target=/usr/local/bin/uv
     uv venv --python /usr/bin/python3 /opt/venv && \
     uv pip install --python /opt/venv/bin/python --no-cache --require-hashes -r requirements.txt
 
-COPY main.py ./
+COPY main.py package.json ./
 COPY agent/ agent/
 
 # Root: the agent drives the Docker socket (root on the host anyway) and removes files containers leave

@@ -1,0 +1,19 @@
+[Unit]
+Description=Amaterasu Security Onion agent
+Documentation=https://github.com/infernokun/ProjectAmaterasu/tree/main/amaterasu-so-agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=amaterasu-so
+Group=amaterasu-so
+EnvironmentFile=/etc/amaterasu-so-agent/agent.env
+WorkingDirectory=/opt/amaterasu-so-agent
+ExecStart=/usr/bin/python3 /opt/amaterasu-so-agent/main.py
+Restart=always
+RestartSec=5
+# No sandboxing: the helper runs through sudo (setuid) and drives Security Onion's own containers, which need the
+# host's real /tmp and /nsm. The agent itself is unprivileged; sudoers lets it run only the helper.
+
+[Install]
+WantedBy=multi-user.target

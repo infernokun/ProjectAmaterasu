@@ -91,6 +91,12 @@ jobs:
         run: |
           docker pull -q alpine:3.22
           python -m unittest discover -s tests -t . -v
+      # Standard library only; also on 3.9, the Python Security Onion ships
+      - name: Security Onion agent tests
+        working-directory: amaterasu-so-agent
+        run: |
+          python -m unittest discover -s tests -t . -v
+          uv run --no-project --python 3.9 python -m unittest discover -s tests -t .
 
   docker:
     name: docker images

@@ -22,7 +22,7 @@
 } @else if (!store.cards().length) {
   <section class="card">
     <app-empty-state icon="server" title="No servers yet"
-                     message="Add a Docker host running the Amaterasu agent (or reachable over SSH), or a Proxmox node with an API token. Labs start on these.">
+                     message="Add a Docker host running the Amaterasu agent (or reachable over SSH), or a Proxmox node with an API token. Labs start on these. A Security Onion node can hold lab datasets.">
       <button type="button" class="btn primary" (click)="addServer()"><app-icon name="plus" />Add server</button>
     </app-empty-state>
   </section>
@@ -138,8 +138,10 @@
             {{ card.health.online ? 'Check now' : 'Retry now' }}
           </button>
           <button type="button" class="btn sm" (click)="edit(card)"><app-icon name="edit" size="sm" />Edit</button>
-          <button type="button" class="btn sm" [disabled]="togglingNewLabs()" (click)="toggleNewLabs(card)">
-            {{ card.server.noNewLabs ? 'Allow new labs' : 'Stop new labs here' }}</button>
+          @if (!securityOnion(card)) {
+            <button type="button" class="btn sm" [disabled]="togglingNewLabs()" (click)="toggleNewLabs(card)">
+              {{ card.server.noNewLabs ? 'Allow new labs' : 'Stop new labs here' }}</button>
+          }
           <button type="button" class="btn sm danger" [disabled]="card.deployments.length > 0" [title]="deleteNote(card)"
                   (click)="remove(card)">Delete</button>
         </div>
@@ -250,6 +252,8 @@
             </tbody>
           </table>
         </div>
+      } @else if (securityOnion(card)) {
+        <div class="empty">Lab copies never run on a Security Onion node. A lab whose environment names a dataset loads it here while it runs or is paused.</div>
       } @else {
         <div class="empty">No team labs are deployed on {{ card.server.name }}.</div>
       }

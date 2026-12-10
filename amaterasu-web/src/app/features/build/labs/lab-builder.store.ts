@@ -29,6 +29,8 @@ interface BuilderState extends RequestState {
   capacity: number;
   description: string;
   lifetime: CopyLifetimeLimits;
+  /** The Security Onion dataset; empty for none. */
+  dataset: string;
   servers: Server[];
   serverId: string | null;
   compose: string;
@@ -49,7 +51,7 @@ interface BuilderState extends RequestState {
 }
 
 const initial: BuilderState = {
-  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS,
+  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS, dataset: '',
   servers: [], serverId: null, compose: STARTER_COMPOSE, savedCompose: null, composeLoad: 'idle', composeError: '',
   templates: [], templatesLoad: 'idle', templatesError: '', networks: [], picked: [], validation: 'idle', results: [],
   saving: false, dirty: false, savedAt: null, ...initialRequestState,
@@ -58,6 +60,15 @@ const initial: BuilderState = {
 const GB = 1024 ** 3;
 export const MAX_LIMIT_MINUTES = 7 * 24 * 60;
 export const MAX_EXTENSIONS = 100;
+
+const DATASET = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+/** Why a Security Onion dataset name would be refused; null when it is fine or empty. */
+export function datasetProblem(name: string): string | null {
+  const trimmed = name.trim();
+  return !trimmed || DATASET.test(trimmed) ? null
+    : 'Use 2 to 63 lowercase letters, digits and dashes, starting with a letter or digit';
+}
 
 /** A limit typed into the builder: empty or below 1 is off, anything else a whole number up to `max`. */
 export function limitValue(text: string, max: number): number | null {
@@ -115,6 +126,9 @@ export const LabBuilderStore = signalStore(
         if (!store.name().trim() || store.capacity() < 1 || !sourceReady()) {
           return `Fill in the basics and the ${sourceName()} first`;
         }
+        if (datasetProblem(store.dataset())) {
+          return 'Fix the Security Onion dataset name first';
+        }
         if (store.validation() === 'done' && problems() > 0) {
           return 'Fix the problems Validation found first';
         }
@@ -125,7 +139,9 @@ export const LabBuilderStore = signalStore(
         }
         return null;
       }),
-      canSave: computed(() => !!store.name().trim() && store.capacity() >= 1 && !!server() && sourceReady() && !store.saving()),
+      datasetProblem: computed(() => datasetProblem(store.dataset())),
+      canSave: computed(() => !!store.name().trim() && store.capacity() >= 1 && !!server() && sourceReady() && !store.saving()
+        && !datasetProblem(store.dataset())),
       capacityCheck: computed(() => {
         const stats = server()?.stats;
         const copies = Math.max(1, store.capacity());
@@ -330,13 +346,20 @@ export const LabBuilderStore = signalStore(
           ...(store.hasCompose() ? { dockerFile: store.compose() } : {}),
           ...(store.hasVms() ? { vms: store.picked() } : {}),
         };
+        const dataset = store.dataset().trim();
         let lab: CatalogLab;
         if (store.labId()) {
+          if (dataset !== (store.original()?.securityOnionDataset ?? '')) {
+            request.securityOnionDataset = dataset;
+          }
           lab = await firstValueFrom(api.update(store.labId()!, request));
           if (store.hasCompose() && store.composeChanged()) {
             await firstValueFrom(api.uploadCompose(lab.id, server.id, store.compose()));
           }
         } else {
+          if (dataset) {
+            request.securityOnionDataset = dataset;
+          }
           lab = await firstValueFrom(api.create(request, server.id));
         }
         patchState(store, {
@@ -366,6 +389,7 @@ export const LabBuilderStore = signalStore(
               type: lab.labType === LabType.VIRTUAL_MACHINE || lab.labType === LabType.MIXED ? lab.labType : LabType.DOCKER_COMPOSE,
               name: lab.name, version: lab.version, capacity: lab.capacity, description: lab.description,
               picked: [...lab.vmIds], compose: '', lifetime: { ...NO_LIMITS, ...lab.copyLifetime },
+              dataset: lab.securityOnionDataset ?? '',
             });
           }
           const serverId = pickServer();
@@ -390,6 +414,9 @@ export const LabBuilderStore = signalStore(
       },
       setLifetime(patch: Partial<CopyLifetimeLimits>): void {
         patchState(store, { lifetime: { ...store.lifetime(), ...patch }, dirty: true });
+      },
+      setDataset(dataset: string): void {
+        patchState(store, { dataset, dirty: true });
       },
       setServer(serverId: string): void {
         patchState(store, { serverId });

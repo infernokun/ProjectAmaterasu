@@ -58,7 +58,7 @@ export function editProblems(edit: ServerEdit, type: ServerType, otherNames: str
         <h2 class="h2" id="edit-h">Edit {{ data.settings.name }}</h2>
         <button type="button" class="iconbtn" aria-label="Close" (click)="ref.close()"><app-icon name="close" /></button>
       </div>
-      <div class="small muted">{{ agent ? 'Docker host through the Amaterasu agent' : docker ? 'Docker host over SSH' : 'Proxmox node' }}. The type cannot change; add a new server for that.</div>
+      <div class="small muted">{{ securityOnion ? 'Security Onion node through the Amaterasu agent' : agent ? 'Docker host through the Amaterasu agent' : docker ? 'Docker host over SSH' : 'Proxmox node' }}. The type cannot change; add a new server for that.</div>
       <div class="form-grid">
         <label class="field"><span class="label">Name</span>
           <input class="input mono" [class.err]="shown('name')" [value]="name()" (input)="edit(name, $event)" (blur)="touch('name')">
@@ -92,7 +92,7 @@ export function editProblems(edit: ServerEdit, type: ServerType, otherNames: str
         <label class="field"><span class="label">API token</span>
           <input class="input mono" type="password" autocomplete="off" [value]="secret()" (input)="edit(secret, $event)"
                  [placeholder]="data.settings.hasApiToken ? 'Leave empty to keep the stored token' : 'No token stored'">
-          <span class="help">Enter it again only to change it. The agent keeps it in /config/token; stored encrypted.</span>
+          <span class="help">Enter it again only to change it. The agent keeps it in {{ securityOnion ? '/etc/amaterasu-so-agent/token' : '/config/token' }}; stored encrypted.</span>
         </label>
       } @else if (docker) {
         <label class="field"><span class="label">Password</span>
@@ -144,8 +144,10 @@ export function editProblems(edit: ServerEdit, type: ServerType, otherNames: str
 export class EditServerDialogComponent {
   protected readonly data = inject<EditServerData>(MAT_DIALOG_DATA);
   protected readonly ref = inject<MatDialogRef<EditServerDialogComponent>>(MatDialogRef);
-  protected readonly agent = this.data.settings.serverType === ServerType.DOCKER_HOST
-    && this.data.settings.dockerConnection === 'AGENT';
+  protected readonly securityOnion = this.data.settings.serverType === ServerType.SECURITY_ONION;
+  /** Reached through an Amaterasu agent with a token: a Docker agent host or a Security Onion node. */
+  protected readonly agent = this.securityOnion || (this.data.settings.serverType === ServerType.DOCKER_HOST
+    && this.data.settings.dockerConnection === 'AGENT');
   /** A Docker host over SSH. */
   protected readonly docker = this.data.settings.serverType === ServerType.DOCKER_HOST && !this.agent;
   protected readonly sentence = sentence;
@@ -153,7 +155,7 @@ export class EditServerDialogComponent {
   private readonly original = this.data.settings;
   protected readonly name = signal(this.original.name);
   protected readonly address = signal(this.original.ipAddress);
-  protected readonly port = signal(String(this.original.port ?? (this.agent ? 8443 : this.docker ? 22 : 8006)));
+  protected readonly port = signal(String(this.original.port ?? (this.securityOnion ? 9443 : this.agent ? 8443 : this.docker ? 22 : 8006)));
   protected readonly username = signal(this.original.username ?? '');
   protected readonly nodeName = signal(this.original.nodeName ?? '');
   protected readonly secret = signal('');

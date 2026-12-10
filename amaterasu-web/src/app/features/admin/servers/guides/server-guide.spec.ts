@@ -165,10 +165,17 @@ describe('The guides', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('app-proxmox-guide')).not.toBeNull();
     expect(el.querySelector('app-docker-guide')).toBeNull();
+    fixture.componentRef.setInput('kind', 'security-onion');
+    fixture.detectChanges();
+    expect(el.querySelector('app-security-onion-guide')).not.toBeNull();
+    expect(el.textContent).toContain('sudo cat /etc/amaterasu-so-agent/token');
+    expect(el.textContent).toContain('--listen 192.168.10.15 --allow 192.168.10.10');
+    expect(el.textContent).toContain('lab push-dataset <lab>');
     fixture.componentRef.setInput('kind', 'anything');
     fixture.detectChanges();
     expect(el.querySelector('app-docker-guide')).not.toBeNull();
-    expect([...el.querySelectorAll('nav a')].map(a => a.getAttribute('href'))).toEqual(['/admin/servers/guide/docker', '/admin/servers/guide/proxmox']);
+    expect([...el.querySelectorAll('nav a')].map(a => a.getAttribute('href')))
+      .toEqual(['/admin/servers/guide/docker', '/admin/servers/guide/proxmox', '/admin/servers/guide/security-onion']);
   });
 });
 

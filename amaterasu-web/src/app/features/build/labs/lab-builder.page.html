@@ -121,6 +121,20 @@
         </div>
       </section>
 
+      <section class="card stack" aria-labelledby="so-h">
+        <div>
+          <h2 class="h2" id="so-h">Security Onion</h2>
+          <div class="small muted">Optional. Upload the dataset to the node with lab push-dataset from the labs repo.</div>
+        </div>
+        @let datasetError = datasetTouched() ? store.datasetProblem() : null;
+        <label class="field"><span class="label">Security Onion dataset</span>
+          <input class="input mono" name="securityOnionDataset" maxlength="63" autocomplete="off" spellcheck="false" placeholder="None"
+                 [class.err]="!!datasetError" [attr.aria-invalid]="!!datasetError" [value]="store.dataset()"
+                 (input)="store.setDataset(value($event))" (blur)="datasetTouched.set(true)">
+          <span class="help" [class.s-bad]="!!datasetError">{{ datasetError ?? 'Loaded into Security Onion while the lab runs or is paused, removed when it stops. Leave empty for none.' }}</span>
+        </label>
+      </section>
+
       @if (store.hasCompose()) {
         <section class="card flush" aria-labelledby="src-h">
           <div class="card-head">

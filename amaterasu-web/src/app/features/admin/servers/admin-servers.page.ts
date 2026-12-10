@@ -82,8 +82,11 @@ export class AdminServersPage {
     const docker = servers.filter(s => s.serverType === ServerType.DOCKER_HOST);
     const agents = docker.filter(s => s.dockerConnection === 'AGENT').length;
     const proxmox = servers.filter(s => s.serverType === ServerType.PROXMOX).length;
+    const so = servers.filter(s => s.serverType === ServerType.SECURITY_ONION).length;
     const through = agents && agents < docker.length ? ` (${agents} through the agent)` : agents ? ' (through the agent)' : '';
-    return `${docker.length} Docker ${docker.length === 1 ? 'host' : 'hosts'}${through} and ${proxmox} Proxmox ${proxmox === 1 ? 'node' : 'nodes'} · stats refresh every minute`;
+    const kinds = [`${docker.length} Docker ${docker.length === 1 ? 'host' : 'hosts'}${through}`, `${proxmox} Proxmox ${proxmox === 1 ? 'node' : 'nodes'}`];
+    if (so) kinds.push(`${so} Security Onion ${so === 1 ? 'node' : 'nodes'}`);
+    return `${kinds.slice(0, -1).join(', ')} and ${kinds.at(-1)} · stats refresh every minute`;
   });
 
   protected readonly lastUpdate = computed(() => {
@@ -213,6 +216,10 @@ export class AdminServersPage {
     return card.server.serverType === ServerType.PROXMOX ? 'VMs and bridge' : 'Containers';
   }
 
+  protected securityOnion(card: ServerCard): boolean {
+    return card.server.serverType === ServerType.SECURITY_ONION;
+  }
+
   protected deleteNote(card: ServerCard): string {
     const count = card.deployments.length;
     return count ? `Move or stop its ${count} team ${count === 1 ? 'lab' : 'labs'} first` : `Delete ${card.server.name}`;
@@ -319,8 +326,10 @@ export class AdminServersPage {
     const { server } = card;
     const answer = await firstValueFrom(this.confirm.open({
       title: `Delete ${server.name}?`,
-      message: 'Teams can no longer start labs here. Stopped labs that last ran on it start fresh on another server. '
-        + 'The stored credentials are deleted.',
+      message: this.securityOnion(card)
+        ? 'Amaterasu stops loading and removing lab datasets here; whatever is loaded now stays on the node. The stored token is deleted.'
+        : 'Teams can no longer start labs here. Stopped labs that last ran on it start fresh on another server. '
+          + 'The stored credentials are deleted.',
       confirmLabel: 'Delete server',
       typeToConfirm: server.name,
     }));

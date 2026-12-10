@@ -8,6 +8,7 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.alt.AgentDockerClient;
+import com.infernokun.amaterasu.services.alt.SecurityOnionClient;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
 import com.infernokun.amaterasu.services.alt.RemoteCommandService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
@@ -39,7 +40,8 @@ class RemoteStatsServiceProxmoxTest {
         statsService = mock(RemoteServerStatsService.class);
         RemoteServerService servers = mock(RemoteServerService.class);
         remoteStats = new RemoteStatsService(servers, statsService, mock(RemoteCommandService.class), repository,
-                new ObjectMapper(), mock(AmaterasuConfig.class), proxmox, mock(AgentDockerClient.class));
+                new ObjectMapper(), mock(AmaterasuConfig.class), proxmox, mock(AgentDockerClient.class),
+                mock(SecurityOnionClient.class));
         server = RemoteServer.builder().name("pve-a").ipAddress("10.0.0.205").nodeName("proxmox2")
                 .serverType(ServerType.PROXMOX).build();
         server.setId("server-1");

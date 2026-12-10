@@ -3,8 +3,8 @@ import { of } from 'rxjs';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { PlayApiService } from '../data/play-api.service';
-import { EnvironmentView, LabRunView } from '../data/play.models';
-import { LabRunComponent, prepareLine } from './lab-run.component';
+import { EnvironmentView, LabRunView, SecurityOnionStatus } from '../data/play.models';
+import { LabRunComponent, datasetRecords, prepareLine } from './lab-run.component';
 
 describe('LabRunComponent', () => {
   let fixture: ComponentFixture<LabRunComponent>;
@@ -186,5 +186,59 @@ describe('LabRunComponent', () => {
   it('leaves the schedule out when the lab does not run itself', () => {
     render(view({ autoRun: false, opensAt: future(2), closesAt: future(4) }));
     expect(el().querySelector('.schedule')).toBeNull();
+  });
+
+  describe('Security Onion dataset', () => {
+    const so = (patch: Partial<SecurityOnionStatus> = {}): SecurityOnionStatus => ({
+      dataset: 'netwatch-dead-air', server: 'so-main', state: 'loaded', records: 16503, expectedRecords: 16503,
+      message: 'Loaded (loaded in 66s)', checkedAt: '2026-12-09T09:00:00Z', ...patch,
+    });
+
+    const show = (environment: EnvironmentView) => {
+      fixture.componentRef.setInput('environment', environment);
+      fixture.detectChanges();
+    };
+
+    it('is left out when the environment has none', () => {
+      render(view({ securityOnion: null }));
+      expect(el().querySelector('.so')).toBeNull();
+      show(view());
+      expect(el().querySelector('.so')).toBeNull();
+    });
+
+    it('shows the dataset, its state, records and the message', () => {
+      render(view({ state: 'RUNNING', securityOnion: so() }));
+      expect(text(el().querySelector('.so-head'))).toContain('Security Onion · netwatch-dead-air');
+      const chip = el().querySelector('.so-state')!;
+      expect(text(chip)).toBe('Loaded');
+      expect(chip.classList).toContain('s-active');
+      expect(text(el().querySelector('.so-records'))).toBe('16,503 records');
+      expect(text(el().querySelector('.so-message'))).toBe('Loaded (loaded in 66s).');
+      expect(text(el().querySelector('.state'))).toBe('Running');
+    });
+
+    it('spins while loading and marks what needs attention', () => {
+      render(view({ state: 'RUNNING', securityOnion: so({ state: 'loading', records: 8734, message: 'Loading; Security Onion takes a minute or two' }) }));
+      const chip = () => el().querySelector('.so-state')!;
+      expect(chip().classList).toContain('s-work');
+      expect(chip().querySelector('app-icon')).not.toBeNull();
+      expect(text(el().querySelector('.so-records'))).toBe('8,734 of 16,503 records');
+
+      show(view({ state: 'RUNNING', securityOnion: so({ state: 'missing', records: null, expectedRecords: null,
+        message: 'Not on the node: upload it (lab push-dataset) before starting the lab' }) }));
+      expect(text(chip())).toBe('Not uploaded');
+      expect(chip().classList).toContain('s-bad');
+      expect(el().querySelector('.so-records')).toBeNull();
+
+      show(view({ securityOnion: so({ state: 'not_loaded', records: null, message: null }) }));
+      expect(chip().classList).toContain('s-warn');
+      expect(el().querySelector('.so-message')).toBeNull();
+    });
+
+    it('counts records', () => {
+      expect(datasetRecords(so({ records: 1, expectedRecords: null }))).toBe('1 record');
+      expect(datasetRecords(so({ state: 'unloading', records: 200, expectedRecords: 16503 }))).toBe('200 records');
+      expect(datasetRecords(so({ records: null }))).toBe('');
+    });
   });
 });

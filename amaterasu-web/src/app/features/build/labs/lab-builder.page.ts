@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { catchError, firstValueFrom, of } from 'rxjs';
 import { toSignal } from '@angular/core/rxjs-interop';
@@ -76,7 +76,13 @@ export class LabBuilderPage {
     return original.published ? 'Published' : 'Draft';
   });
 
+  /** The dataset field was left once, so its problem shows. */
+  protected readonly datasetTouched = signal(false);
+
   protected readonly saveHint = computed(() => {
+    if (this.store.datasetProblem()) {
+      return 'Fix the Security Onion dataset name first';
+    }
     if (!this.store.canSave()) {
       return `Fill in the basics and the ${this.store.sourceName()} first`;
     }

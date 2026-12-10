@@ -15,6 +15,7 @@ import com.infernokun.amaterasu.repositories.lab.RemoteServerStatsRepository;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
+import com.infernokun.amaterasu.services.alt.SecurityOnionClient;
 import com.infernokun.amaterasu.utils.AESUtil;
 import org.springframework.stereotype.Service;
 
@@ -33,6 +34,7 @@ public class RemoteServerService extends BaseService {
     private final AESUtil aesUtil;
     private final LabTrackerRepository labTrackerRepository;
     private final RemoteServerStatsRepository remoteServerStatsRepository;
+    private final SecurityOnionClient securityOnionClient;
 
     private static final Set<LabStatus> NOT_DEPLOYED = Set.of(LabStatus.STOPPED, LabStatus.DELETED, LabStatus.NONE);
     // A host name, IPv4 or bracketed IPv6 address
@@ -41,13 +43,15 @@ public class RemoteServerService extends BaseService {
     public RemoteServerService(ProxmoxService proxmoxService, DockerHosts dockerHosts,
                                RemoteServerRepository remoteServerRepository, AESUtil aesUtil,
                                LabTrackerRepository labTrackerRepository,
-                               RemoteServerStatsRepository remoteServerStatsRepository) {
+                               RemoteServerStatsRepository remoteServerStatsRepository,
+                               SecurityOnionClient securityOnionClient) {
         this.proxmoxService = proxmoxService;
         this.dockerHosts = dockerHosts;
         this.remoteServerRepository = remoteServerRepository;
         this.aesUtil = aesUtil;
         this.labTrackerRepository = labTrackerRepository;
         this.remoteServerStatsRepository = remoteServerStatsRepository;
+        this.securityOnionClient = securityOnionClient;
     }
 
     public List<RemoteServer> findAllServers() {
@@ -85,6 +89,14 @@ public class RemoteServerService extends BaseService {
                     remoteServer.setPassword(aesUtil.encrypt(password));
                 }
                 break;
+            case SECURITY_ONION:
+                remoteServer.setDockerConnection(null);
+                remoteServer.setPassword(null);
+                remoteServer.setUsername(null);
+                if (apiToken != null) {
+                    remoteServer.setApiToken(aesUtil.encrypt(Normalizer.normalize(apiToken.trim(), Normalizer.Form.NFKC)));
+                }
+                break;
             case PROXMOX:
                 remoteServer.setDockerConnection(null);
                 // Normalize the API token before encryption
@@ -101,12 +113,13 @@ public class RemoteServerService extends BaseService {
 
     public ServerCheck validateRemoteServer(RemoteServer remoteServer) {
         if (remoteServer.getServerType() == null) {
-            return ServerCheck.failed("Choose a Docker host or a Proxmox node");
+            return ServerCheck.failed("Choose a Docker host, a Proxmox node or a Security Onion node");
         }
         return switch (remoteServer.getServerType()) {
             case PROXMOX -> proxmoxService.checkConnection(remoteServer);
             case DOCKER_HOST -> dockerHosts.client(remoteServer).check(remoteServer);
-            default -> ServerCheck.failed("Choose a Docker host or a Proxmox node");
+            case SECURITY_ONION -> securityOnionClient.check(remoteServer);
+            default -> ServerCheck.failed("Choose a Docker host, a Proxmox node or a Security Onion node");
         };
     }
 
@@ -198,7 +211,8 @@ public class RemoteServerService extends BaseService {
         if (changes.getDockerConnection() != null && changes.getDockerConnection() != connection(server)) {
             throw new IllegalArgumentException("A Docker host's connection cannot change. Add a new server instead.");
         }
-        boolean agent = RemoteServer.usesAgent(server);
+        // Security Onion nodes take an agent token like Docker agent hosts
+        boolean agent = RemoteServer.usesAgent(server) || server.getServerType() == ServerType.SECURITY_ONION;
         // From here, "docker" means a Docker host over SSH; agent hosts take a token as Proxmox nodes do
         boolean docker = server.getServerType() == ServerType.DOCKER_HOST && !agent;
         String username = trimmed(changes.getUsername());
@@ -280,7 +294,7 @@ public class RemoteServerService extends BaseService {
 
     public void requireValidNewServer(RemoteServer server) {
         if (server.getServerType() == null || server.getServerType() == ServerType.UNKNOWN) {
-            throw new IllegalArgumentException("Choose a Docker host or a Proxmox node");
+            throw new IllegalArgumentException("Choose a Docker host, a Proxmox node or a Security Onion node");
         }
         if (server.getName() == null || server.getName().isBlank()) {
             throw new IllegalArgumentException("Server name required");
@@ -288,7 +302,8 @@ public class RemoteServerService extends BaseService {
         if (server.getServerType() != ServerType.DOCKER_HOST && server.getDockerConnection() != null) {
             server.setDockerConnection(null);
         }
-        if (RemoteServer.usesAgent(server) && (server.getApiToken() == null || server.getApiToken().isBlank())) {
+        if ((RemoteServer.usesAgent(server) || server.getServerType() == ServerType.SECURITY_ONION)
+                && (server.getApiToken() == null || server.getApiToken().isBlank())) {
             throw new IllegalArgumentException("Enter the agent's API token");
         }
         if (server.getIpAddress() == null || server.getIpAddress().isBlank()) {
