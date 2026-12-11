@@ -16,6 +16,7 @@ import com.infernokun.amaterasu.models.proxmox.*;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.utils.AESUtil;
 import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
@@ -52,6 +53,13 @@ public class ProxmoxService extends BaseService {
     private static final Duration CLONE_TIMEOUT = Duration.ofMinutes(20);
     private static final Duration TASK_TIMEOUT = Duration.ofMinutes(3);
     private static final Duration STATUS_TIMEOUT = Duration.ofMinutes(3);
+    /** Clone POSTs per VM when the id from nextid was taken meanwhile. */
+    static final int CLONE_ATTEMPTS = 3;
+    /** Task polling for many deploys at once must leave room for console opens and status reads. */
+    static final int MAX_CONNECTIONS_PER_NODE = 50;
+    static final int MAX_CONNECTIONS = 200;
+    /** How long a call waits for a free pooled connection before it fails. */
+    static final Timeout CONNECTION_WAIT = Timeout.ofSeconds(10);
     private static final Pattern BRIDGE = Pattern.compile("bridge=([^,]+)");
     private static final Pattern LAB_BRIDGE = Pattern.compile("abr(\\d+)");
     private static final Pattern MAC = Pattern.compile("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}");
@@ -702,15 +710,23 @@ public class ProxmoxService extends BaseService {
 
             for (Integer templateId : templateIds) {
                 ProxmoxVM template = templates.get(templateId);
-                int newVmid = nextVmid(remoteServer);
                 String name = sanitizeName(ownerLabel(labTracker) + "-"
                         + labTracker.getLabStarted().getName() + "-" + template.getName());
 
-                ResponseEntity<ProxmoxActionResponse> clone = sendProxmoxRequest(
-                        nodeApi(remoteServer, "/qemu/" + templateId + "/clone"),
-                        Map.of("newid", newVmid, "name", name, "description", cloneDescription(labTracker)),
-                        HttpMethod.POST, remoteServer);
-                responses.add("Clone " + template.getName() + " -> " + newVmid + ": " + describe(clone));
+                int newVmid = 0;
+                ResponseEntity<ProxmoxActionResponse> clone = null;
+                // nextid and the clone are two calls, so another deploy can take the id in between
+                for (int attempt = 1; attempt <= CLONE_ATTEMPTS; attempt++) {
+                    newVmid = nextVmid(remoteServer);
+                    clone = sendProxmoxRequest(
+                            nodeApi(remoteServer, "/qemu/" + templateId + "/clone"),
+                            Map.of("newid", newVmid, "name", name, "description", cloneDescription(labTracker)),
+                            HttpMethod.POST, remoteServer);
+                    responses.add("Clone " + template.getName() + " -> " + newVmid + ": " + describe(clone));
+                    if (clone.getStatusCode().is2xxSuccessful() || !idTaken(clone)) {
+                        break;
+                    }
+                }
                 if (!clone.getStatusCode().is2xxSuccessful()) {
                     failures++;
                     continue;
@@ -854,7 +870,10 @@ public class ProxmoxService extends BaseService {
         List<String> responses = new ArrayList<>();
         int failures = 0;
         try {
-            for (ProxmoxVM vm : ownVMs(remoteServer, labTracker)) {
+            List<ProxmoxVM> own = ownVMs(remoteServer, labTracker);
+            // All at once: each guest may take minutes to shut down
+            List<String> shutdowns = new ArrayList<>();
+            for (ProxmoxVM vm : own) {
                 if (!"running".equals(vm.getStatus())) {
                     continue;
                 }
@@ -862,11 +881,16 @@ public class ProxmoxService extends BaseService {
                         nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/shutdown"),
                         Map.of("timeout", 120, "forceStop", 1), HttpMethod.POST, remoteServer);
                 responses.add("Shutdown " + vm.getVmid() + ": " + describe(shutdown));
-                if (!shutdown.getStatusCode().is2xxSuccessful() || !waitForTask(remoteServer, upid(shutdown), TASK_TIMEOUT)) {
+                if (shutdown.getStatusCode().is2xxSuccessful()) {
+                    shutdowns.add(upid(shutdown));
+                } else {
                     failures++;
                 }
             }
-            boolean stopped = failures == 0 && waitForVMsToReachStatus(labTracker.getVms(), remoteServer, "stopped");
+            for (boolean worked : waitForTasks(remoteServer, shutdowns, TASK_TIMEOUT)) {
+                failures += worked ? 0 : 1;
+            }
+            boolean stopped = failures == 0 && waitForVMsToReachStatus(own, remoteServer, "stopped");
             refreshVMs(labTracker, remoteServer);
             return LabActionResult.builder()
                     .labTracker(labTracker)
@@ -884,24 +908,50 @@ public class ProxmoxService extends BaseService {
         List<String> responses = new ArrayList<>();
         int failures = 0;
         try {
-            for (ProxmoxVM vm : ownVMs(remoteServer, labTracker)) {
-                if (!"stopped".equals(vm.getStatus())) {
-                    ResponseEntity<ProxmoxActionResponse> stop = sendProxmoxRequest(
-                            nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/stop"), Map.of(),
-                            HttpMethod.POST, remoteServer);
-                    responses.add("Stop " + vm.getVmid() + ": " + describe(stop));
-                    if (!stop.getStatusCode().is2xxSuccessful() || !waitForTask(remoteServer, upid(stop), TASK_TIMEOUT)) {
-                        failures++;
-                        continue;
-                    }
+            // Stops, then destroys, each sent all at once and waited for together
+            List<ProxmoxVM> own = ownVMs(remoteServer, labTracker);
+            Set<Integer> notStopped = new HashSet<>();
+            List<ProxmoxVM> stopping = new ArrayList<>();
+            List<String> stops = new ArrayList<>();
+            for (ProxmoxVM vm : own) {
+                if ("stopped".equals(vm.getStatus())) {
+                    continue;
+                }
+                ResponseEntity<ProxmoxActionResponse> stop = sendProxmoxRequest(
+                        nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/stop"), Map.of(),
+                        HttpMethod.POST, remoteServer);
+                responses.add("Stop " + vm.getVmid() + ": " + describe(stop));
+                if (stop.getStatusCode().is2xxSuccessful()) {
+                    stopping.add(vm);
+                    stops.add(upid(stop));
+                } else {
+                    notStopped.add(vm.getVmid());
+                }
+            }
+            boolean[] stopped = waitForTasks(remoteServer, stops, TASK_TIMEOUT);
+            for (int i = 0; i < stopped.length; i++) {
+                if (!stopped[i]) {
+                    notStopped.add(stopping.get(i).getVmid());
+                }
+            }
+            failures += notStopped.size();
+            List<String> destroys = new ArrayList<>();
+            for (ProxmoxVM vm : own) {
+                if (notStopped.contains(vm.getVmid())) {
+                    continue;
                 }
                 ResponseEntity<ProxmoxActionResponse> destroy = sendProxmoxRequest(
                         nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "?purge=1&destroy-unreferenced-disks=1"),
                         null, HttpMethod.DELETE, remoteServer);
                 responses.add("Destroy " + vm.getVmid() + ": " + describe(destroy));
-                if (!destroy.getStatusCode().is2xxSuccessful() || !waitForTask(remoteServer, upid(destroy), TASK_TIMEOUT)) {
+                if (destroy.getStatusCode().is2xxSuccessful()) {
+                    destroys.add(upid(destroy));
+                } else {
                     failures++;
                 }
+            }
+            for (boolean worked : waitForTasks(remoteServer, destroys, TASK_TIMEOUT)) {
+                failures += worked ? 0 : 1;
             }
 
             if (failures == 0) {
@@ -1217,19 +1267,11 @@ public class ProxmoxService extends BaseService {
         if (upid == null || !upid.startsWith("UPID:")) {
             return true;
         }
-        HttpEntity<String> entity = new HttpEntity<>(createHeaders(remoteServer));
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
-            try {
-                ResponseEntity<Map<String, Map<String, Object>>> response = restTemplate.exchange(
-                        nodeApi(remoteServer, "/tasks/" + upid + "/status"), HttpMethod.GET, entity,
-                        new ParameterizedTypeReference<>() { });
-                Map<String, Object> data = response.getBody() != null ? response.getBody().get("data") : null;
-                if (data != null && "stopped".equals(data.get("status"))) {
-                    return taskSucceeded(upid, data.get("exitstatus"));
-                }
-            } catch (RestClientException e) {
-                LOGGER.warn("Could not read Proxmox task {}: {}", upid, e.getMessage());
+            Map<String, Object> data = readTask(remoteServer, upid);
+            if (data != null && "stopped".equals(data.get("status"))) {
+                return taskSucceeded(upid, data.get("exitstatus"));
             }
             if (!sleep(2000)) {
                 return null;
@@ -1237,6 +1279,49 @@ public class ProxmoxService extends BaseService {
         }
         LOGGER.warn("Timed out waiting for Proxmox task {}", upid);
         return null;
+    }
+
+    /** Waits for several tasks together; whether each worked, in order. A call with no task id finished already. */
+    private boolean[] waitForTasks(RemoteServer remoteServer, List<String> upids, Duration timeout) {
+        boolean[] worked = new boolean[upids.size()];
+        List<Integer> pending = new ArrayList<>();
+        for (int i = 0; i < upids.size(); i++) {
+            String upid = upids.get(i);
+            if (upid == null || !upid.startsWith("UPID:")) {
+                worked[i] = true;
+            } else {
+                pending.add(i);
+            }
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!pending.isEmpty()) {
+            for (Iterator<Integer> it = pending.iterator(); it.hasNext(); ) {
+                int i = it.next();
+                Map<String, Object> data = readTask(remoteServer, upids.get(i));
+                if (data != null && "stopped".equals(data.get("status"))) {
+                    worked[i] = taskSucceeded(upids.get(i), data.get("exitstatus"));
+                    it.remove();
+                }
+            }
+            if (!pending.isEmpty() && (System.nanoTime() >= deadline || !sleep(2000))) {
+                LOGGER.warn("Timed out waiting for {} Proxmox task(s)", pending.size());
+                break;
+            }
+        }
+        return worked;
+    }
+
+    /** A task's status, or null when it could not be read. */
+    private Map<String, Object> readTask(RemoteServer remoteServer, String upid) {
+        try {
+            ResponseEntity<Map<String, Map<String, Object>>> response = restTemplate.exchange(
+                    nodeApi(remoteServer, "/tasks/" + upid + "/status"), HttpMethod.GET,
+                    new HttpEntity<>(createHeaders(remoteServer)), new ParameterizedTypeReference<>() { });
+            return response.getBody() != null ? response.getBody().get("data") : null;
+        } catch (RestClientException e) {
+            LOGGER.warn("Could not read Proxmox task {}: {}", upid, e.getMessage());
+            return null;
+        }
     }
 
     /** PVE ends a task with "OK", "WARNINGS: n" when it worked but logged warnings, or the error. */
@@ -1658,6 +1743,11 @@ public class ProxmoxService extends BaseService {
         return LabActionResult.builder().labTracker(labTracker).isSuccessful(false).output(output).build();
     }
 
+    /** PVE's 500 "unable to create VM 105: config file already exists" when a clone's new id is taken. */
+    static boolean idTaken(ResponseEntity<ProxmoxActionResponse> response) {
+        return !response.getStatusCode().is2xxSuccessful() && String.valueOf(upid(response)).contains("already exists");
+    }
+
     private static String upid(ResponseEntity<ProxmoxActionResponse> response) {
         return response.getBody() != null ? response.getBody().getData() : null;
     }
@@ -1710,6 +1800,21 @@ public class ProxmoxService extends BaseService {
         return sanitized.length() > 63 ? sanitized.substring(0, 63).replaceAll("-+$", "") : sanitized;
     }
 
+    /** Sized so a wave of deploys polling tasks does not leave a console open waiting for a connection. */
+    static PoolingHttpClientConnectionManager connectionManager(TlsSocketStrategy tlsSocketStrategy) {
+        PoolingHttpClientConnectionManager connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setTlsSocketStrategy(tlsSocketStrategy)
+                .setMaxConnPerRoute(MAX_CONNECTIONS_PER_NODE)
+                .setMaxConnTotal(MAX_CONNECTIONS)
+                .build();
+        connectionManager.setDefaultConnectionConfig(
+                ConnectionConfig.custom()
+                        .setConnectTimeout(Timeout.ofSeconds(10))
+                        .setSocketTimeout(Timeout.ofSeconds(30))
+                        .build());
+        return connectionManager;
+    }
+
     public static RestTemplate createRestTemplate() {
         try {
             SSLContext sslContext = SSLContextBuilder.create()
@@ -1721,18 +1826,9 @@ public class ProxmoxService extends BaseService {
                     HostnameVerificationPolicy.CLIENT,
                     NoopHostnameVerifier.INSTANCE);
 
-            PoolingHttpClientConnectionManager connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
-                    .setTlsSocketStrategy(tlsSocketStrategy)
-                    .build();
-
-            connectionManager.setDefaultConnectionConfig(
-                    ConnectionConfig.custom()
-                            .setConnectTimeout(Timeout.ofSeconds(10))
-                            .setSocketTimeout(Timeout.ofSeconds(30))
-                            .build());
-
             CloseableHttpClient httpClient = HttpClients.custom()
-                    .setConnectionManager(connectionManager)
+                    .setConnectionManager(connectionManager(tlsSocketStrategy))
+                    .setDefaultRequestConfig(RequestConfig.custom().setConnectionRequestTimeout(CONNECTION_WAIT).build())
                     .build();
 
             return new RestTemplate(new HttpComponentsClientHttpRequestFactory(httpClient));

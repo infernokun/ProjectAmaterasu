@@ -171,9 +171,10 @@ class ProxmoxServiceVmIdentityTest {
         config(106, "vm106", "Pivot for Red Fox\namaterasu-copy: lt1");
         ok(NODE + "/qemu/105/status/stop", HttpMethod.POST, "{\"data\":\"" + UPID + "\"}");
         task("OK");
+        // Both destroys go out before either is waited for
         ok(NODE + "/qemu/105?purge=1&destroy-unreferenced-disks=1", HttpMethod.DELETE, "{\"data\":\"" + UPID + "\"}");
-        task("OK");
         ok(NODE + "/qemu/106?purge=1&destroy-unreferenced-disks=1", HttpMethod.DELETE, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
         task("OK");
         ok(NODE + "/qemu", HttpMethod.GET, "{\"data\":[{\"vmid\":200,\"name\":\"other\",\"status\":\"running\"}]}");
 
@@ -200,6 +201,67 @@ class ProxmoxServiceVmIdentityTest {
         node.verify();
         assertThat(result.isSuccessful()).isFalse();
         assertThat(result.getOutput()).contains("rebuild it");
+    }
+
+    @Test
+    void pauseShutsEveryVmDownAtOnceAndWaitsOnlyForTheOnesThatExist() {
+        tracker.getVms().add(ProxmoxServiceTeardownTest.vm(107, "running"));
+        status(105, "vm105", "running");
+        status(106, "vm106", "running");
+        // 107 was deleted by hand
+        node.expect(requestTo(NODE + "/qemu/107/status/current")).andRespond(ProxmoxServiceTeardownTest.doesNotExist(107));
+        config(105, "vm105", "Pivot for Red Fox\namaterasu-copy: lt1");
+        config(106, "vm106", "Pivot for Red Fox\namaterasu-copy: lt1");
+        ok(NODE + "/qemu/105/status/shutdown", HttpMethod.POST, "{\"data\":\"" + UPID + "\"}");
+        ok(NODE + "/qemu/106/status/shutdown", HttpMethod.POST, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
+        task("WARNINGS: 1");
+        ok(NODE + "/qemu", HttpMethod.GET, "{\"data\":[{\"vmid\":105,\"status\":\"stopped\"},{\"vmid\":106,\"status\":\"stopped\"}]}");
+        status(105, "vm105", "stopped");
+        status(106, "vm106", "stopped");
+
+        LabActionResult result = proxmox.pauseProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.isSuccessful()).as(result.getOutput()).isTrue();
+        assertThat(tracker.getVms()).extracting(ProxmoxVM::getVmid).containsExactly(105, 106);
+    }
+
+    @Test
+    void aCloneWhoseIdWasTakenMeanwhileGetsAnother() {
+        Lab lab = Lab.builder().name("Pivot").labType(LabType.VIRTUAL_MACHINE).vmIds(List.of(9001)).build();
+        tracker.setLabStarted(lab);
+        tracker.setVms(new ArrayList<>());
+        ok(NODE + "/qemu", HttpMethod.GET, "{\"data\":[{\"vmid\":9001,\"name\":\"tpl-target\",\"status\":\"stopped\",\"template\":1}]}");
+        ok(NODE + "/qemu/9001/config", HttpMethod.GET, "{\"data\":{\"name\":\"tpl-target\"}}");
+        ok(API + "/cluster/nextid", HttpMethod.GET, "{\"data\":\"105\"}");
+        node.expect(requestTo(NODE + "/qemu/9001/clone")).andExpect(method(HttpMethod.POST)).andRespond(
+                org.springframework.test.web.client.response.MockRestResponseCreators.withServerError().body(
+                        "{\"data\":null,\"message\":\"unable to create VM 105: config file already exists\\n\"}")
+                        .contentType(MediaType.APPLICATION_JSON));
+        ok(API + "/cluster/nextid", HttpMethod.GET, "{\"data\":\"106\"}");
+        ok(NODE + "/qemu/9001/clone", HttpMethod.POST, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
+        ok(NODE + "/qemu/106/config", HttpMethod.PUT, "{\"data\":null}");
+        ok(NODE + "/qemu/106/status/start", HttpMethod.POST, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
+        ok(NODE + "/qemu", HttpMethod.GET, "{\"data\":[{\"vmid\":106,\"status\":\"running\"}]}");
+        status(106, "Red-Fox-Pivot-tpl-target", "running");
+
+        LabActionResult result = proxmox.deployProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.isSuccessful()).as(result.getOutput()).isTrue();
+        assertThat(tracker.getVms()).extracting(ProxmoxVM::getVmid).containsExactly(106);
+    }
+
+    @Test
+    void theConnectionPoolLeavesRoomForConsolesDuringDeploys() {
+        var pool = ProxmoxService.connectionManager(null);
+        assertThat(pool.getDefaultMaxPerRoute()).isEqualTo(ProxmoxService.MAX_CONNECTIONS_PER_NODE).isGreaterThanOrEqualTo(50);
+        assertThat(pool.getMaxTotal()).isEqualTo(ProxmoxService.MAX_CONNECTIONS);
+        assertThat(ProxmoxService.CONNECTION_WAIT.toSeconds()).isLessThanOrEqualTo(10);
+        pool.close();
     }
 
     @Test
