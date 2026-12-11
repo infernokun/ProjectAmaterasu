@@ -338,6 +338,24 @@ def _volume_problems(where, volumes):
     return problems
 
 
+LOG_OPTIONS = {"max-size": "10m", "max-file": "3"}
+
+
+def _bound_logs(service):
+    """Rotated container logs on any host: json-file at 10 MB x 3, unless the lab sizes them itself."""
+    settings = service.get("logging")
+    if not isinstance(settings, dict):
+        service["logging"] = {"driver": "json-file", "options": dict(LOG_OPTIONS)}
+        return
+    if settings.get("driver") in (None, "json-file", "local"):
+        settings.setdefault("driver", "json-file")
+        options = settings.get("options")
+        if not isinstance(options, dict):
+            options = settings["options"] = {}
+        for key, value in LOG_OPTIONS.items():
+            options.setdefault(key, value)
+
+
 def _add_labels(definition, project):
     labels = labels_dict(definition.get("labels")) or {}
     # Checks find the runner by the exact value
@@ -370,6 +388,9 @@ def rewrite(text, project, copy_dir, config, bastion_port=None, credentials=None
             warnings.append(f"service {name}: container_name dropped")
         service["pull_policy"] = "never"
         effective[name] = limits.apply(service, config)
+        _bound_logs(service)
+        if config.container_disk:
+            service["storage_opt"] = {"size": limits.format_bytes(config.container_disk)}
         images.append(str(service["image"]))
         labels = labels_dict(service.get("labels"))
         if str(labels.get(BASTION, "")).lower() == "true":

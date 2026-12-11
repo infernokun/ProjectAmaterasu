@@ -35,6 +35,17 @@ def _size(env, key, default):
     return size
 
 
+def _size_or_off(env, key, default):
+    """A size, or 0 for off ("0", "off" or empty when the default is off)."""
+    value = (env.get(key) if env.get(key) is not None else default).strip().lower()
+    if value in ("", "0", "off", "none"):
+        return 0
+    size = parse_bytes(value)
+    if not size or size <= 0:
+        raise ValueError(f"{key} must be a size like 512m or 4g, or 0 for none, got {value!r}")
+    return size
+
+
 def _positive(env, key, default, kind):
     value = env.get(key) or default
     try:
@@ -99,6 +110,10 @@ class Config:
     max_mem: int = 4 << 30
     max_pids: int = 4096
     max_cpus: float = 4.0
+    # Below this much free disk in data_dir no new copy is made (0: no floor)
+    min_free_disk: int = 0
+    # Writable layer size per lab container (storage_opt size); 0 leaves it to the host (API.md, Disk)
+    container_disk: int = 0
     revision: str = "unknown"
 
     @property
@@ -151,5 +166,7 @@ class Config:
             vxlan_local=local,
             vxlan_port=int(env.get("AGENT_VXLAN_PORT", "4789")),
             **_limits(env),
+            min_free_disk=_size_or_off(env, "AGENT_MIN_FREE_DISK", "2g"),
+            container_disk=_size_or_off(env, "AGENT_CONTAINER_DISK", "0"),
             revision=env.get("GIT_SHA", "unknown"),
         )

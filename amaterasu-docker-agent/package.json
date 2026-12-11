@@ -1,6 +1,6 @@
 {
   "name": "amaterasu-docker-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Runs Amaterasu lab copies on a Docker host",
   "scripts": {
     "venv:init": "uv venv && uv pip install --require-hashes -r requirements.txt",

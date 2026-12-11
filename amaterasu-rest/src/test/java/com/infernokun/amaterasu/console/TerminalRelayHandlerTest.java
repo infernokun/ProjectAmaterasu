@@ -175,4 +175,24 @@ class TerminalRelayHandlerTest {
 
         assertThat(touched).containsExactly("t1");
     }
+
+    @Test
+    void anAgentThatTakesNoInputClosesTheTerminalInsteadOfQueuingWithoutEnd() throws Exception {
+        String id = sessions.issueTerminal("alice", "server-1", terminal);
+        WebSocket upstream = mock(WebSocket.class);
+        when(upstream.sendBinary(any(), eq(true))).thenReturn(new CompletableFuture<>());
+        when(upstream.sendClose(anyInt(), any())).thenReturn(new CompletableFuture<>());
+        when(connector.connect(eq(server), eq(terminal), any())).thenReturn(CompletableFuture.completedFuture(upstream));
+        WebSocketSession alice = browserAndConnect("alice", id);
+
+        byte[] chunk = new byte[64 * 1024];
+        for (int i = 0; i < TerminalRelayHandler.UPSTREAM_BUFFER_LIMIT_BYTES / chunk.length + 1; i++) {
+            handler.handleMessage(alice, new BinaryMessage(chunk));
+        }
+
+        ArgumentCaptor<CloseStatus> status = ArgumentCaptor.forClass(CloseStatus.class);
+        verify(alice, timeout(1000)).close(status.capture());
+        assertThat(status.getValue().getCode()).isEqualTo(ConsoleRelayHandler.CLOSE_UPSTREAM);
+        assertThat(status.getValue().getReason()).contains("stopped taking input");
+    }
 }

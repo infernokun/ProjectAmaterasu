@@ -197,3 +197,11 @@ class AccountsApiTest(unittest.IsolatedAsyncioTestCase):
             results = await asyncio.gather(self.post({"action": "kill", "username": "p-ana"}),
                                            self.post({"action": "kill", "username": "p-bob"}))
         self.assertEqual([200, 429], sorted(status for status, _ in results))
+
+    async def test_a_burst_waits_its_turn_instead_of_failing(self):
+        self.services("ok01 bastion")
+        names = [f"p-{i:02d}" for i in range(24)]
+        with mock.patch.object(accounts, "PER_COPY", 2):
+            results = await asyncio.gather(*(self.post({"action": "unlock", "username": n}) for n in names))
+        self.assertEqual([200] * len(names), [status for status, _ in results])
+        self.assertTrue(all(json.loads(text)["ok"] for _, text in results))

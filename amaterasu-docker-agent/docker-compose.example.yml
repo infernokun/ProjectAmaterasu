@@ -27,6 +27,9 @@ services:
       AGENT_MAX_MEM: ${AGENT_MAX_MEM:-4g}
       AGENT_MAX_PIDS: ${AGENT_MAX_PIDS:-4096}
       AGENT_MAX_CPUS: ${AGENT_MAX_CPUS:-4}
+      # No new copy below this much free disk; a writable-layer size per container needs xfs pquota (README)
+      AGENT_MIN_FREE_DISK: ${AGENT_MIN_FREE_DISK:-2g}
+      AGENT_CONTAINER_DISK: ${AGENT_CONTAINER_DISK:-0}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same path on both sides: bind sources are host paths the daemon resolves

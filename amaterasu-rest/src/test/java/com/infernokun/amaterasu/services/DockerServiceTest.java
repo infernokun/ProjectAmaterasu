@@ -2,7 +2,9 @@ package com.infernokun.amaterasu.services;
 
 import com.infernokun.amaterasu.config.AmaterasuConfig;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
+import com.infernokun.amaterasu.models.RemoteCommandResponse;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.services.alt.DockerService;
 import com.infernokun.amaterasu.services.alt.RemoteCommandService;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,7 +15,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class DockerServiceTest {
 
@@ -115,5 +120,48 @@ class DockerServiceTest {
         var check = DockerService.parseImageCheck("+sha256:abc nginx:1.27\n- postgres:17\n");
         assertThat(check.present()).containsEntry("nginx:1.27", "sha256:abc");
         assertThat(check.missing()).containsExactly("postgres:17");
+    }
+
+    private final List<String> commands = new java.util.ArrayList<>();
+
+    private DockerService overSsh(String fileAnswer, boolean upWorks) throws Exception {
+        RemoteCommandService ssh = mock(RemoteCommandService.class);
+        when(ssh.handleRemoteCommand(anyString(), any())).thenAnswer(call -> {
+            String command = call.getArgument(0);
+            commands.add(command);
+            if (command.startsWith("if [ -f")) {
+                return new RemoteCommandResponse(fileAnswer, "", 0);
+            }
+            if (command.contains(" up -d")) {
+                return upWorks ? new RemoteCommandResponse("", "", 0) : new RemoteCommandResponse("", "no space left", 1);
+            }
+            return new RemoteCommandResponse("", "", 0);
+        });
+        AmaterasuConfig config = new AmaterasuConfig();
+        config.setUploadDir("/var/tmp/amaterasu");
+        return new DockerService(ssh, config);
+    }
+
+    @Test
+    void aPausedCopyResumesWithoutRewritingOrRecreating() throws Exception {
+        tracker.setLabStatus(com.infernokun.amaterasu.models.enums.LabStatus.PAUSED);
+        RemoteServer server = RemoteServer.builder().name("docker-1").build();
+
+        var result = overSsh("present\n", false).startDockerCompose(tracker, server, "services: {web: {image: nginx}}");
+
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains("no space left").contains("left as it was");
+        assertThat(commands).anyMatch(c -> c.contains("up -d --no-recreate"));
+        assertThat(commands).noneMatch(c -> c.contains("down -v") || c.contains("--remove-orphans") || c.startsWith("cat >"));
+    }
+
+    @Test
+    void aPausedCopyThatCannotBeCheckedIsLeftAlone() throws Exception {
+        tracker.setLabStatus(com.infernokun.amaterasu.models.enums.LabStatus.PAUSED);
+
+        var result = overSsh("", true).startDockerCompose(tracker, RemoteServer.builder().name("docker-1").build(), "services: {}");
+
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(commands).hasSize(1);
     }
 }

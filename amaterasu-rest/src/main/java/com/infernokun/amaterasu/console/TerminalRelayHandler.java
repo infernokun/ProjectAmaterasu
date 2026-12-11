@@ -33,6 +33,8 @@ import java.util.function.Consumer;
 public class TerminalRelayHandler extends AbstractWebSocketHandler {
     private static final int SEND_TIME_LIMIT_MS = 10_000;
     private static final int SEND_BUFFER_LIMIT_BYTES = 4 * 1024 * 1024;
+    /** Keystrokes waiting for the agent to take them; past this the terminal is closed instead of queuing more. */
+    static final int UPSTREAM_BUFFER_LIMIT_BYTES = 1024 * 1024;
 
     private final ConsoleSessions consoleSessions;
     private final RemoteServerService remoteServerService;
@@ -141,6 +143,7 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
         private final String serverName;
         private final StringBuilder text = new StringBuilder();
         private CompletableFuture<?> sends = CompletableFuture.completedFuture(null);
+        private long waiting;
         private volatile boolean closed;
 
         Relay(WebSocketSession browser, String serverName) {
@@ -152,13 +155,25 @@ public class TerminalRelayHandler extends AbstractWebSocketHandler {
             if (closed) {
                 return;
             }
+            long size = text != null ? text.length() : bytes.length;
+            if (waiting + size > UPSTREAM_BUFFER_LIMIT_BYTES) {
+                closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal stopped taking input, so it was closed.");
+                closeUpstream();
+                return;
+            }
+            waiting += size;
             sends = sends.thenCompose(ignored -> upstream)
                     .thenCompose(socket -> text != null ? socket.sendText(text, true) : socket.sendBinary(ByteBuffer.wrap(bytes), true))
+                    .whenComplete((socket, error) -> sent(size))
                     .exceptionally(error -> {
                         log.debug("TERMINAL send to {} failed: {}", serverName, error.getMessage());
                         closeBrowser(ConsoleRelayHandler.CLOSE_UPSTREAM, "The terminal connection dropped.");
                         return null;
                     });
+        }
+
+        private synchronized void sent(long size) {
+            waiting -= size;
         }
 
         void closeUpstream() {

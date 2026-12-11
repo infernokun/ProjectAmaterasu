@@ -568,4 +568,222 @@ class AgentDockerClientTest {
         assertThat(containers.get(0).cpuCores()).isNull();
         agent.verify();
     }
+
+    // --- resume ------------------------------------------------------------------------------------------
+
+    @Test
+    void aPausedCopyResumesAsItIsWithoutTheLabFile() {
+        tracker.setLabStatus(LabStatus.PAUSED);
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(STATUS.replace("running", "exited"), MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/start")).andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(STATUS, MediaType.APPLICATION_JSON));
+
+        LabActionResult result = client.start(tracker, server, "services: {changed: {}}");
+
+        agent.verify();
+        assertThat(result.isSuccessful()).isTrue();
+        assertThat(tracker.getServices().getFirst().getState()).isEqualTo("running");
+    }
+
+    @Test
+    void aFailedResumeKeepsTheCopyAndItsPassword() {
+        tracker.setLabStatus(LabStatus.PAUSED);
+        tracker.setAccessPassword("enc:kept");
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(STATUS, MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/start")).andRespond(withStatus(HttpStatus.GATEWAY_TIMEOUT)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\": {\"code\": \"timeout\", \"message\": \"docker compose took more than 300 s\", \"details\": []}}"));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/logs?tail=200")).andRespond(withSuccess("{\"logs\": \"web-1 | slow\"}",
+                MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(STATUS, MediaType.APPLICATION_JSON));
+
+        LabActionResult result = client.start(tracker, server, "services: {}");
+
+        agent.verify();
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains("took more than 300 s").contains("left as it was").contains("web-1 | slow");
+        assertThat(tracker.getAccessPassword()).isEqualTo("enc:kept");
+        assertThat(tracker.getServices()).hasSize(1);
+    }
+
+    @Test
+    void aResumeThatCannotReachTheAgentRemovesNothing() {
+        tracker.setLabStatus(LabStatus.FAILED);
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\": {\"code\": \"docker_unavailable\", \"message\": \"The docker CLI could not be started\", \"details\": []}}"));
+
+        LabActionResult result = client.start(tracker, server, "services: {}");
+
+        agent.verify();
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains("left as it was");
+    }
+
+    @Test
+    void aPausedCopyTheHostNoLongerHasIsDeployedAgain() {
+        tracker.setLabStatus(LabStatus.PAUSED);
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.GET)).andRespond(withStatus(HttpStatus.NOT_FOUND)
+                .contentType(MediaType.APPLICATION_JSON).body("{\"error\": {\"code\": \"not_found\", \"message\": \"x\", \"details\": []}}"));
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andExpect(method(HttpMethod.PUT))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1/up")).andRespond(withSuccess(STATUS, MediaType.APPLICATION_JSON));
+
+        assertThat(client.start(tracker, server, "services: {}").isSuccessful()).isTrue();
+        agent.verify();
+    }
+
+    @Test
+    void lowDiskOnTheHostIsAWarningNotOffline() {
+        agent.expect(requestTo(BASE + "/v1/health")).andRespond(withSuccess("""
+                {"status": "ok", "agent": {"version": "0.3.0"}, "warnings": ["Only 1.2 GiB of disk is free"]}""",
+                MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/stats")).andRespond(withSuccess("{\"totalRam\": 8}", MediaType.APPLICATION_JSON));
+
+        RemoteServerStats stats = client.nodeStats(server);
+
+        assertThat(stats.getStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(stats.getWarning()).contains("Only 1.2 GiB of disk is free");
+    }
+
+    // --- TLS pinning and connection pools, against a real HTTPS server -------------------------------------
+
+    private static SSLContext selfSigned(Path dir, String name) throws Exception {
+        Path keystore = dir.resolve(name + ".p12");
+        Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair", "-alias", "agent", "-keyalg", "EC", "-dname", "CN=" + name, "-validity", "1",
+                "-storetype", "PKCS12", "-keystore", keystore.toString(), "-storepass", "changeit", "-keypass", "changeit")
+                .redirectErrorStream(true).start();
+        assertThat(keytool.waitFor()).isZero();
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        try (var in = java.nio.file.Files.newInputStream(keystore)) {
+            store.load(in, "changeit".toCharArray());
+        }
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, "changeit".toCharArray());
+        SSLContext tls = SSLContext.getInstance("TLS");
+        tls.init(keys.getKeyManagers(), null, null);
+        return tls;
+    }
+
+    /** An HTTPS agent answering every path with a healthy body; /stop waits a while. Records tokens and concurrency. */
+    private static final class FakeAgent implements AutoCloseable {
+        final com.sun.net.httpserver.HttpsServer https;
+        final List<String> tokens = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger mostInFlight = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+
+        FakeAgent(SSLContext tls, int port) throws Exception {
+            https = com.sun.net.httpserver.HttpsServer.create(new java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), port), 50);
+            https.setHttpsConfigurator(new com.sun.net.httpserver.HttpsConfigurator(tls));
+            https.setExecutor(threads);
+            https.createContext("/", exchange -> {
+                tokens.add(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
+                String path = exchange.getRequestURI().getPath();
+                if (path.endsWith("/stop")) {
+                    mostInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+                    try {
+                        Thread.sleep(1500);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    inFlight.decrementAndGet();
+                }
+                byte[] body = (path.endsWith("/check") ? "{\"pass\": true}" : "{\"status\": \"ok\", \"services\": []}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            https.start();
+        }
+
+        int port() {
+            return https.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            https.stop(0);
+            threads.shutdownNow();
+        }
+    }
+
+    private AgentDockerClient realClient(AgentCertificatePins pins) {
+        return new AgentDockerClient(aes, pins, AgentDockerClient.restTemplate(Duration.ofSeconds(5)),
+                AgentDockerClient.restTemplate(Duration.ofSeconds(10)), AgentDockerClient.restTemplate(Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void theFirstCertificateIsPinnedAndAnotherOneGetsNoToken(@TempDir Path dir) throws Exception {
+        AgentDockerClient real = realClient(AgentCertificatePins.inMemory());
+        server.setIpAddress("127.0.0.1");
+        int port;
+        try (FakeAgent first = new FakeAgent(selfSigned(dir, "first"), 0)) {
+            port = first.port();
+            server.setPort(port);
+            assertThat(real.check(server).connected()).isTrue();
+            assertThat(real.check(server).connected()).isTrue();
+            assertThat(first.tokens).containsOnly("Bearer agent-token").hasSize(2);
+        }
+        try (FakeAgent impostor = new FakeAgent(selfSigned(dir, "second"), port)) {
+            ServerCheck check = real.check(server);
+
+            assertThat(check.connected()).isFalse();
+            assertThat(check.reason()).contains("different TLS certificate").contains("enter its API token again");
+            assertThat(impostor.tokens).isEmpty();
+        }
+    }
+
+    @Test
+    void anUnsavedServerIsCheckedWithoutBeingPinned(@TempDir Path dir) throws Exception {
+        AgentCertificatePins pins = AgentCertificatePins.inMemory();
+        AgentDockerClient real = realClient(pins);
+        server.setId(null);
+        server.setApiToken("typed-token");
+        server.setIpAddress("127.0.0.1");
+        try (FakeAgent agentHost = new FakeAgent(selfSigned(dir, "unsaved"), 0)) {
+            server.setPort(agentHost.port());
+            assertThat(real.check(server).connected()).isTrue();
+        }
+        server.setId("s1");
+        assertThat(pins.expectation(server).firstContact()).isTrue();
+    }
+
+    @Test
+    void quickCallsDoNotWaitBehindManyLifecycleCalls(@TempDir Path dir) throws Exception {
+        AgentDockerClient real = realClient(AgentCertificatePins.inMemory());
+        server.setIpAddress("127.0.0.1");
+        try (FakeAgent agentHost = new FakeAgent(selfSigned(dir, "pool"), 0)) {
+            server.setPort(agentHost.port());
+            assertThat(real.check(server).connected()).isTrue();
+            java.util.concurrent.ExecutorService players = java.util.concurrent.Executors.newFixedThreadPool(10);
+            List<java.util.concurrent.CompletableFuture<LabActionResult>> pauses = new java.util.ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                LabTracker copy = LabTracker.builder().labStarted(tracker.getLabStarted()).build();
+                copy.setId("t" + i);
+                pauses.add(java.util.concurrent.CompletableFuture.supplyAsync(() -> real.pause(copy, server), players));
+            }
+            Thread.sleep(500);
+            long started = System.nanoTime();
+            assertThat(real.check(server).connected()).isTrue();
+            assertThat(real.runCheck(tracker, server, "c1", "x", "ana", "Red", 30).passed()).isTrue();
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofMillis(900));
+            pauses.forEach(pause -> assertThat(pause.join().isSuccessful()).isTrue());
+            players.shutdown();
+            assertThat(agentHost.mostInFlight.get()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    void fingerprintsAreTheAgentsForm() {
+        assertThat(PinnedTls.normalize("ab:cd:ef")).isEqualTo("AB:CD:EF");
+        assertThat(PinnedTls.normalize("abcdef")).isEqualTo("AB:CD:EF");
+        assertThat(new PinnedTls.Expectation(" ").firstContact()).isTrue();
+    }
 }
