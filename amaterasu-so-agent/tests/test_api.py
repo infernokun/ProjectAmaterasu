@@ -114,6 +114,38 @@ class ApiTest(unittest.TestCase):
         self.assertIn("so-import-evtx exited", out["job"]["message"])
         self.assertEqual([], self.node.records())
 
+    def test_failed_unload_is_reported_and_kept(self):
+        self.call("PUT", "/v1/datasets/dead-air", raw=dataset())
+        self.call("POST", "/v1/datasets/dead-air/load")
+        self.wait("dead-air", "loaded")
+        os.environ["FAKE_ES_FAIL"] = "delete=503"
+        self.call("POST", "/v1/datasets/dead-air/unload")
+        out = self.wait("dead-air", "failed")
+        self.assertEqual("unload", out["job"]["action"])
+        self.assertIn("Elasticsearch refused", out["job"]["message"])
+        self.assertEqual(11, len(self.node.records()))
+        os.environ.pop("FAKE_ES_FAIL")
+        self.call("POST", "/v1/datasets/dead-air/unload")
+        self.wait("dead-air", "not_loaded")
+        self.assertEqual([], self.node.records())
+
+    def test_a_short_load_is_reported(self):
+        self.call("PUT", "/v1/datasets/dead-air", raw=dataset())
+        self.call("POST", "/v1/datasets/dead-air/load")
+        self.wait("dead-air", "loaded")
+        self.call("POST", "/v1/datasets/dead-air/unload")
+        self.wait("dead-air", "not_loaded")
+        os.environ["FAKE_SO_PER_FILE"] = "1"
+        self.call("POST", "/v1/datasets/dead-air/load")
+        for _ in range(100):
+            out = self.call("GET", "/v1/datasets/dead-air")[1]
+            if out["state"] == "loaded":
+                break
+            time.sleep(0.2)
+        self.assertEqual("loaded", out["state"])
+        self.assertEqual(11, out["shortOf"])
+        self.assertRegex(out["job"]["message"], r"^only 5 of the 11 records the last full load had, after \d+s$")
+
     def test_load_needs_a_staged_dataset(self):
         status, out = self.call("POST", "/v1/datasets/nope/load")
         self.assertEqual(404, status)
@@ -125,6 +157,21 @@ class ApiTest(unittest.TestCase):
         status, out = self.call("PUT", "/v1/datasets/bad", raw=dataset({"x.sh": b"echo"}))
         self.assertEqual(422, status)
         self.assertEqual("invalid_dataset", out["error"]["code"])
+
+
+class HelperTimeoutTest(unittest.TestCase):
+    def test_a_helper_past_its_timeout_is_stopped(self):
+        import sys
+        from soagent.datasets import Helper
+        from soagent.errors import AgentError
+        with tempfile.TemporaryDirectory() as d:
+            config = Config(listen="127.0.0.1", port=0, data_dir=d, config_dir=d,
+                            helper=[sys.executable, "-c", "import time, sys; time.sleep(60)"], cmd_timeout=0.5)
+            started = time.time()
+            with self.assertRaises(AgentError) as caught:
+                Helper(config)("status")
+            self.assertEqual("timeout", caught.exception.code)
+            self.assertLess(time.time() - started, 10)
 
 
 class TokenTest(unittest.TestCase):

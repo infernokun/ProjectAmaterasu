@@ -1,6 +1,8 @@
 import json
 import os
+import signal
 import subprocess
+import time
 import unittest
 
 from tests.support import FakeNode, dataset
@@ -82,9 +84,16 @@ class HelperTest(unittest.TestCase):
         self.assertIn("so-import-pcap exited", out["error"])
         self.assertEqual([], self.node.records())
         self.assertEqual([], self.node.imports())
+        # Kept partial, so what Zeek still writes after the clean-up is cleared by the next load or unload
         entry = self.helper("status")["datasets"][0]
         self.assertFalse(entry["loaded"])
-        self.assertFalse(entry["partial"])
+        self.assertTrue(entry["partial"])
+        os.environ.pop("FAKE_SO_FAIL")
+        self.late("amaterasu-dead-air", 2)
+        with open(self.node.env["FAKE_SO_STORE"], "w") as f:
+            json.dump([{"import": {"id": "amaterasu-dead-air"}, "late": "first"}], f)
+        self.assertEqual(11, self.helper("load", "dead-air")["records"])
+        self.assertEqual(11, len(self.node.records()))
 
     def test_partial_load_is_cleaned_before_the_next(self):
         self.helper("stage", "dead-air", stdin=dataset())
@@ -97,6 +106,115 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(self.helper("status")["datasets"][0]["partial"])
         self.helper("load", "dead-air")
         self.assertEqual(11, len(self.node.records()))
+
+    def entry(self):
+        return self.helper("status")["datasets"][0]
+
+    def test_an_elasticsearch_error_fails_the_load_and_clears_it(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        for fail, words in (("bulk=413", "HTTP 413"), ("bulk=429", "rejected execution"),
+                            ("bulkitems", "refused 2 records")):
+            os.environ["FAKE_ES_FAIL"] = fail
+            out = self.helper("load", "dead-air", ok=False)
+            self.assertIn(words, out["error"])
+            os.environ.pop("FAKE_ES_FAIL")
+            self.assertEqual([], self.node.records())
+            self.assertTrue(self.entry()["partial"])
+        self.assertEqual(11, self.helper("load", "dead-air")["records"])
+        self.assertEqual(11, len(self.node.records()))
+
+    def test_an_elasticsearch_error_fails_the_unload_and_keeps_its_state(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.helper("load", "dead-air")
+        for fail in ("delete=503", "search=503", "count=429"):
+            os.environ["FAKE_ES_FAIL"] = fail
+            self.assertIn("Elasticsearch refused", self.helper("unload", "dead-air", ok=False)["error"])
+            # A count that fails after the delete: done or not, it is not said to be
+            self.assertEqual(0 if fail.startswith("count") else 11, len(self.node.records()), fail)
+            entry = self.entry()
+            self.assertFalse(entry["loaded"])
+            self.assertTrue(entry["partial"])
+        os.environ.pop("FAKE_ES_FAIL")
+        self.late("amaterasu-dead-air", 3)
+        self.assertEqual(3, self.helper("unload", "dead-air")["deleted"])
+        self.assertEqual([], self.node.records())
+        self.assertFalse(self.entry()["partial"])
+
+    def test_an_error_body_is_found_without_the_http_status(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.helper("load", "dead-air")
+        os.environ["FAKE_ES_WITHOUT_STATUS"] = "1"
+        os.environ["FAKE_ES_FAIL"] = "count=429"
+        self.assertIn("rejected execution", self.helper("count", "dead-air", ok=False)["error"])
+        os.environ["FAKE_ES_FAIL"] = "count=413"
+        self.assertIn("without count", self.helper("count", "dead-air", ok=False)["error"])
+        os.environ.pop("FAKE_ES_FAIL")
+        self.assertEqual(11, self.helper("count", "dead-air")["records"])
+
+    def test_a_load_with_no_records_fails(self):
+        self.helper("stage", "dead-air", stdin=dataset({"pcap/a.pcap": b"pcap a"}))
+        os.environ["FAKE_SO_PER_FILE"] = "0"
+        self.assertIn("No records reached", self.helper("load", "dead-air", ok=False)["error"])
+        self.assertFalse(self.entry()["loaded"])
+
+    def test_a_short_load_says_so_and_lowers_what_the_next_waits_for(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.helper("load", "dead-air")
+        self.helper("unload", "dead-air")
+        os.environ["FAKE_SO_PER_FILE"] = "1"
+        out = self.helper("load", "dead-air")
+        self.assertEqual((5, 11), (out["records"], out["shortOf"]))
+        self.assertEqual(11, self.entry()["shortOf"])
+        self.helper("unload", "dead-air")
+        started = time.time()
+        out = self.helper("load", "dead-air")
+        self.assertLess(time.time() - started, 4)
+        self.assertEqual((5, None), (out["records"], out["shortOf"]))
+
+    def test_a_count_long_after_the_load_does_not_raise_its_target(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.helper("load", "dead-air")
+        state = os.path.join(self.node.env["AMATERASU_SO_BASE"], "state", "dead-air.json")
+        with open(state) as f:
+            data = json.load(f)
+        data["loadedAt"] -= 7200
+        with open(state, "w") as f:
+            json.dump(data, f)
+        self.late("amaterasu-dead-air", 4)
+        self.assertEqual({"records": 15, "expected": 11}, self.helper("count", "dead-air"))
+        self.assertEqual(11, self.entry()["records"])
+
+    def test_records_go_only_to_logs_data_streams(self):
+        for action in ({"_index": "so-case"}, {"_index": "logs-x/../so-case"}, {"_index": "logs-ok", "pipeline": "p"},
+                       {}):
+            bulk = json.dumps({"create": action}) + "\n" + json.dumps({"message": "x"}) + "\n"
+            out = self.helper("stage", "bad", stdin=dataset({"ndjson/a.ndjson": bulk.encode()}), ok=False)
+            self.assertEqual("invalid_dataset", out["code"], action)
+        self.assertEqual([], self.helper("status")["datasets"])
+
+    def test_work_left_by_a_killed_helper_is_removed(self):
+        work = self.node.env["AMATERASU_SO_WORK"]
+        os.makedirs(os.path.join(work, "amaterasu-abcd1234", "pcap"))
+        os.makedirs(os.path.join(work, "other"))
+        self.helper("stage", "dead-air", stdin=dataset())
+        self.helper("load", "dead-air")
+        self.assertEqual(["other"], os.listdir(work))
+
+    def test_a_stopped_load_keeps_its_state_and_leaves_no_work(self):
+        self.helper("stage", "dead-air", stdin=dataset())
+        os.environ["FAKE_SO_SLOW"] = "30"
+        proc = subprocess.Popen([*self.node.helper, "load", "dead-air"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        work = self.node.env["AMATERASU_SO_WORK"]
+        end = time.time() + 10
+        while time.time() < end and not (os.path.isdir(work) and os.listdir(work)):
+            time.sleep(0.1)
+        time.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=20)
+        self.assertEqual(1, proc.returncode)
+        self.assertIn("Stopped", json.loads(out.decode().strip().splitlines()[-1])["error"])
+        self.assertEqual([], os.listdir(work))
+        self.assertTrue(self.entry()["partial"])
 
     def test_stage_refuses_anything_else(self):
         for members, word in [({"pcap/a.pcap": b"x", "etc/passwd": b"x"}, "Unexpected member"),

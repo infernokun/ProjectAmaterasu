@@ -24,7 +24,7 @@ The same body as the Docker agent's:
 | 404 | `not_found` | Unknown dataset or route; loading a dataset that is not staged |
 | 409 | `conflict` | Replacing or removing a loaded dataset, or one being loaded or unloaded |
 | 413 | `too_large` | An upload over `AGENT_MAX_UPLOAD_MB` (default 4096) |
-| 422 | `invalid_dataset` | Not a tar, empty, or holding anything but `pcap/*.pcap`, `evtx/*.evtx`, `ndjson/*.ndjson`, `kibana/*.ndjson` |
+| 422 | `invalid_dataset` | Not a tar, empty, holding anything but `pcap/*.pcap`, `evtx/*.evtx`, `ndjson/*.ndjson`, `kibana/*.ndjson`, or with ndjson records for anything but a `logs-*` data stream (or with their own `pipeline`) |
 | 502 | `helper_error` | The helper failed; `details` has the last lines of its output |
 | 504 | `timeout` | The helper ran past `AGENT_CMD_TIMEOUT` (reads) or `AGENT_JOB_TIMEOUT` (loads) |
 
@@ -41,7 +41,7 @@ No auth. `200 {"status": "ok"}`.
 ```json
 {
   "status": "ok",
-  "agent": {"version": "0.2.0", "revision": "abc1234", "features": ["kibana"]},
+  "agent": {"version": "0.3.0", "revision": "abc1234", "features": ["kibana"]},
   "securityOnion": {"version": "3.4.0", "hostname": "securityonion-main"},
   "elasticsearch": {"ok": true, "status": "green"},
   "tls": {"fingerprintSha256": "AB:CD:..."},
@@ -78,6 +78,7 @@ A dataset as every call returns it:
   "loadedAt": 1797300066.4,
   "records": 16503,
   "expectedRecords": 16503,
+  "shortOf": null,
   "kibana": null,
   "job": {"action": "load", "state": "succeeded", "message": "16503 records in 66s", "requestedAt": 1797300000.2,
           "startedAt": 1797300000.3, "finishedAt": 1797300066.4}
@@ -92,14 +93,20 @@ A dataset as every call returns it:
 | `missing` | Not staged (a load was asked for one that was then removed) |
 | `not_loaded` | Staged, nothing in Security Onion |
 | `loading`, `unloading` | A job is queued or running |
-| `loaded` | Every record is in |
-| `failed` | The last load failed and was cleaned up; `job.message` says why |
-| `partial` | A load died before finishing (the node went down). Unload, or load again, cleans it up |
+| `loaded` | The load finished; see `shortOf` |
+| `failed` | The last load or unload (`job.action`) failed; `job.message` says why. A failed load was cleaned up, and its records are cleared again by the next load or unload, which catches records that arrive late. A failed unload may have left records: unload again |
+| `partial` | A load or unload died before finishing (the node or the agent went down). Unload, or load again, cleans it up |
 
 `records` is only in `GET /v1/datasets/{name}`, counted from Elasticsearch now; `expectedRecords` is the
 count the load ended with. Zeek and Suricata records reach Elasticsearch a minute or more after
-`so-import-pcap` returns, so a load waits until the count holds still before it says `loaded`, and an
-unload keeps deleting until two checks in a row find nothing. Times are Unix seconds.
+`so-import-pcap` returns, so a load waits for the count the last full load of the dataset reached (the
+first time, until the count holds still for a minute) before it says `loaded`, and an unload keeps deleting
+until a minute passes with nothing more. A load whose count is still below the last full load's after 15
+minutes is `loaded` with `shortOf` set to that count (`null` otherwise), and the next load waits for the
+lower count; a load that sees no records at all in 15 minutes fails. Times are Unix seconds.
+
+Since 0.3.0: Elasticsearch errors fail a load or unload (0.2.0 could take one for an empty answer), a
+failed unload is `failed` (0.2.0 showed `loaded`), and `shortOf` is new.
 
 ### Kibana objects
 

@@ -57,7 +57,7 @@ A dataset is a tar holding any of:
 | ---- | ----------- | -------------- |
 | `pcap/*.pcap` | `so-import-pcap`: Zeek, Suricata, stored packets for PCAP pivots | `import.id` = the file's MD5 |
 | `evtx/*.evtx` | `so-import-evtx` | `import.id` = the file's MD5 |
-| `ndjson/*.ndjson` | Elasticsearch `_bulk` with `pipeline=_none`: `create` lines with their data stream, recorded from a real agent | `import.id` = `amaterasu-NAME` |
+| `ndjson/*.ndjson` | Elasticsearch `_bulk` with `pipeline=_none`: `create` lines with their `logs-*` data stream (no other index, no `pipeline`), recorded from a real agent | `import.id` = `amaterasu-NAME` |
 | `kibana/*.ndjson` | Kibana's saved-objects import, into a space named after the dataset (created if missing, deleted on unload) | (not records) |
 
 Before replaying ndjson the helper maps `import.id` in each target data stream, since some (Elastic Defend's)
@@ -65,8 +65,10 @@ don't map fields they don't know and the tag would otherwise be unsearchable. An
 `lab push-dataset` does this). A dataset that is loaded cannot be replaced or removed until it is unloaded.
 
 The same files always get the same import ids, so an unload finds every record even if the state file is
-lost. A load marks itself partial before it starts; one that fails, or dies with the node, is cleaned up
-before the next load and by an unload.
+lost. A load marks itself partial before it starts, and an unload before it deletes; one that fails, or dies
+with the node, stays partial and is cleaned up again before the next load and by an unload, so records that
+arrive after a clean-up are never loaded twice. Every Elasticsearch answer is checked: an error fails the load
+or unload instead of passing for an empty answer.
 
 ## Remove
 
