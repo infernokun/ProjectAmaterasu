@@ -96,6 +96,9 @@ public class LabTracker extends StoredObject {
     /** The account services' container ids when last seen, which tells a fresh deployment from a resume. */
     @JsonIgnore
     private String containersMark;
+    /** Set while a start or resume is under way on remoteServer; one left set at boot was cut off by a restart. */
+    @JsonIgnore
+    private Instant startingSince;
     /** A start, pause or stop in progress, from LabActionGuard. Never stored. */
     @Transient
     private String pendingAction;

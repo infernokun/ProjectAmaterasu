@@ -16,7 +16,6 @@ import com.infernokun.amaterasu.services.alt.RemoteCommandService;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerStatsService;
 import jakarta.annotation.PostConstruct;
-import jakarta.transaction.Transactional;
 import org.hibernate.StaleObjectStateException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -75,16 +74,15 @@ public class RemoteStatsService extends BaseService {
         }
     }
 
-    // No surrounding transaction: each save commits at once, so the per-server lock below covers it
+    // No transaction scope: each save commits at once, so the per-server lock below covers it, and no connection is
+    // held while servers answer
     @Scheduled(cron = "0 * * * * *")
-    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public void getRemoteServerStats() {
         remoteServerService.findAllServers()
                 .forEach(this::safeProcessStats);
     }
 
     /** Collects stats for one server now instead of waiting for the next minute. */
-    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public void refresh(RemoteServer server) {
         safeProcessStats(server);
     }

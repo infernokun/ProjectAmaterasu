@@ -12,7 +12,6 @@ import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.websocket.RoomActivityEvent;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,8 +53,8 @@ public class CopyOwnershipService {
         launches.submit(() -> reconcile(event.everyone() ? null : event.userIds()));
     }
 
+    // No transaction scope: stopping copies calls the servers, and a scope would hold a connection throughout
     @Scheduled(fixedDelayString = "${amaterasu.copy-owners.sweep-ms:300000}", initialDelayString = "${amaterasu.copy-owners.sweep-ms:300000}")
-    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public void sweep() {
         reconcile(List.of());
     }

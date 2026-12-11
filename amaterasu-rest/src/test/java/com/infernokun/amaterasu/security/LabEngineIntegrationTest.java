@@ -1,0 +1,183 @@
+package com.infernokun.amaterasu.security;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.infernokun.amaterasu.models.LabActionResult;
+import com.infernokun.amaterasu.models.entities.User;
+import com.infernokun.amaterasu.models.entities.ctf.Room;
+import com.infernokun.amaterasu.models.entities.lab.Lab;
+import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.models.enums.Role;
+import com.infernokun.amaterasu.models.enums.ServerType;
+import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
+import com.infernokun.amaterasu.services.alt.LabActionService;
+import com.infernokun.amaterasu.services.entity.lab.InterruptedStarts;
+import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** How copy actions use the database while servers work, and what a restart mid-start leaves. */
+@SpringBootTest
+@AutoConfigureMockMvc
+class LabEngineIntegrationTest extends IntegrationSupport {
+    @MockitoBean LabActionService labActionService;
+    @Autowired InterruptedStarts interruptedStarts;
+    @Autowired LabTrackerService labTrackerService;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    private final List<String> inTransaction = new CopyOnWriteArrayList<>();
+    /** The stored row while the server works: starting since, and the server's id. */
+    private final List<Map<String, Object>> storedWhileStarting = new CopyOnWriteArrayList<>();
+    private Lab box;
+    private User facilitator;
+    private RemoteServer server;
+
+    @BeforeEach
+    void setUp() {
+        server = server(ServerType.PROXMOX, true);
+        box = labRepository.save(Lab.builder().name(unique("box")).labType(LabType.VIRTUAL_MACHINE)
+                .ready(true).published(true).vmIds(new ArrayList<>(List.of(9003))).build());
+        facilitator = user(Role.FACILITATOR, null);
+        when(labActionService.startLab(any(), any())).thenAnswer(call -> {
+            noteTransaction("start");
+            LabTracker tracker = call.getArgument(0);
+            // Its own connection: only what was committed shows
+            storedWhileStarting.add(jdbc.queryForMap("SELECT starting_since, remote_server_id FROM lab_tracker WHERE id = ?",
+                    tracker.getId()));
+            tracker.setVms(new ArrayList<>(List.of(ProxmoxVM.builder().vmid(170).name("box").status("running").build())));
+            return new LabActionResult(true, tracker, "started");
+        });
+        when(labActionService.pauseLab(any(), any())).thenAnswer(call -> {
+            noteTransaction("pause");
+            return new LabActionResult(true, call.getArgument(0), "paused");
+        });
+        when(labActionService.teardownLab(any(), any())).thenAnswer(call -> {
+            noteTransaction("teardown");
+            LabTracker tracker = call.getArgument(0);
+            tracker.setVms(new ArrayList<>());
+            return new LabActionResult(true, tracker, "torn down");
+        });
+    }
+
+    private void noteTransaction(String action) {
+        // A scope without a transaction still binds an entity manager, which holds its connection
+        if (TransactionSynchronizationManager.isActualTransactionActive() || TransactionSynchronizationManager.isSynchronizationActive()) {
+            inTransaction.add(action);
+        }
+    }
+
+    private Room lab(EnvironmentMode mode) {
+        return roomRepository.save(Room.builder().name(unique("lab")).scenario("Go").environment(box).environmentMode(mode)
+                .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+    }
+
+    private JsonNode act(Room room, String action, String token) throws Exception {
+        return data(send(post("/api/room/" + room.getId() + "/environment/" + action), null, token)
+                .andExpect(status().isOk()).andReturn());
+    }
+
+    private LabTracker copyOf(User player) {
+        return labTrackerRepository.findByLabStarted(box).stream()
+                .filter(tracker -> player.getId().equals(tracker.getOwnerUserId())).findFirst().orElseThrow();
+    }
+
+    @Test
+    void serversAreCalledWithNoTransactionOpenAndEveryResultIsSaved() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        User ana = user(Role.MEMBER, null);
+        String staff = token(facilitator);
+        act(room, "lab/start", staff);
+
+        act(room, "join", token(ana));
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(copyOf(ana).getStartingSince()).isNull();
+        // The start was recorded, with its server, before the server was called
+        assertThat(storedWhileStarting).singleElement().satisfies(stored -> {
+            assertThat(stored.get("STARTING_SINCE")).isNotNull();
+            assertThat(stored.get("REMOTE_SERVER_ID")).isEqualTo(copyOf(ana).getRemoteServer().getId());
+        });
+
+        act(room, "lab/pause", staff);
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        act(room, "lab/stop", staff);
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.STOPPED);
+
+        assertThat(inTransaction).isEmpty();
+    }
+
+    @Test
+    void aStartThatThrowsLeavesTheCopyFailedWhereItRan() throws Exception {
+        doThrow(new IllegalStateException("node went away")).when(labActionService).startLab(any(), any());
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        User ana = user(Role.MEMBER, null);
+        act(room, "lab/start", token(facilitator));
+
+        act(room, "join", token(ana));
+
+        LabTracker copy = copyOf(ana);
+        assertThat(copy.getLabStatus()).isEqualTo(LabStatus.FAILED);
+        assertThat(copy.getRemoteServer()).isNotNull();
+        assertThat(copy.getStartingSince()).isNull();
+        assertThat(events("LAB_ACTION_FAILED", copy.getId())).singleElement()
+                .satisfies(event -> assertThat(event.getDetail()).contains("node went away"));
+    }
+
+    @Test
+    void aCopyLeftMidStartByARestartBecomesFailedSoStopRemovesIt() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        User ana = user(Role.MEMBER, null);
+        act(room, "lab/start", token(facilitator));
+        LabTracker cutOff = labTrackerRepository.save(LabTracker.builder().labStarted(box).ownerUserId(ana.getId())
+                .labStatus(LabStatus.NONE).remoteServer(server).startingSince(Instant.now()).build());
+
+        assertThat(interruptedStarts.failInterrupted()).isEqualTo(1);
+        LabTracker failed = labTrackerRepository.findById(cutOff.getId()).orElseThrow();
+        assertThat(failed.getLabStatus()).isEqualTo(LabStatus.FAILED);
+        assertThat(failed.getStartingSince()).isNull();
+        assertThat(events("LAB_ACTION_FAILED", cutOff.getId())).singleElement()
+                .satisfies(event -> assertThat(event.getDetail()).contains("interrupted by a restart"));
+
+        act(room, "lab/stop", token(facilitator));
+        assertThat(labTrackerRepository.findById(cutOff.getId()).orElseThrow().getLabStatus()).isEqualTo(LabStatus.STOPPED);
+    }
+
+    @Test
+    void progressIsSavedAtOnceWithoutTouchingTheVersion() {
+        LabTracker tracker = labTrackerRepository.save(LabTracker.builder().labStarted(box).labStatus(LabStatus.NONE)
+                .remoteServer(server).build());
+        Integer version = tracker.getVersioning();
+        tracker.setVms(new ArrayList<>(List.of(ProxmoxVM.builder().vmid(321).name("box").build())));
+        tracker.setBridges(new ArrayList<>(List.of("abr7")));
+
+        labTrackerService.saveProgress(tracker);
+
+        LabTracker stored = labTrackerRepository.findById(tracker.getId()).orElseThrow();
+        assertThat(stored.getVms()).extracting(ProxmoxVM::getVmid).containsExactly(321);
+        assertThat(stored.getBridges()).containsExactly("abr7");
+        assertThat(stored.getVersioning()).isEqualTo(version);
+        // The start's own tracker still saves at the end
+        tracker.setLabStatus(LabStatus.ACTIVE);
+        assertThat(labTrackerService.updateLabTracker(tracker).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+    }
+}
