@@ -72,6 +72,9 @@
         }
       </div>
       <span class="help">{{ envHelp() }} Environments are built under Build, Environments.</span>
+      @if (consolesNote(); as note) {
+        <span class="help consoles-note">{{ note }} <a [routerLink]="['/build/environments', envId()]">Change it in the environment</a></span>
+      }
     </div>
         @if (ownedCopies()) {
           <label class="field copy-limit-field">
@@ -83,7 +86,7 @@
         }
         @if (envMode() !== 'NONE') {
           @if (building()) {
-            <app-lab-builder [embedded]="true" (saved)="environmentBuilt($event)" (cancelled)="building.set(false)" />
+            <app-lab-builder [embedded]="true" [sharedCopy]="envMode() === 'SHARED'" (saved)="environmentBuilt($event)" (cancelled)="building.set(false)" />
           } @else {
             <div class="row"><button type="button" class="btn sm" (click)="building.set(true)"><app-icon name="plus" size="sm" />Build a new environment</button>
               <span class="small muted">From Proxmox VM templates or a docker-compose.yml, without leaving this lab.</span></div>
@@ -277,6 +280,7 @@
         <div class="row">
           @if (store.room()!.environmentMode === 'NONE') { <span class="tag accent">No setup needed</span> }
           @else { <span class="tag">{{ envName() }} · {{ store.room()!.environmentMode === 'SHARED' ? 'one shared copy' : 'a copy per team' }}</span> }
+          @if (consolesNote() && store.room()!.environmentMode === 'SHARED') { <span class="tag">{{ consolesTag() }}</span> }
           <span class="tag">{{ teamLabel() }}</span>
           <span class="tag">{{ store.challenges().length }} {{ store.challenges().length === 1 ? 'question' : 'questions' }}</span>
         </div>

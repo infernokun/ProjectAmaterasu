@@ -119,6 +119,34 @@ describe('RoomEditorPage', () => {
 
   const modeButtons = () => [...el().querySelectorAll<HTMLButtonElement>('.env-field .seg button')];
 
+  it('says who may open VM consoles when a shared lab runs an environment with VMs', async () => {
+    api.labs.and.returnValue(of([{ id: 'lab1', name: 'Web Exploitation 101', published: true, labType: 'DOCKER_COMPOSE' },
+      { id: 'vm1', name: 'AD Forest', published: true, labType: 'VIRTUAL_MACHINE', sharedConsolesForPlayers: false },
+      { id: 'vm2', name: 'Pivot Range', published: true, labType: 'MIXED', sharedConsolesForPlayers: true }]));
+    await (fixture.componentInstance as any).store.reloadLabs();
+    goTo('environment');
+    const pick = (id: string) => {
+      const select = el().querySelector<HTMLSelectElement>('.env-pick')!;
+      select.value = id;
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    };
+    const note = () => el().querySelector('.consoles-note')?.textContent ?? null;
+    modeButtons().find(b => b.textContent!.trim() === 'Shared')!.click();
+    fixture.detectChanges();
+    pick('vm1');
+    expect(note()).toContain('Machine consoles on the shared copy are for staff only.');
+    expect(el().querySelector<HTMLAnchorElement>('.consoles-note a')!.getAttribute('href')).toBe('/build/environments/vm1');
+    pick('vm2');
+    expect(note()).toContain('Players may open machine consoles on the shared copy.');
+    pick('lab1');
+    expect(note()).toBeNull();
+    pick('vm1');
+    modeButtons().find(b => b.textContent!.trim() === 'Own copy per team or player')!.click();
+    fixture.detectChanges();
+    expect(note()).toBeNull();
+  });
+
   it('offers one owned-copies option with a limit on how many copies run at once', async () => {
     goTo('environment');
     expect(modeButtons().map(b => b.textContent!.trim())).toEqual(['No environment', 'Shared', 'Own copy per team or player']);

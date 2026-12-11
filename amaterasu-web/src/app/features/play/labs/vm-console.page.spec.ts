@@ -152,6 +152,14 @@ describe('VmConsolePage', () => {
     expect(text()).toContain('Only the team that owns this lab can open its consoles.');
   });
 
+  it('does not ask for a console a player may not open on a shared copy', async () => {
+    const shared = new LabTracker({ ...tracker(), roomId: 'r1' });
+    render(shared);
+    await settle();
+    expect(text()).toContain("Everyone shares this machine's screen, so its console is for staff.");
+    expect(consoles.open).not.toHaveBeenCalled();
+  });
+
   it('does not ask for a console on a stopped VM or a container lab', async () => {
     render(tracker(LabType.VIRTUAL_MACHINE, 'stopped'));
     await settle();

@@ -17,7 +17,7 @@ import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChang
 import { LabAccessComponent } from './lab-access.component';
 import { LabRunComponent } from './lab-run.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
-import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
+import { bastionOf, isVm, loginUser, mayOpenConsole, stopWarning } from './lab-view';
 import { fitCell } from '../../admin/servers/availability';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabRunBusy, serverBusy } from './manage/lab-run-busy';
@@ -679,6 +679,7 @@ export class EnvironmentBarComponent {
     const tracker = this.tracker();
     if (!tracker?.id) return null;
     if (!isVm(tracker.labStarted)) return labDetailsLink(this.labId());
+    if (!mayOpenConsole(tracker, this.environment().canControl)) return null;
     const vm = consoleVm(tracker);
     return vm ? labConsoleLink(this.labId(), vm.vmid) : null;
   });

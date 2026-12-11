@@ -170,6 +170,14 @@ export function unitCounts(tracker: LabTracker): { up: number; total: number; no
   return { up: services.filter(service => service.state === 'running').length, total: services.length, noun: 'services' };
 }
 
+/**
+ * A VM on a shared copy has one screen for everyone, so its console is for staff unless the environment lets
+ * players open it. `staff`: the viewer runs the lab.
+ */
+export function mayOpenConsole(tracker: LabTracker | null | undefined, staff: boolean): boolean {
+  return staff || !tracker?.roomId || tracker.labStarted?.sharedConsolesForPlayers === true;
+}
+
 /** The one-line explanation under a lab's name; players (`canRun` false) get it without servers or copies. */
 export function labDetail(tracker: LabTracker, state: LabDisplayState, canRun = true): string {
   const vm = isVm(tracker.labStarted);
@@ -181,11 +189,12 @@ export function labDetail(tracker: LabTracker, state: LabDisplayState, canRun = 
   }
   switch (state) {
     case LabStatus.ACTIVE: {
-      const viaConsole = canRun ? 'Reach the VMs through the Proxmox console.' : 'Use the console to get in.';
+      const canOpen = mayOpenConsole(tracker, canRun);
+      const viaConsole = canRun ? 'Reach the VMs through the Proxmox console.' : canOpen ? 'Use the console to get in.' : 'Connect with your own login.';
       if (total === 0) return vm ? `Running. ${viaConsole}` : 'Running.';
       if (!vm) return `${up} of ${total} ${noun} running.${bastionOf(tracker) ? ' SSH in through the bastion or open its terminal.' : ''}`;
       const starting = (tracker.vms ?? []).filter(startingUp).length;
-      const reach = bastionOf(tracker) ? 'SSH in through the bastion or use the console.'
+      const reach = bastionOf(tracker) ? `SSH in through the bastion${canOpen ? ' or use the console' : ''}.`
         : canRun ? 'Reach them through the Proxmox console.' : viaConsole;
       return `${up} of ${total} VMs running${starting ? `, ${starting} starting up` : ''}. ${reach}`;
     }

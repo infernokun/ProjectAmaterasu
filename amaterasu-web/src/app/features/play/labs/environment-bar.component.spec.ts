@@ -183,9 +183,23 @@ describe('EnvironmentBarComponent', () => {
 
   it("shows a player their running copy's access, still without lifecycle buttons", () => {
     render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
-    expect(labels()).toEqual(['Open console', 'Details']);
     expect(el().textContent).toContain('ssh player@10.0.0.77');
     expect([...el().querySelectorAll('button')].map(b => b.textContent!.trim())).not.toContain('Stop');
+  });
+
+  it('offers a player Open console on the shared copy only when the environment allows it', () => {
+    render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
+    expect(labels()).toEqual(['Details']);
+
+    TestBed.resetTestingModule();
+    const open = { ...running, labStarted: { ...running.labStarted, sharedConsolesForPlayers: true } };
+    render(view({ trackerId: 't1', tracker: open, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
+    expect(labels()).toEqual(['Open console', 'Details']);
+
+    TestBed.resetTestingModule();
+    const own = { ...running, roomId: null, ownerUserId: 'u1' };
+    render(view({ mode: 'PER_PLAYER', trackerId: 't1', tracker: own, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
+    expect(labels()).toEqual(['Open console', 'Details']);
   });
 
   it('lists every copy of a per-team lab with its own actions, and no start for every team', () => {

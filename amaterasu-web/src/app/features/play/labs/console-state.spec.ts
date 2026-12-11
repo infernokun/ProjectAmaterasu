@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { CLOSE_NOT_ALLOWED, CLOSE_UPSTREAM, disconnectReason, unavailableReason } from './console-state';
+import { CLOSE_NOT_ALLOWED, CLOSE_UPSTREAM, SHARED_CONSOLE_STAFF_ONLY, disconnectReason, unavailableReason } from './console-state';
 
 describe('console reasons', () => {
   const http = (status: number, message?: string) =>
@@ -7,6 +7,7 @@ describe('console reasons', () => {
 
   it('explains why a console cannot open', () => {
     expect(unavailableReason(http(403, 'Access denied'))).toBe('Only the team that owns this lab can open its consoles.');
+    expect(unavailableReason(http(403, SHARED_CONSOLE_STAFF_ONLY))).toBe(SHARED_CONSOLE_STAFF_ONLY);
     expect(unavailableReason(http(409, 'dc01 is stopped. Start or resume the lab first.')))
       .toBe('dc01 is stopped. Start or resume the lab first.');
     expect(unavailableReason(http(502, 'pve-a refused the console: VM 101 not running'))).toBe("The console couldn't open. Try again.");

@@ -227,6 +227,18 @@
             }
           </div>
         </section>
+
+        @if (sharedCopy() !== false) {
+          <section class="card stack" aria-labelledby="consoles-h">
+            <h2 class="h2" id="consoles-h">Consoles on the shared copy</h2>
+            <div class="row toggle-row">
+              <button type="button" class="toggle" [class.on]="store.sharedConsoles()" [attr.aria-pressed]="store.sharedConsoles()"
+                      aria-labelledby="consoles-label" (click)="store.setSharedConsoles(!store.sharedConsoles())"><span></span></button>
+              <span id="consoles-label">Players may open machine consoles on the shared copy</span>
+            </div>
+            <div class="small muted">When a lab runs one copy for everyone, each VM has one screen that all players would share. Off keeps the consoles to staff; players connect with their own logins.</div>
+          </section>
+        }
       }
     </div>
 

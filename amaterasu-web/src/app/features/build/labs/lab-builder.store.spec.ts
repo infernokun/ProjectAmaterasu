@@ -227,6 +227,30 @@ describe('LabBuilderStore', () => {
       .toEqual({ lifetimeMinutes: 60, idlePauseMinutes: 30, extendMinutes: 15, maxExtensions: null });
   });
 
+  it('sends the shared-copy console setting with VM environments only', async () => {
+    api.lab.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001], sharedConsolesForPlayers: true })));
+    api.update.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001] })));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init('lab1');
+    await flush();
+    expect(store.sharedConsoles()).toBeTrue();
+    store.setSharedConsoles(false);
+    expect(store.dirty()).toBeTrue();
+    await store.save();
+    expect(api.update.calls.mostRecent().args[1].sharedConsolesForPlayers).toBeFalse();
+
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [LabBuilderStore, { provide: LabBuilderService, useValue: api }, { provide: LabsStore, useValue: { load: jasmine.createSpy('load') } }],
+    });
+    const compose = TestBed.inject(LabBuilderStore);
+    await compose.init(null);
+    compose.update({ name: 'API Abuse Basics' });
+    api.create.and.returnValue(of(lab()));
+    await compose.save();
+    expect('sharedConsolesForPlayers' in api.create.calls.mostRecent().args[0]).toBeFalse();
+  });
+
   it('creates an environment with a Security Onion dataset only when one is given, and refuses a bad name', async () => {
     api.servers.and.returnValue(of([server('pve-a', ServerType.PROXMOX), server('so-main', ServerType.SECURITY_ONION)]));
     api.create.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, vmIds: [9001] })));

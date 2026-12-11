@@ -31,6 +31,8 @@ interface BuilderState extends RequestState {
   lifetime: CopyLifetimeLimits;
   /** The Security Onion dataset; empty for none. */
   dataset: string;
+  /** Players may open VM consoles on a shared copy. */
+  sharedConsoles: boolean;
   servers: Server[];
   serverId: string | null;
   compose: string;
@@ -51,7 +53,7 @@ interface BuilderState extends RequestState {
 }
 
 const initial: BuilderState = {
-  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS, dataset: '',
+  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS, dataset: '', sharedConsoles: false,
   servers: [], serverId: null, compose: STARTER_COMPOSE, savedCompose: null, composeLoad: 'idle', composeError: '',
   templates: [], templatesLoad: 'idle', templatesError: '', networks: [], picked: [], validation: 'idle', results: [],
   saving: false, dirty: false, savedAt: null, ...initialRequestState,
@@ -344,7 +346,7 @@ export const LabBuilderStore = signalStore(
           capacity: store.capacity(),
           copyLifetime: store.lifetime(),
           ...(store.hasCompose() ? { dockerFile: store.compose() } : {}),
-          ...(store.hasVms() ? { vms: store.picked() } : {}),
+          ...(store.hasVms() ? { vms: store.picked(), sharedConsolesForPlayers: store.sharedConsoles() } : {}),
         };
         const dataset = store.dataset().trim();
         let lab: CatalogLab;
@@ -389,7 +391,7 @@ export const LabBuilderStore = signalStore(
               type: lab.labType === LabType.VIRTUAL_MACHINE || lab.labType === LabType.MIXED ? lab.labType : LabType.DOCKER_COMPOSE,
               name: lab.name, version: lab.version, capacity: lab.capacity, description: lab.description,
               picked: [...lab.vmIds], compose: '', lifetime: { ...NO_LIMITS, ...lab.copyLifetime },
-              dataset: lab.securityOnionDataset ?? '',
+              dataset: lab.securityOnionDataset ?? '', sharedConsoles: !!lab.sharedConsolesForPlayers,
             });
           }
           const serverId = pickServer();
@@ -417,6 +419,9 @@ export const LabBuilderStore = signalStore(
       },
       setDataset(dataset: string): void {
         patchState(store, { dataset, dirty: true });
+      },
+      setSharedConsoles(sharedConsoles: boolean): void {
+        patchState(store, { sharedConsoles, dirty: true });
       },
       setServer(serverId: string): void {
         patchState(store, { serverId });

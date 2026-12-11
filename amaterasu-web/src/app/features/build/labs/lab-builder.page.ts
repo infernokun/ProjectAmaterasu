@@ -44,6 +44,8 @@ export class LabBuilderPage implements LeavesEdits {
   readonly labId = input<string>();
   /** Inside the New Lab flow: no breadcrumb or navigation; saving reports the environment instead. */
   readonly embedded = input(false);
+  /** Whether the lab using it runs one shared copy; null when not known, as on the environment's own page. */
+  readonly sharedCopy = input<boolean | null>(null);
   /** Set once the edits were discarded on purpose, so leaving does not ask again. */
   private leaving = false;
   readonly saved = output<CatalogLab>();

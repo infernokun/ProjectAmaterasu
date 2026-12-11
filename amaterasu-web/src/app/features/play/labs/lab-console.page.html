@@ -112,6 +112,9 @@
           }
           @if (machines()) {
             @if (vms().length) {
+              @if (!consoles()) {
+                <div class="banner staff-console"><app-icon name="monitor" /><div>Everyone shares these machines' screens, so their consoles are for staff. Connect with your own login.</div></div>
+              }
               <div class="grid">
                 @for (machine of vms(); track machine.vmid) {
                   <article class="card stack">
@@ -127,11 +130,13 @@
                       <div class="meter-row"><span class="muted">CPU</span><div class="bar info"><span [style.width.%]="cpuPct(machine)"></span></div><span class="num dim">{{ cpuPct(machine) }}% of {{ machine.cpus }} vCPU</span></div>
                       <div class="meter-row"><span class="muted">Memory</span><div class="bar info"><span [style.width.%]="memPct(machine)"></span></div><span class="num dim">{{ gib(machine.mem) }}</span></div>
                     }
-                    @if (machine.status === 'running') {
-                      @let link = consoleLink(machine.vmid);
-                      <a class="btn sm primary block" [routerLink]="link.commands" [queryParams]="link.queryParams"><app-icon name="monitor" size="sm" />Open console</a>
-                    } @else {
-                      <button type="button" class="btn sm primary block" disabled [title]="machine.name + ' is ' + (machine.status ?? 'not running')"><app-icon name="monitor" size="sm" />Open console</button>
+                    @if (consoles()) {
+                      @if (machine.status === 'running') {
+                        @let link = consoleLink(machine.vmid);
+                        <a class="btn sm primary block" [routerLink]="link.commands" [queryParams]="link.queryParams"><app-icon name="monitor" size="sm" />Open console</a>
+                      } @else {
+                        <button type="button" class="btn sm primary block" disabled [title]="machine.name + ' is ' + (machine.status ?? 'not running')"><app-icon name="monitor" size="sm" />Open console</button>
+                      }
                     }
                   </article>
                 }

@@ -10,7 +10,7 @@ import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component'
 import { LabAccessComponent } from './lab-access.component';
 import { LabActionsService } from './lab-actions.service';
 import {
-  LifeStep, allowedActions, bastionOf, changedAgo, failedServices, isRunningState, isVm, labActions, labDetail, labTypeLabel, lifeStep, plainTypeLabel, serviceName, shortId, stopWarning, toneOf,
+  LifeStep, allowedActions, bastionOf, changedAgo, failedServices, isRunningState, isVm, labActions, labDetail, labTypeLabel, lifeStep, mayOpenConsole, plainTypeLabel, serviceName, shortId, stopWarning, toneOf,
 } from './lab-view';
 
 /** One of the viewer's copies, with its live state; admins and facilitators also get its actions. */
@@ -55,7 +55,7 @@ export class TeamLabCardComponent {
 
   /** The first running VM of a VM lab, for the Console button. */
   protected readonly consoleVm = computed(() => {
-    if (!this.vm() || this.can().working) return null;
+    if (!this.vm() || this.can().working || !mayOpenConsole(this.tracker(), this.session.canRun())) return null;
     return (this.tracker().vms ?? []).find(machine => machine.status === 'running') ?? null;
   });
 

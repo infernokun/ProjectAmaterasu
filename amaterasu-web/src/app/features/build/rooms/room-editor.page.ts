@@ -130,6 +130,14 @@ export class RoomEditorPage implements LeavesEdits {
   /** The option shown as picked: a lab stored as PER_TEAM shows as the owned-copies one. */
   protected readonly envChoice = computed<EnvironmentMode>(() => (this.ownedCopies() ? 'PER_PLAYER' : this.envMode()));
   protected readonly envHelp = computed(() => this.envModes.find(mode => mode.value === this.envChoice())?.help ?? '');
+  /** Who may open VM consoles on the shared copy, as the picked environment sets it; null when that does not apply. */
+  protected readonly consolesNote = computed(() => {
+    const lab = this.envMode() === 'SHARED' ? this.store.labs().find(option => option.id === this.envId()) : null;
+    if (!lab || (lab.labType !== 'VIRTUAL_MACHINE' && lab.labType !== 'MIXED')) return null;
+    return lab.sharedConsolesForPlayers ? 'Players may open machine consoles on the shared copy.' : 'Machine consoles on the shared copy are for staff only.';
+  });
+  protected readonly consolesTag = computed(() =>
+    this.consolesNote()?.startsWith('Players') ? 'Players open consoles' : 'Consoles for staff only');
   protected readonly savingRoom = signal(false);
   protected readonly savingFacilitators = signal(false);
 

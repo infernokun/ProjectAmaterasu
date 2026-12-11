@@ -7,6 +7,7 @@ import { IconName } from '../../../shared/ui/icons';
 import { EnvironmentView } from '../data/play.models';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
 import { trackerOf } from './environment-status';
+import { mayOpenConsole } from './lab-view';
 
 /**
  * From this width a lab shows its sub-pages beside the questions. Under it the sidebar is still open
@@ -46,7 +47,8 @@ export function labViews(
   ];
   if (environment) {
     views.push({ key: 'details', label: 'Details', icon: 'layers', ...labDetailsLink(labId) });
-    const vm = consoleVm(trackerOf(environment));
+    const tracker = trackerOf(environment);
+    const vm = mayOpenConsole(tracker, environment.canControl) ? consoleVm(tracker) : null;
     if (vm) views.push({ key: 'console', label: 'Console', icon: 'terminal', ...labConsoleLink(labId, vm.vmid) });
   }
   if (can.build) views.push({ key: 'edit', label: 'Edit', icon: 'edit', commands: ['/labs', labId, 'edit'], queryParams: {} });

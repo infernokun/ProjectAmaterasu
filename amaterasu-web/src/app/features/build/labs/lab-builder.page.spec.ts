@@ -127,6 +127,34 @@ describe('LabBuilderPage copy lifetime', () => {
     expect(api.update.calls.mostRecent().args[1].securityOnionDataset).toBe('dead-air');
   });
 
+  it('turns player consoles on the shared copy on and saves it, off by default', async () => {
+    const el = fixture.nativeElement as HTMLElement;
+    const toggle = () => el.querySelector<HTMLButtonElement>('section[aria-labelledby="consoles-h"] .toggle')!;
+    expect(el.querySelector('#consoles-label')!.textContent).toContain('Players may open machine consoles on the shared copy');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    toggle().click();
+    fixture.detectChanges();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    [...el.querySelectorAll<HTMLButtonElement>('.page-head .btn')].find(button => button.textContent!.includes('Save draft'))!.click();
+    await settle();
+    expect(api.update.calls.mostRecent().args[1].sharedConsolesForPlayers).toBeTrue();
+  });
+
+  it('shows the saved console setting, and hides it for a lab that gives each team its own copy', () => {
+    api.lab.and.returnValue(of(vmLab({ sharedConsolesForPlayers: true })));
+    fixture = TestBed.createComponent(LabBuilderPage);
+    fixture.componentRef.setInput('labId', 'lab1');
+    fixture.componentRef.setInput('embedded', true);
+    fixture.detectChanges();
+    return settle().then(() => {
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector('section[aria-labelledby="consoles-h"] .toggle')!.getAttribute('aria-pressed')).toBe('true');
+      fixture.componentRef.setInput('sharedCopy', false);
+      fixture.detectChanges();
+      expect(el.querySelector('section[aria-labelledby="consoles-h"]')).toBeNull();
+    });
+  });
+
   it('offers Extend settings only with a lifetime', () => {
     type('lifetimeMinutes', '');
     expect(field('extendMinutes').disabled).toBeTrue();
