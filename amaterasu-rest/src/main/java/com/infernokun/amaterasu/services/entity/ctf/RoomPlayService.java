@@ -74,6 +74,7 @@ public class RoomPlayService {
     private final TeamResolver teamResolver;
     private final TeamPointsAwardRepository teamAwards;
     private final LabTeamMemberRepository labTeamMembers;
+    private final LabFileService labFileService;
 
     public RoomOverview overview(String roomId, String viewerId) {
         Room room = roomService.findByRoomId(roomId);
@@ -135,6 +136,8 @@ public class RoomPlayService {
                 .collect(Collectors.toMap(CTFEntity::getId, challenge -> Objects.toString(challenge.getQuestion(), ""), (a, b) -> a));
 
         List<LabFileView> files = labFileRepository.listByRoom(roomId);
+        // Locked questions' files stay off the list too
+        List<LabFileView> shown = labFileService.visible(room, viewerId);
         Map<String, LabFileView> filesByName = files.stream()
                 .collect(Collectors.toMap(LabFileView::name, Function.identity(), (a, b) -> a));
         List<RoomOverview.Challenge> views = challenges.stream()
@@ -147,7 +150,7 @@ public class RoomPlayService {
 
         boolean canRun = currentUser.isAuthenticated() && currentUser.canRun(room);
         return new RoomOverview(roomInfo(room, canRun, clock, frozenAt != null), players.size(), teamCount(players, teams), me, views,
-                labEnvironmentService.view(room, viewerUser, canRun), files);
+                labEnvironmentService.view(room, viewerUser, canRun), shown);
     }
 
     /** Every lab for the Labs list, with the viewer's environment status and progress. */

@@ -14,6 +14,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.ResultActions;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -82,6 +83,36 @@ class LabFilesIntegrationTest extends IntegrationSupport {
         call(delete("/api/room/" + room.getId() + "/files/" + id), member).andExpect(status().isForbidden());
         call(delete("/api/room/" + room.getId() + "/files/" + id), creator).andExpect(status().isOk());
         call(get("/api/room/" + room.getId() + "/files/" + id), member).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aQuestionsFilesWaitForItsRelease() throws Exception {
+        String general = data(upload(creator, "readme.txt", LOG).andExpect(status().isCreated()).andReturn()).get("id").asText();
+        String later = data(upload(creator, "later/capture.log", LOG).andExpect(status().isCreated()).andReturn()).get("id").asText();
+        CTFEntity question = challenge(room, "Later on", null, 0);
+        question.setReleaseDate(LocalDateTime.now().plusHours(2));
+        question.setAttachments(new ArrayList<>(List.of("later/capture.log")));
+        question = ctfEntityRepository.save(question);
+        String member = token(user(Role.MEMBER, null));
+
+        JsonNode list = data(call(get("/api/room/" + room.getId() + "/files"), member).andExpect(status().isOk()).andReturn());
+        assertThat(list).extracting(file -> file.get("id").asText()).containsExactly(general);
+        call(get("/api/room/" + room.getId() + "/files/" + later), member).andExpect(status().isNotFound());
+        call(get("/api/room/" + room.getId() + "/files/" + later), creator).andExpect(status().isOk());
+        JsonNode overview = data(call(get("/api/room/" + room.getId() + "/overview"), member).andExpect(status().isOk()).andReturn());
+        assertThat(overview.get("files")).hasSize(1);
+
+        question.setReleaseDate(LocalDateTime.now().minusMinutes(1));
+        question = ctfEntityRepository.save(question);
+        byte[] body = call(get("/api/room/" + room.getId() + "/files/" + later), member).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+        assertThat(body).isEqualTo(LOG);
+
+        // Before the lab opens players get none
+        room.setOpensAt(java.time.Instant.now().plusSeconds(3600));
+        roomRepository.save(room);
+        assertThat(data(call(get("/api/room/" + room.getId() + "/files"), member).andReturn())).isEmpty();
+        call(get("/api/room/" + room.getId() + "/files/" + general), member).andExpect(status().isNotFound());
     }
 
     @Test
