@@ -23,7 +23,7 @@ import org.springframework.web.client.HttpStatusCodeException;
 
 /**
  * Opens a browser console on one VM of a Proxmox lab. The caller's team must own the lab (admins may
- * open any). The browser then connects to {@code /socket-handler/console/{sessionId}}, which relays to
+ * open any). On a shared copy only staff may, unless the environment lets players. The browser then connects to {@code /socket-handler/console/{sessionId}}, which relays to
  * the node, so it never talks to Proxmox itself.
  */
 @RestController
@@ -31,6 +31,8 @@ import org.springframework.web.client.HttpStatusCodeException;
 @RequestMapping("/api/lab-tracker")
 public class ConsoleController extends BaseController {
     private static final String CONSOLE_FAILED = "The console couldn't open. Try again.";
+    static final String SHARED_CONSOLE_STAFF_ONLY = "Everyone shares this machine's screen, so its console is for staff."
+            + " Connect with your own login instead.";
 
     private final LabTrackerService labTrackerService;
     private final ProxmoxService proxmoxService;
@@ -46,6 +48,10 @@ public class ConsoleController extends BaseController {
         LabTracker tracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Lab not found"));
         currentUser.requireTrackerAccess(tracker);
+        // A VM console is the machine's one screen: on a shared copy every player would share it
+        if (tracker.isShared() && !playersMayOpen(tracker) && !currentUser.canControl(tracker)) {
+            return unavailable(HttpStatus.FORBIDDEN, SHARED_CONSOLE_STAFF_ONLY);
+        }
 
         ProxmoxVM vm = tracker.getVms() == null ? null : tracker.getVms().stream()
                 .filter(candidate -> candidate.getVmid() == vmid).findFirst().orElse(null);
@@ -81,6 +87,10 @@ public class ConsoleController extends BaseController {
         String sessionId = consoleSessions.issue(currentUser.id(), server.getId(), vmid, ticket, tracker.getId());
         return createSuccessResponse(new ConsoleSession(sessionId, "/socket-handler/console/" + sessionId,
                 ticket.ticket(), vmid, vm.getName()), "Console ready.");
+    }
+
+    private static boolean playersMayOpen(LabTracker tracker) {
+        return tracker.getLabStarted() != null && Boolean.TRUE.equals(tracker.getLabStarted().getSharedConsolesForPlayers());
     }
 
     private static ResponseEntity<ApiResponse<ConsoleSession>> unavailable(HttpStatus status, String message) {
