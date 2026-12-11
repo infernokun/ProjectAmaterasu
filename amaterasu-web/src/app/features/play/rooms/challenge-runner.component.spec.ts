@@ -100,4 +100,35 @@ describe('ChallengeRunnerComponent', () => {
     expect(api.run).toHaveBeenCalledWith('r1', 'fixed', null);
     expect(el.querySelector('.banner.ok')!.textContent).toContain('Config fixed');
   });
+
+  it('keeps edits and the verdict when the lab reloads the same question', async () => {
+    const fixture = await render('CODE');
+    const el: HTMLElement = fixture.nativeElement;
+    const editor = el.querySelector('textarea')!;
+    editor.value = 'print(1)\n';
+    editor.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    api.run.and.returnValue(of({ passed: false, message: 'Not quite', output: '1\n', durationMs: 10 }));
+    button(el, 'Run & submit').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('.banner.bad')!.textContent).toContain('Not quite');
+
+    // A reload hands in a new object for the same question
+    fixture.componentRef.setInput('challenge', { ...question('CODE'), attempts: 1 });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('.banner.bad')!.textContent).toContain('Not quite');
+    expect(el.querySelector('pre.output')!.textContent).toBe('1\n');
+    expect(el.querySelector('textarea')!.value).toBe('print(1)\n');
+
+    // Another question starts clean
+    fixture.componentRef.setInput('challenge', { ...question('CODE'), id: 'other' });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('.banner.bad')).toBeNull();
+    expect(el.querySelector('textarea')!.value).toBe('import requests\n');
+  });
 });

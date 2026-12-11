@@ -93,9 +93,12 @@ export class ChallengeRunnerComponent {
     return maxAttempts ? `${attempts} of ${maxAttempts} attempts used` : `${attempts} ${attempts === 1 ? 'attempt' : 'attempts'} so far`;
   });
 
+  // Reloads hand in a new object for the same question; only a new id resets the editor and verdict
+  private readonly challengeId = computed(() => this.challenge().id);
+
   constructor() {
     effect(() => {
-      const id = this.challenge().id;
+      const id = this.challengeId();
       untracked(() => {
         this.edited = false;
         this.result.set(null);
