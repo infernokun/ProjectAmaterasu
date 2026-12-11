@@ -1,6 +1,6 @@
-import { ApplicationConfig, inject, provideAppInitializer, provideZonelessChangeDetection } from '@angular/core';
+import { ApplicationConfig, ErrorHandler, inject, provideAppInitializer, provideBrowserGlobalErrorListeners, provideZonelessChangeDetection } from '@angular/core';
 import { provideHttpClient, withInterceptorsFromDi, HTTP_INTERCEPTORS } from '@angular/common/http';
-import { TitleStrategy, provideRouter, withComponentInputBinding, withRouterConfig } from '@angular/router';
+import { TitleStrategy, provideRouter, withComponentInputBinding, withNavigationErrorHandler, withRouterConfig } from '@angular/router';
 import { provideAnimations } from '@angular/platform-browser/animations';
 import { provideNativeDateAdapter } from '@angular/material/core';
 
@@ -9,6 +9,7 @@ import { EnvironmentService } from './services/environment.service';
 import { AppInitService } from './services/app-init.service';
 import { AuthInterceptor } from './services/auth/auth-interceptor.service';
 import { AmaterasuTitleStrategy } from './core/title.strategy';
+import { StaleAppErrorHandler, reloadOnStaleNavigation } from './core/stale-app';
 
 async function initializeApp(): Promise<void> {
   const environmentService = inject(EnvironmentService);
@@ -25,7 +26,10 @@ export const appConfig: ApplicationConfig = {
   providers: [
     provideZonelessChangeDetection(),
     // A lab's sub-pages read the lab's :labId
-    provideRouter(routes, withComponentInputBinding(), withRouterConfig({ paramsInheritanceStrategy: 'always' })),
+    provideRouter(routes, withComponentInputBinding(), withRouterConfig({ paramsInheritanceStrategy: 'always' }),
+      withNavigationErrorHandler(reloadOnStaleNavigation)),
+    provideBrowserGlobalErrorListeners(),
+    { provide: ErrorHandler, useClass: StaleAppErrorHandler },
     { provide: TitleStrategy, useClass: AmaterasuTitleStrategy },
     provideAnimations(),
     provideHttpClient(withInterceptorsFromDi()),
