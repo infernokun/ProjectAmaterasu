@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { Clipboard } from '@angular/cdk/clipboard';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
@@ -17,7 +18,7 @@ import { ConsoleState, disconnectReason, unavailableReason } from './console-sta
 import { LabAccessComponent } from './lab-access.component';
 import { hasVms, labTypeLabel } from './lab-view';
 import { followFetched, trackerInLab } from './live-tracker';
-import { RFB_LOADER, RfbClient } from './novnc';
+import { RFB_LOADER, RfbClient, typeText } from './novnc';
 
 const STATE_LOOK: Record<ConsoleState, { tone: StatusTone; label: string }> = {
   connecting: { tone: 'work', label: 'Connecting' },
@@ -44,6 +45,7 @@ export class VmConsolePage {
   private readonly consoles = inject(ConsoleService);
   private readonly loadRfb = inject(RFB_LOADER);
   private readonly crumbs = inject(CrumbsService);
+  private readonly clipboard = inject(Clipboard);
   protected readonly session = inject(SessionStore);
   /** The lab around this page; null on the standalone page. */
   private readonly lab = inject(RoomPlayStore, { optional: true });
@@ -84,7 +86,11 @@ export class VmConsolePage {
   protected readonly state = signal<ConsoleState>('connecting');
   protected readonly reason = signal('');
   protected readonly desktopName = signal('');
-
+  /** The box for text to type into the VM is open. */
+  protected readonly pasting = signal(false);
+  /** What the VM put on its clipboard, when its console shares it. */
+  protected readonly vmClipboard = signal('');
+  protected readonly copied = signal(false);
   protected readonly look = computed(() => STATE_LOOK[this.state()]);
 
   private readonly screen = viewChild<ElementRef<HTMLDivElement>>('screen');
@@ -149,6 +155,22 @@ export class VmConsolePage {
     this.rfb?.focus({ preventScroll: true });
   }
 
+  /** Types the pasted text into the VM. */
+  protected typeIn(event: Event, box: HTMLTextAreaElement): void {
+    event.preventDefault();
+    if (!this.rfb || !box.value) return;
+    typeText(this.rfb, box.value);
+    box.value = '';
+    this.rfb.focus({ preventScroll: true });
+  }
+
+  protected copyOut(): void {
+    if (this.clipboard.copy(this.vmClipboard())) {
+      this.copied.set(true);
+      setTimeout(() => this.copied.set(false), 1500);
+    }
+  }
+
   protected fullScreen(): void {
     this.frame()?.nativeElement.requestFullscreen?.().catch(() => undefined);
     this.rfb?.focus({ preventScroll: true });
@@ -162,6 +184,7 @@ export class VmConsolePage {
     this.state.set('connecting');
     this.reason.set('');
     this.desktopName.set('');
+    this.vmClipboard.set('');
 
     const tracker = await this.ensureTracker(trackerId, recheck);
     if (!current()) return;
@@ -211,6 +234,9 @@ export class VmConsolePage {
       if (!current()) return;
       this.state.set('connected');
       rfb.focus({ preventScroll: true });
+    });
+    rfb.addEventListener('clipboard', event => {
+      if (current()) this.vmClipboard.set((event as CustomEvent<{ text: string }>).detail?.text ?? '');
     });
     rfb.addEventListener('desktopname', event => this.desktopName.set((event as CustomEvent<{ name: string }>).detail?.name ?? ''));
     rfb.addEventListener('securityfailure', event => {

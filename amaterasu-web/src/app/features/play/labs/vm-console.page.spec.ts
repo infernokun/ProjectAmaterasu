@@ -22,6 +22,7 @@ class FakeRfb extends EventTarget {
   background = '';
   readonly disconnect = jasmine.createSpy('disconnect');
   readonly sendCtrlAltDel = jasmine.createSpy('sendCtrlAltDel');
+  readonly sendKey = jasmine.createSpy('sendKey');
   readonly focus = jasmine.createSpy('focus');
 
   constructor(readonly target: HTMLElement, readonly channel: WebSocket, readonly options: RfbOptions) {
@@ -103,6 +104,25 @@ describe('VmConsolePage', () => {
     expect(text()).toContain('Connected');
     expect(text()).toContain('Send Ctrl+Alt+Del');
     expect(text()).not.toContain('Connecting to kali');
+  });
+
+  it('types pasted text into the VM and offers what the VM copied', async () => {
+    render(tracker());
+    await settle();
+    FakeRfb.last!.dispatchEvent(new Event('connect'));
+    fixture.detectChanges();
+    (Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[])
+      .find(button => button.textContent?.includes('Paste text'))!.click();
+    fixture.detectChanges();
+    const box = fixture.nativeElement.querySelector('#paste-in') as HTMLTextAreaElement;
+    box.value = 'id';
+    (fixture.nativeElement.querySelector('#paste-box') as HTMLFormElement).requestSubmit();
+    expect(FakeRfb.last!.sendKey.calls.allArgs()).toEqual([[0x69, null], [0x64, null]]);
+    expect(box.value).toBe('');
+
+    FakeRfb.last!.dispatchEvent(new CustomEvent('clipboard', { detail: { text: 'FLAG{from-the-vm}' } }));
+    fixture.detectChanges();
+    expect(text()).toContain('Copied in the VM:FLAG{from-the-vm}');
   });
 
   it('shows why the console dropped and offers to reconnect', async () => {
