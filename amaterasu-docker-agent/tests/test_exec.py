@@ -18,7 +18,8 @@ from agent.server import create_app
 TOKEN = "exec-token"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
-# exec puts its terminal in raw mode, as the docker CLI does, and never reads it: a process stuck behind a full pipe
+# exec puts its terminal in raw mode, as the docker CLI does, says so, and never reads it: a process stuck behind a
+# full pipe. Until raw mode the line discipline is canonical and discards what overflows instead of blocking
 FAKE_DOCKER = textwrap.dedent("""\
     #!/usr/bin/env python3
     import sys, time, tty
@@ -37,6 +38,8 @@ FAKE_DOCKER = textwrap.dedent("""\
             sys.stdout.flush()
             sys.exit(3)
         tty.setraw(0)
+        sys.stdout.write("ready\\n")
+        sys.stdout.flush()
         time.sleep(60)
 """)
 
@@ -54,9 +57,11 @@ class StalledTerminalTest(unittest.IsolatedAsyncioTestCase):
         env = mock.patch.dict(os.environ, {"PATH": bin_dir + os.pathsep + os.environ["PATH"]})
         env.start()
         self.addCleanup(env.stop)
-        stall = mock.patch.object(terminal, "STALL", 4)
-        stall.start()
-        self.addCleanup(stall.stop)
+        # Small limits, so the test does not depend on how much the kernel buffers
+        for name, value in (("HIGH", 1024), ("MAX_PENDING", 64 * 1024), ("STALL", 1)):
+            patcher = mock.patch.object(terminal, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         config = Config(data_dir=root, config_dir=root)
         app = create_app(config, TOKEN)
         os.makedirs(os.path.join(config.labs_dir, "p1"))
@@ -71,24 +76,42 @@ class StalledTerminalTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_terminal_that_takes_no_input_cannot_stall_health_and_is_closed(self):
         ws = await self.client.ws_connect("/v1/labs/p1/exec?service=web", headers=AUTH)
-        chunk = b"x" * 16384
-        for _ in range(16):
-            await ws.send_bytes(chunk)
-        await asyncio.sleep(0.5)
-
-        started = time.monotonic()
-        response = await asyncio.wait_for(self.client.get("/v1/health", headers=AUTH), 3)
-        self.assertEqual(200, response.status)
-        self.assertEqual("ok", (await response.json())["status"])
-        self.assertLess(time.monotonic() - started, 3)
-
-        message = await asyncio.wait_for(ws.receive(), 10)
-        while message.type == WSMsgType.BINARY:
+        output = b""
+        while b"ready" not in output:
             message = await asyncio.wait_for(ws.receive(), 10)
-        self.assertEqual(WSMsgType.CLOSE, message.type)
-        self.assertEqual(terminal.CLOSE_STALLED, message.data)
-        self.assertIn("stopped taking input", message.extra)
-        await ws.close()
+            self.assertEqual(WSMsgType.BINARY, message.type, message)
+            output += message.data
+
+        async def type_forever():
+            # Until the agent closes: however much the kernel takes, the rest must stall
+            chunk = b"x" * 4096
+            for _ in range(16384):
+                if ws.closed:
+                    return
+                await ws.send_bytes(chunk)
+
+        typing = asyncio.create_task(type_forever())
+        closing = asyncio.create_task(ws.receive())
+        try:
+            deadline = time.monotonic() + 30
+            while not closing.done():
+                self.assertLess(time.monotonic(), deadline, "the stalled terminal was never closed")
+                started = time.monotonic()
+                response = await asyncio.wait_for(self.client.get("/v1/health", headers=AUTH), 2)
+                self.assertEqual(200, response.status)
+                self.assertEqual("ok", (await response.json())["status"])
+                self.assertLess(time.monotonic() - started, 2)
+                await asyncio.wait({closing}, timeout=0.2)
+            message = closing.result()
+            while message.type == WSMsgType.BINARY:
+                message = await asyncio.wait_for(ws.receive(), 10)
+            self.assertEqual(WSMsgType.CLOSE, message.type)
+            self.assertEqual(terminal.CLOSE_STALLED, message.data)
+            self.assertIn("stopped taking input", message.extra)
+        finally:
+            typing.cancel()
+            closing.cancel()
+            await ws.close()
 
     async def test_a_process_that_exits_reports_its_code(self):
         ws = await self.client.ws_connect("/v1/labs/p1/exec?service=web&cmd=echo", headers=AUTH)
