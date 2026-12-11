@@ -50,6 +50,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
+// Server calls only: no transaction of its own, which would hold a database connection for the whole call
+@jakarta.transaction.Transactional(jakarta.transaction.Transactional.TxType.SUPPORTS)
 public class ProxmoxService extends BaseService {
     private static final Duration CLONE_TIMEOUT = Duration.ofMinutes(20);
     private static final Duration TASK_TIMEOUT = Duration.ofMinutes(3);

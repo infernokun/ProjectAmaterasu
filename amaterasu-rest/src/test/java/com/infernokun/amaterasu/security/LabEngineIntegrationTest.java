@@ -37,8 +37,11 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** How copy actions use the database while servers work, and what a restart mid-start leaves. */
-@SpringBootTest
+/**
+ * How copy actions use the database while servers work, and what a restart mid-start leaves. Requests keep no entity
+ * manager open, as in production (application-local.yml), so pooled connections in use show only what lab actions hold.
+ */
+@SpringBootTest(properties = "spring.jpa.open-in-view=false")
 @AutoConfigureMockMvc
 class LabEngineIntegrationTest extends IntegrationSupport {
     @MockitoBean LabActionService labActionService;
@@ -46,8 +49,12 @@ class LabEngineIntegrationTest extends IntegrationSupport {
     @Autowired LabTrackerService labTrackerService;
     @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Autowired com.infernokun.amaterasu.components.LabActionGuard guard;
+    @Autowired javax.sql.DataSource dataSource;
+    @Autowired com.infernokun.amaterasu.services.alt.ProxmoxService.DeployProgress deployProgress;
 
     private final List<String> inTransaction = new CopyOnWriteArrayList<>();
+    /** Pooled connections in use while a server call is in flight. */
+    private final List<Integer> connectionsDuringCalls = new CopyOnWriteArrayList<>();
     /** The stored row while the server works: starting since, and the server's id. */
     private final List<Map<String, Object>> storedWhileStarting = new CopyOnWriteArrayList<>();
     private Lab box;
@@ -82,6 +89,9 @@ class LabEngineIntegrationTest extends IntegrationSupport {
     }
 
     private void noteTransaction(String action) {
+        if (dataSource instanceof com.zaxxer.hikari.HikariDataSource pool && pool.getHikariPoolMXBean() != null) {
+            connectionsDuringCalls.add(pool.getHikariPoolMXBean().getActiveConnections());
+        }
         // A scope without a transaction still binds an entity manager, which holds its connection
         if (TransactionSynchronizationManager.isActualTransactionActive() || TransactionSynchronizationManager.isSynchronizationActive()) {
             StringBuilder where = new StringBuilder(action + " on " + Thread.currentThread().getName() + ":");
@@ -132,6 +142,23 @@ class LabEngineIntegrationTest extends IntegrationSupport {
         assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.STOPPED);
 
         assertThat(inTransaction).isEmpty();
+        // Nothing holds a pooled connection while the servers work
+        assertThat(connectionsDuringCalls).isNotEmpty().containsOnly(0);
+    }
+
+    @Test
+    void whatADeployMakesIsSavedAsItIsMade() {
+        LabTracker tracker = labTrackerRepository.save(LabTracker.builder().labStarted(box).labStatus(LabStatus.NONE)
+                .remoteServer(server).startingSince(Instant.now()).build());
+        tracker.setVms(new ArrayList<>(List.of(ProxmoxVM.builder().vmid(412).name("box").build())));
+        tracker.setBridges(new ArrayList<>(List.of("abr9")));
+
+        deployProgress.recorded(tracker);
+
+        LabTracker stored = labTrackerRepository.findById(tracker.getId()).orElseThrow();
+        assertThat(stored.getVms()).extracting(ProxmoxVM::getVmid).containsExactly(412);
+        assertThat(stored.getBridges()).containsExactly("abr9");
+        assertThat(stored.getStartingSince()).isNotNull();
     }
 
     @Test

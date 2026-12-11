@@ -26,6 +26,8 @@ import static com.infernokun.amaterasu.services.alt.RemoteCommandService.shellQu
 
 /** Docker hosts over SSH: compose files written to the host and docker compose run there. */
 @Service
+// Server calls only: no transaction of its own, which would hold a database connection for the whole call
+@jakarta.transaction.Transactional(jakarta.transaction.Transactional.TxType.SUPPORTS)
 public class DockerService extends BaseService implements DockerHostClient {
     // Prefer the Compose v2 plugin and fall back to the standalone v1 binary
     static final String COMPOSE_FN =
