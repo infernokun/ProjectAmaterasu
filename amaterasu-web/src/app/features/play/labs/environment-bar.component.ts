@@ -19,6 +19,8 @@ import { LabRunComponent } from './lab-run.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
 import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
 import { fitCell } from '../../admin/servers/availability';
+import { RoomPlayStore } from '../rooms/room-play.store';
+import { LabRunBusy, serverBusy } from './manage/lab-run-busy';
 
 type Action = EnvironmentAction;
 
@@ -289,6 +291,8 @@ let nextUid = 0;
                           } @else if (row.copy; as copy) {
                             @if (busy()[copy.target]; as action) {
                               <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabels[action] }}</button>
+                            } @else if (labBusy()) {
+                              <button type="button" class="btn sm" disabled title="Wait until the lab finishes {{ busyLabels[labBusy()!].toLowerCase() }}">{{ busyLabels[labBusy()!] }} lab…</button>
                             } @else if (stranded(copy)) {
                               @if (copy.freshOn) {
                                 <button type="button" class="btn sm primary" (click)="startFresh(copy)"><app-icon name="play" size="sm" />Start fresh on {{ copy.freshOn }}</button>
@@ -402,6 +406,16 @@ export class EnvironmentBarComponent {
   readonly labId = input.required<string>();
   readonly environment = input.required<EnvironmentView>();
   readonly changed = output<EnvironmentView>();
+
+  private readonly lab = inject(RoomPlayStore, { optional: true });
+  private readonly labRunBusy = inject(LabRunBusy);
+  /** The lab's own name for confirms; the environment's when the lab page is not around. */
+  private readonly roomName = computed(() => {
+    const room = this.lab?.overview()?.room;
+    return room?.id === this.labId() ? room.name : this.environment().labName;
+  });
+  /** A lab-wide start, pause or stop runs; copy actions wait for it. */
+  protected readonly labBusy = computed(() => this.labRunBusy.of(this.labId()) ?? serverBusy(this.environment().labRun));
 
   protected readonly waitingNote = WAITING_NOTE;
   protected readonly pausedNote = PAUSED_NOTE;
@@ -657,7 +671,7 @@ export class EnvironmentBarComponent {
   }
 
   private canBulk(copy: EnvironmentCopy, action: BulkAction): boolean {
-    if (this.busy()[copy.target] || this.stranded(copy)) return false;
+    if (this.labBusy() || this.busy()[copy.target] || this.stranded(copy)) return false;
     const status = this.copyStatus(copy);
     switch (action) {
       case 'start': return (status === 'NOT_RUNNING' && !this.environment().cannotStart) || status === 'PAUSED'
@@ -672,7 +686,7 @@ export class EnvironmentBarComponent {
   protected async runBulk(action: BulkAction): Promise<void> {
     const copies = this.selectedRows().map(row => row.copy!).filter(copy => this.canBulk(copy, action));
     if (!copies.length) return;
-    const name = this.environment().labName;
+    const name = this.roomName();
     const n = copies.length;
     const what = `${n} ${n === 1 ? 'copy' : 'copies'}`;
     if (action === 'stop' || action === 'rebuild') {
@@ -731,7 +745,7 @@ export class EnvironmentBarComponent {
   }
 
   protected async stop(copy: EnvironmentCopy): Promise<void> {
-    const name = this.environment().labName;
+    const name = this.roomName();
     const tracker = copy.tracker ? new LabTracker(copy.tracker) : null;
     const lost = copy.target === 'shared' ? 'Everyone working in it loses their progress there.'
       : `${copy.label} loses its progress in this copy.`;

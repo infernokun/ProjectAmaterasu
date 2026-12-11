@@ -1,9 +1,10 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { PlayApiService } from '../data/play-api.service';
-import { EnvironmentView, LabRunView, SecurityOnionStatus } from '../data/play.models';
+import { EnvironmentActionResult, EnvironmentView, LabRunView, SecurityOnionStatus } from '../data/play.models';
+import { LabRunBusy, serverBusy } from './manage/lab-run-busy';
 import { LabRunComponent, datasetRecords } from './lab-run.component';
 
 describe('LabRunComponent', () => {
@@ -103,6 +104,51 @@ describe('LabRunComponent', () => {
     expect(api.stopLab).toHaveBeenCalledTimes(1);
   });
 
+  it("names the lab itself in the Stop confirm when it is given", async () => {
+    render(view({ state: 'RUNNING' }));
+    fixture.componentRef.setInput('roomName', 'CPT185 Day 1');
+    fixture.detectChanges();
+    confirm.open.and.returnValue(of('cancel'));
+    await click('Stop lab');
+    expect(confirm.open.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ title: 'Stop CPT185 Day 1?', typeToConfirm: 'CPT185 Day 1' }));
+  });
+
+  it('holds every run button back while a lab-wide action runs in another view of the lab', () => {
+    render(view({ state: 'RUNNING' }));
+    const busy = TestBed.inject(LabRunBusy);
+    busy.begin('lab1', 'stop');
+    fixture.detectChanges();
+    expect(text(el().querySelector('.state'))).toBe('Stopping…');
+    expect(el().querySelector('.busy-line')).not.toBeNull();
+    expect([...el().querySelectorAll<HTMLButtonElement>('.run-actions button')].every(b => b.disabled)).toBeTrue();
+    busy.end('lab1', 'stop');
+    fixture.detectChanges();
+    expect(text(el().querySelector('.state'))).toBe('Running');
+    expect([...el().querySelectorAll<HTMLButtonElement>('.run-actions button')].some(b => b.disabled)).toBeFalse();
+  });
+
+  it('keeps Start off while the server is still stopping the copies', () => {
+    render(view({ state: 'STOPPED', ...({ busy: 'STOPPING' } as Partial<LabRunView>) }));
+    expect(text(el().querySelector('.state'))).toBe('Stopping…');
+    expect(button('Start lab').disabled).toBeTrue();
+  });
+
+  it('holds the buttons back for the whole request when the stop is slow', async () => {
+    render(view({ state: 'RUNNING' }));
+    const reply = new Subject<EnvironmentActionResult>();
+    api.stopLab.and.returnValue(reply);
+    confirm.open.and.returnValue(of('confirm'));
+    button('Stop lab').click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(TestBed.inject(LabRunBusy).of('lab1')).toBe('stop');
+    expect(button('Pause lab').disabled).toBeTrue();
+    reply.next({ successful: true, message: 'Stopped', environment: null });
+    reply.complete();
+    await fixture.whenStable();
+    expect(TestBed.inject(LabRunBusy).of('lab1')).toBeNull();
+  });
+
   it('does not stop when the dialog is cancelled', async () => {
     render(view({ state: 'RUNNING' }));
     confirm.open.and.returnValue(of('cancel'));
@@ -189,5 +235,16 @@ describe('LabRunComponent', () => {
       expect(datasetRecords(so({ state: 'unloading', records: 200, expectedRecords: 16503 }))).toBe('200 records');
       expect(datasetRecords(so({ records: null }))).toBe('');
     });
+  });
+
+  it('reads the lab-wide action the server says is running', () => {
+    const base = run();
+    expect(serverBusy(base)).toBeNull();
+    expect(serverBusy(null)).toBeNull();
+    expect(serverBusy({ ...base, busy: 'STOPPING' } as LabRunView)).toBe('stop');
+    expect(serverBusy({ ...base, busy: 'pause' } as LabRunView)).toBe('pause');
+    expect(serverBusy({ ...base, busy: 'RESUMING' } as LabRunView)).toBe('start');
+    expect(serverBusy({ ...base, stopping: true } as LabRunView)).toBe('stop');
+    expect(serverBusy({ ...base, busy: null } as LabRunView)).toBeNull();
   });
 });

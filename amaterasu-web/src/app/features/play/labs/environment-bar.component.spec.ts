@@ -464,6 +464,16 @@ describe('EnvironmentBarComponent', () => {
       expect(api.environmentAction.calls.allArgs()).toEqual([['lab1', 'stop', 'team:red'], ['lab1', 'stop', 'player:u1']]);
     });
 
+    it('holds copy actions back while the whole lab is stopping', () => {
+      render({ ...many(), labRun: { state: 'STOPPED', changedAt: null, changedBy: null, autoRun: false, opensAt: null, closesAt: null,
+        pauseStopsAnswers: true, session: null, ...({ busy: 'STOPPING' } as object) } });
+      expect(copyLabels('team:red')).toEqual(['Stopping lab…']);
+      expect(copyButtons('team:red')[0].hasAttribute('disabled')).toBeTrue();
+      el().querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click();
+      fixture.detectChanges();
+      expect(el().querySelectorAll('.bulk .btn').length).toBe(1);
+    });
+
     it('finds a team or player by name once the list is long', () => {
       const env = many();
       env.copies = [...env.copies!, ...Array.from({ length: 6 }, (_, i) =>

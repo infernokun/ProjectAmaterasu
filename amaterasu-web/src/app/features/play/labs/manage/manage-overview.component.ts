@@ -64,7 +64,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
 
         @if (environment()?.labRun) {
           <section class="card run-card" aria-label="Lab run">
-            <app-lab-run [labId]="o.roomId" [environment]="environment()!" (changed)="environmentChanged($event)" />
+            <app-lab-run [labId]="o.roomId" [roomName]="o.roomName" [environment]="environment()!" (changed)="environmentChanged($event)" />
           </section>
         }
 
