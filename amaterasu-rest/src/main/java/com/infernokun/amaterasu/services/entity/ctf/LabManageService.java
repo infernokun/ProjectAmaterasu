@@ -467,7 +467,8 @@ public class LabManageService {
     private Set<String> trackerIds(Room room) {
         Set<String> ids = new HashSet<>();
         labTrackerRepository.findByRoomId(room.getId()).stream().map(LabTracker::getId).forEach(ids::add);
-        labEnvironmentService.copies(room).stream().map(EnvironmentCopy::trackerId).filter(Objects::nonNull).forEach(ids::add);
+        // The copies themselves, without placement: only their ids are wanted
+        labEnvironmentService.trackers(room).stream().map(LabTracker::getId).filter(Objects::nonNull).forEach(ids::add);
         return ids;
     }
 

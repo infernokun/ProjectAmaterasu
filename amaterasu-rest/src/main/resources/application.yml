@@ -15,7 +15,3 @@ spring:
       max-request-size: 55MB
   profiles:
     active: local
-  datasource:
-    hikari:
-      # Lab actions hold no connection while servers work; requests, background starts and the crons share these
-      maximum-pool-size: ${DB_POOL_SIZE:30}

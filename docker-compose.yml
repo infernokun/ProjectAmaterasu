@@ -69,8 +69,6 @@ services:
       DB_USER: "${POSTGRES_USER:-amaterasu}"
       DB_PASS: "${POSTGRES_PASSWORD:-amaterasu}"
       DB_PORT: "${DB_PORT:-5432}"
-      # Database connections the API keeps; Postgres allows 100 by default
-      DB_POOL_SIZE: "${DB_POOL_SIZE:-30}"
       REDIS_HOST: "${REDIS_HOST:-amaterasu-redis}"
       REDIS_PASSWORD: "${REDIS_PASSWORD:-amaterasu}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env, for example: openssl rand -base64 32}"
