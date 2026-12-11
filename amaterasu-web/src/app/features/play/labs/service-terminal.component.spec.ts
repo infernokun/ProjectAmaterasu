@@ -95,6 +95,21 @@ describe('ServiceTerminalComponent', () => {
     expect(terminal.text()).toContain('player@bastion:~$ ');
   });
 
+  it('keeps the shell when a live update brings a new object for the same copy', async () => {
+    await render();
+    socket.open();
+    fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker, extensionsUsed: 1 }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(consoles.openTerminal).toHaveBeenCalledTimes(1);
+    expect(el().textContent).toContain('Connected');
+
+    fixture.componentRef.setInput('tracker', new LabTracker({ ...tracker, id: 'lt2' }));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(consoles.openTerminal).toHaveBeenCalledWith('lt2', 'bastion');
+  });
+
   it('says the shell exited when the agent reports it', async () => {
     await render();
     socket.open();

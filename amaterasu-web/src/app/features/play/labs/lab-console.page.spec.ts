@@ -192,6 +192,19 @@ describe('LabConsolePage Docker bastion and terminals', () => {
     expect(el().querySelector('[aria-label="Services to open a terminal in"]')).toBeNull();
   });
 
+  it('keeps the terminal open across a tab switch', () => {
+    render(copy(agentHost), false);
+    buttons('Terminal')[0].click();
+    fixture.detectChanges();
+    (el().querySelector('[role="tab"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el().querySelector('app-service-terminal')!.closest('[hidden]')).not.toBeNull();
+    tab('Terminal')!.click();
+    fixture.detectChanges();
+    expect(el().querySelector('app-service-terminal')!.closest('[hidden]')).toBeNull();
+    expect(consoles.openTerminal).toHaveBeenCalledTimes(1);
+  });
+
   it('lets those who run the lab pick any running service', () => {
     render(copy(agentHost), true);
     expect(buttons('Terminal').length).toBe(2);

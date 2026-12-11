@@ -108,6 +108,8 @@ export class ServiceTerminalComponent {
   protected readonly look = computed(() => LOOK[this.state()]);
 
   private readonly screen = viewChild<ElementRef<HTMLDivElement>>('screen');
+  // Live updates hand in a new tracker object for the same copy; only a new id opens a new shell
+  private readonly trackerId = computed(() => this.tracker().id);
   private terminal: Xterm | null = null;
   private fitter: XtermFit | null = null;
   private socket: WebSocket | null = null;
@@ -116,7 +118,7 @@ export class ServiceTerminalComponent {
 
   constructor() {
     effect(() => {
-      const id = this.tracker().id;
+      const id = this.trackerId();
       const service = this.service();
       if (id) untracked(() => this.connect(id, service));
     });
@@ -215,7 +217,10 @@ export class ServiceTerminalComponent {
     this.fitter = fit;
     fit.fit();
     if (typeof ResizeObserver !== 'undefined') {
-      this.resizeObserver = new ResizeObserver(() => this.fitter?.fit());
+      // Hidden while another tab shows; fit again once it has a size
+      this.resizeObserver = new ResizeObserver(() => {
+        if (host.clientWidth && host.clientHeight) this.fitter?.fit();
+      });
       this.resizeObserver.observe(host);
     }
     return terminal;

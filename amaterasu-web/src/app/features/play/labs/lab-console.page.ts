@@ -121,6 +121,8 @@ export class LabConsolePage {
     return bastion && running.includes(bastion) ? [bastion] : [];
   });
   protected readonly terminalService = signal<string | null>(null);
+  /** The terminal stays open once shown, hidden while another tab is. */
+  protected readonly terminalKept = signal(false);
   /** The service the terminal tab shows: the one picked, else the bastion, else the first. */
   protected readonly terminalTarget = computed(() => {
     const services = this.terminalServices();
@@ -156,6 +158,9 @@ export class LabConsolePage {
     effect(() => {
       const labId = this.tracker()?.labStarted?.id;
       if (labId) untracked(() => this.loadChallenges(labId));
+    });
+    effect(() => {
+      if (this.tab() === 'terminal') untracked(() => this.terminalKept.set(true));
     });
     effect(() => {
       if (this.tab() === 'activity' && this.session.isAdmin()) {

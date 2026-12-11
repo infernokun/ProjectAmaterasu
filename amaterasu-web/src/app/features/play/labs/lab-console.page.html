@@ -171,7 +171,6 @@
             @if (showAccess() && target === t.dockerBastion?.name) {
               <p class="small dim">The same shell you get over SSH, in the browser. Copy files in and out over SSH.</p>
             }
-            <app-service-terminal [tracker]="t" [service]="target" />
           } @else {
             <div class="card"><app-empty-state icon="terminal" title="No terminal right now" message="Terminals open once the lab is running." /></div>
           }
@@ -201,6 +200,12 @@
             }
           </div>
         }
+      }
+      <!-- Kept open while other tabs show, so the shell survives a tab switch -->
+      @if (terminalKept() && terminalTarget(); as target) {
+        <div [hidden]="tab() !== 'terminal'">
+          <app-service-terminal [tracker]="t" [service]="target" />
+        </div>
       }
     </div>
 
