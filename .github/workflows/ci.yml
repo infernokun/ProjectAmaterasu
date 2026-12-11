@@ -85,6 +85,9 @@ jobs:
         run: python amaterasu-proxmox/main.py
       - name: Proxmox mock self-test
         run: python amaterasu-proxmox/mock/selftest.py
+      - name: Proxmox CLI tests
+        working-directory: amaterasu-proxmox
+        run: python -m unittest discover -s tests -t . -v
       # The integration test runs against the runner's Docker daemon with this image
       - name: Docker agent tests
         working-directory: amaterasu-docker-agent
