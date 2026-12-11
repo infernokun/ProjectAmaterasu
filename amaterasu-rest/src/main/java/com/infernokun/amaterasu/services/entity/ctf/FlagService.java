@@ -16,6 +16,8 @@ import com.infernokun.amaterasu.repositories.ctf.FlagRepository;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.UserService;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.modelmapper.ModelMapper;
@@ -50,6 +52,7 @@ public class FlagService {
     private final CurrentUser currentUser;
     private final TeamResolver teamResolver;
     private final AnswerThrottle answerThrottle;
+    private final EntityManager entityManager;
 
     public Flag saveFlag(Flag flag) {
         return this.flagRepository.save(flag);
@@ -82,6 +85,12 @@ public class FlagService {
         return FlagMatcher.accepts(flag, submitted, surroundTag);
     }
 
+    /** Longest answer kept; longer ones are refused. */
+    static final int MAX_FLAG = 1000;
+    /** Runs that keep their code and output; older ones keep only their verdict and a short message. */
+    static final int KEEP_RUN_OUTPUT = 5;
+    static final int OLD_RUN_MESSAGE = 200;
+
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm 'UTC'", Locale.ENGLISH)
             .withZone(ZoneOffset.UTC);
 
@@ -98,6 +107,9 @@ public class FlagService {
      */
     @Transactional
     public CTFEntityAnswerResponse submit(String userId, CTFEntityAnswerRequest request) {
+        if (request.getFlag() != null && request.getFlag().length() > MAX_FLAG) {
+            throw new IllegalArgumentException("Answers can be up to " + MAX_FLAG + " characters");
+        }
         Answering answering = prepare(userId, request);
         if (answering.ctfEntity().runsInLab()) {
             throw new IllegalArgumentException("This question is answered by running it in your environment, not with a flag");
@@ -240,6 +252,7 @@ public class FlagService {
         ctfEntityAnswerRequest.setMessage(run != null ? run.message() : null);
         ctfEntityAnswerRequest.setOutput(run != null ? run.output() : null);
         ctfEntityAnswer.getAnswers().add(ctfEntityAnswerRequest);
+        forgetOldRunOutput(ctfEntityAnswer.getAnswers());
         ctfEntityAnswer.getAttemptTimes().add(LocalDateTime.now());
         ctfEntityAnswer.setAttempts(ctfEntityAnswer.getAttempts() + 1);
 
@@ -249,7 +262,9 @@ public class FlagService {
         }
 
         // Update points only if answer is correct and not already solved
-        if (correct && !ctfEntityAnswer.getCorrect()) { // First correct attempt
+        boolean scored = correct && !ctfEntityAnswer.getCorrect();
+        if (scored) { // First correct attempt
+            requireNoTeammateSolve(room, ctfEntity, roomUser, user);
             Integer newPoints = roomUser.getPoints() + ctfEntity.getPoints();
             roomUser.updatePoints(newPoints, "answered correctly");
             ctfEntityAnswer.setScore(ctfEntity.getPoints());
@@ -263,7 +278,9 @@ public class FlagService {
             ctfEntityAnswer.setCorrect(true);
         }
         ctfEntityAnswer = ctfAnswerService.saveAnsweredCTFEntity(ctfEntityAnswer);
-        events.publishEvent(new RoomActivityEvent(room.getId()));
+        // A wrong or repeated answer changes no one's points: only staff views and the player's own reload
+        events.publishEvent(scored ? RoomActivityEvent.scored(room.getId(), user.getId())
+                : RoomActivityEvent.attempt(room.getId(), user.getId()));
         events.publishEvent(new AnswerSubmittedEvent(room.getId(), user.getId()));
 
         // Build response
@@ -283,6 +300,45 @@ public class FlagService {
                 .build());
 
         return response;
+    }
+
+    /**
+     * With shared solves, teammates answering the same question at once must not both score: the team's row is
+     * locked and the check made again, so the later one waits and then sees the earlier one's solve.
+     */
+    private void requireNoTeammateSolve(Room room, CTFEntity ctfEntity, RoomUser roomUser, User user) {
+        if (room.effectiveTeamCredit() != TeamCredit.SHARED_SOLVES) {
+            return;
+        }
+        Team team = teamResolver.teamOf(room, user);
+        if (team == null || team.getId() == null) {
+            return;
+        }
+        entityManager.find(Team.class, team.getId(), LockModeType.PESSIMISTIC_WRITE);
+        ctfAnswerService.solvedByTeammate(roomUser, ctfEntity).ifPresent(answer -> {
+            throw new IllegalStateException(answer.username() + " already solved this for your team");
+        });
+    }
+
+    /**
+     * Keeps code and output on the latest {@link #KEEP_RUN_OUTPUT} runs only, so a player who runs a question many
+     * times does not grow its record without end. The player's last code is kept apart, as their draft.
+     */
+    static void forgetOldRunOutput(List<CTFEntityAnswerRequest> attempts) {
+        int kept = 0;
+        for (int i = attempts.size() - 1; i >= 0; i--) {
+            CTFEntityAnswerRequest attempt = attempts.get(i);
+            if (attempt == null || (attempt.getCode() == null && attempt.getOutput() == null)) {
+                continue;
+            }
+            if (++kept > KEEP_RUN_OUTPUT) {
+                attempt.setCode(null);
+                attempt.setOutput(null);
+                if (attempt.getMessage() != null && attempt.getMessage().length() > OLD_RUN_MESSAGE) {
+                    attempt.setMessage(attempt.getMessage().substring(0, OLD_RUN_MESSAGE));
+                }
+            }
+        }
     }
 
     public List<Flag> getFlagsByCtfEntityId(String ctfEntityId) {
