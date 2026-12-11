@@ -25,6 +25,13 @@ PORT = int(os.getenv("MOCK_PORT", "8006"))
 TASK_MS = int(os.getenv("MOCK_TASK_MS", "3000"))
 # How long after a start the guest agent of a clone takes to answer
 AGENT_MS = int(os.getenv("MOCK_AGENT_MS", "8000"))
+# Faults to reproduce what a busy node does; also set at runtime with POST /mock/faults
+faults = {
+    # The next N clone tasks fail after the POST was accepted; PVE then removes the clone, freeing its id
+    "clone_failures": int(os.getenv("MOCK_CLONE_FAILURES", "0")),
+    # Start tasks log this many warnings and end with "WARNINGS: N" instead of "OK"
+    "start_warnings": int(os.getenv("MOCK_START_WARNINGS", "0")),
+}
 API = "/api2/json"
 dumps = functools.partial(json.dumps, separators=(",", ":"), ensure_ascii=False)
 
@@ -218,7 +225,9 @@ def start_task(request: web.Request, kind: str, task_id, action) -> str:
     def finish():
         exitstatus = "OK"
         try:
-            action()
+            warnings = action()
+            if isinstance(warnings, int) and warnings > 0:
+                exitstatus = f"WARNINGS: {warnings}"
         except Exception as e:  # noqa: BLE001 - a failing action is the task's exit status
             exitstatus = str(e)
         tasks[upid] = {**tasks[upid], "status": "stopped", "exitstatus": exitstatus}
@@ -442,7 +451,25 @@ async def clone_vm(request):
     if source["vmid"] in secrets:
         secrets[newid] = secrets[source["vmid"]]
 
-    return ok(start_task(request, "qmclone", source["vmid"], lambda: clone.pop("lock", None)))
+    fail = faults["clone_failures"] > 0
+    if fail:
+        faults["clone_failures"] -= 1
+
+    def finish_clone():
+        if fail:
+            forget(newid)
+            raise RuntimeError(f"clone failed: storage 'local-lvm' has no space left for VM {newid}")
+        clone.pop("lock", None)
+
+    return ok(start_task(request, "qmclone", source["vmid"], finish_clone))
+
+
+def forget(vmid: int):
+    """Removes a VM and everything kept about it, as a destroy or a failed clone does."""
+    vms.pop(vmid, None)
+    configs.pop(vmid, None)
+    for state in (secrets, images, world.overlays):
+        state.pop(vmid, None)
 
 
 def start(vm: dict):
@@ -452,6 +479,7 @@ def start(vm: dict):
             raise RuntimeError(f"bridge '{bridge}' does not exist")
     vm.update(status="running", cpu=round(random.uniform(0.01, 0.08), 4), mem=int(vm["maxmem"] * 0.35))
     started_at[vm["vmid"]] = now_ms()
+    return faults["start_warnings"]
 
 
 def stop(vm: dict):
@@ -513,13 +541,7 @@ async def destroy_vm(request):
         raise ApiError(500, f"VM {vm['vmid']} is running - destroy failed")
     vm["lock"] = "destroyed"
 
-    def finish():
-        vms.pop(vm["vmid"], None)
-        configs.pop(vm["vmid"], None)
-        for state in (secrets, images, world.overlays):
-            state.pop(vm["vmid"], None)
-
-    return ok(start_task(request, "qmdestroy", vm["vmid"], finish))
+    return ok(start_task(request, "qmdestroy", vm["vmid"], lambda: forget(vm["vmid"])))
 
 
 @routes.post(API + "/nodes/{node}/qemu/{vmid}/vncproxy")
@@ -616,6 +638,16 @@ async def apply_networks(request):
         networks = [{**n, "active": 1, "exists": 1} for n in pending_networks]
         pending_networks = None
     return ok(start_task(request, "srvreload", "networking", lambda: None))
+
+
+@routes.post("/mock/faults")
+async def set_faults(request):
+    """Not part of PVE: switches the faults above on or off, e.g. {"clone_failures": 1}. Answers with all of them."""
+    for key, value in (await body(request)).items():
+        if key not in faults:
+            raise ApiError(400, f"unknown fault '{key}'")
+        faults[key] = max(0, int(value))
+    return ok(faults)
 
 
 @routes.get("/")

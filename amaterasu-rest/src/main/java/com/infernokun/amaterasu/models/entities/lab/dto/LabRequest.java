@@ -20,6 +20,8 @@ public class LabRequest {
     private CopyLifetime copyLifetime;
     /** The Security Onion dataset; left out keeps it, blank removes it. */
     private String securityOnionDataset;
+    /** Players may open VM consoles on the shared copy; left out keeps the setting. */
+    private Boolean sharedConsolesForPlayers;
 
     /** How long copies run: the lifetime, the idle pause, and Extend's step and limit. */
     public record CopyLifetime(Integer lifetimeMinutes, Integer idlePauseMinutes, Integer extendMinutes,

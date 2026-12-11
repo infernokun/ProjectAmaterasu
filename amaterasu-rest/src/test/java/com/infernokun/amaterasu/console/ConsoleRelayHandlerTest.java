@@ -121,8 +121,40 @@ class ConsoleRelayHandlerTest {
         WebSocketSession alice = browser("alice", sessions.issue("alice", "server-1", 101, ticket, "copy-1"));
         relay.afterConnectionEstablished(alice);
 
-        relay.handleBinaryMessage(alice, new BinaryMessage(new byte[]{1, 2}));
+        // A key press, then a mouse move
+        relay.handleBinaryMessage(alice, new BinaryMessage(new byte[]{4, 1, 0, 0, 0, 0, 0, 0x61}));
+        relay.handleBinaryMessage(alice, new BinaryMessage(new byte[]{5, 0, 0, 10, 0, 20}));
 
-        assertThat(touched).containsExactly("copy-1");
+        assertThat(touched).containsExactly("copy-1", "copy-1");
+    }
+
+    @Test
+    void screenUpdateRequestsAreNotActivity() throws Exception {
+        List<String> touched = new java.util.ArrayList<>();
+        RemoteServerService servers = mock(RemoteServerService.class);
+        when(servers.findServerById("server-1")).thenReturn(server);
+        ConsoleRelayHandler relay = new ConsoleRelayHandler(sessions, servers, connector, touched::add);
+        when(connector.connect(eq(server), eq(101), eq(ticket), any())).thenReturn(new CompletableFuture<>());
+        WebSocketSession alice = browser("alice", sessions.issue("alice", "server-1", 101, ticket, "copy-1"));
+        relay.afterConnectionEstablished(alice);
+
+        // FramebufferUpdateRequest, as noVNC sends after each update of a blinking cursor
+        for (int i = 0; i < 50; i++) {
+            relay.handleBinaryMessage(alice, new BinaryMessage(new byte[]{3, 1, 0, 0, 0, 0, 2, (byte) 0xd0, 1, (byte) 0x90}));
+        }
+
+        assertThat(touched).isEmpty();
+    }
+
+    @Test
+    void inputIsKeysPointerPasteAndQemuKeys() {
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{4})).isTrue();
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{5})).isTrue();
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{6})).isTrue();
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{(byte) 255, 0})).isTrue();
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{0})).isFalse();
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{2})).isFalse();
+        assertThat(ConsoleRelayHandler.isInput(new byte[]{3})).isFalse();
+        assertThat(ConsoleRelayHandler.isInput(new byte[0])).isFalse();
     }
 }

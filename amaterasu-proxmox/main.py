@@ -95,32 +95,34 @@ def get_vm(vmid):
     return None
 
 
-def get_vmids_with_short_uptime_and_high_vmid(
-    uptime_threshold_hours=10, vmid_threshold=120
-):
-    """
-    Returns a list of VMIDs where the uptime is less than the specified threshold
-    AND the VMID is greater than the specified threshold.
-    """
-    try:
-        data = get_vms()
-        if data and "data" in data:
-            vmids = []
-            for vm in data["data"]:
-                if "uptime" in vm and "vmid" in vm:
-                    uptime_seconds = vm["uptime"]
-                    uptime_hours = uptime_seconds / 3600  # Convert seconds to hours
-                    vmid = vm["vmid"]
+# A lab copy's clones carry this line in their description, naming the copy they belong to
+COPY_MARK = "amaterasu-copy:"
 
-                    if uptime_hours < uptime_threshold_hours and vmid > vmid_threshold:
-                        vmids.append(vmid)
-            return vmids
-        else:
-            print("Error: No 'data' found in the API response, or response is empty.")
-            return []
-    except requests.exceptions.RequestException as e:
-        print(f"Error during API request: {e}")
-        return []
+
+def is_lab_copy(config: dict) -> bool:
+    description = str((config or {}).get("description") or "")
+    return any(line.strip().startswith(COPY_MARK) for line in description.splitlines())
+
+
+def quick_delete_targets(vms: list, configs: dict, ids=None, lab_copies=False):
+    """The VMs --quick-delete may stop and delete, and the ids it refuses with the reason.
+
+    Templates are never chosen. Either exactly the ids asked for, or (with lab_copies) every VM whose
+    config marks it as a lab copy's clone; configs maps vmid to that VM's config."""
+    by_id = {vm["vmid"]: vm for vm in vms}
+    targets, refused = [], []
+    if ids:
+        for vmid in ids:
+            vm = by_id.get(vmid)
+            if vm is None:
+                refused.append((vmid, "no such VM"))
+            elif vm.get("template"):
+                refused.append((vmid, "a template"))
+            else:
+                targets.append(vm)
+    elif lab_copies:
+        targets = [vm for vm in vms if not vm.get("template") and is_lab_copy(configs.get(vm["vmid"]))]
+    return targets, refused
 
 
 def get_vm_config(vmid: int):
@@ -187,36 +189,58 @@ def quick_delete(x):
         delete_vm(y)
 
 
+def parse_ids(text: str) -> list:
+    return [int(part) for part in text.replace(" ", ",").split(",") if part.strip()]
+
+
 if __name__ == "__main__":
-    # quick_delete stops and deletes every VM matching the uptime/vmid heuristic,
-    # so it only runs behind an explicit flag and a confirmation prompt.
+    # quick_delete stops and deletes VMs, so it only runs on an explicit list or on marked lab copies,
+    # never on templates, and asks first
     import argparse
 
     parser = argparse.ArgumentParser(description="Proxmox lab helper (experimental)")
     parser.add_argument(
         "--quick-delete",
         action="store_true",
-        help="Stop and DELETE all VMs with short uptime and high vmid (DESTRUCTIVE).",
+        help="Stop and DELETE the VMs chosen with --ids or --lab-copies (DESTRUCTIVE). Templates are never touched.",
+    )
+    parser.add_argument("--ids", type=parse_ids, help="With --quick-delete: these VM ids, e.g. 105,106")
+    parser.add_argument(
+        "--lab-copies",
+        action="store_true",
+        help="With --quick-delete: every VM Amaterasu cloned for a lab copy (its description has the copy mark)",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="With --quick-delete, only print the vmids that would be deleted.",
+        help="With --quick-delete, only print the VMs that would be deleted.",
     )
     args = parser.parse_args()
 
     if args.quick_delete:
-        targets = get_vmids_with_short_uptime_and_high_vmid()
-        print(f"Matched vmids: {targets}")
-        if args.dry_run:
+        if bool(args.ids) == bool(args.lab_copies):
+            parser.error("--quick-delete needs either --ids or --lab-copies")
+        vms = get_vms()["data"]
+        configs = {}
+        if args.lab_copies:
+            for vm in vms:
+                if not vm.get("template"):
+                    configs[vm["vmid"]] = (get_vm_config(vm["vmid"]) or {}).get("data") or {}
+        targets, refused = quick_delete_targets(vms, configs, ids=args.ids, lab_copies=args.lab_copies)
+        for vmid, reason in refused:
+            print(f"Skipping {vmid}: {reason}")
+        for vm in targets:
+            print(f"  {vm['vmid']:>6}  {vm.get('status', '?'):<8}  {vm.get('name', '')}")
+        ids = [vm["vmid"] for vm in targets]
+        if not ids:
+            print("No VMs to delete.")
+        elif args.dry_run:
             print("Dry run: no VMs were stopped or deleted.")
         else:
-            confirm = input(
-                f"About to STOP and DELETE {len(targets)} VM(s): {targets}. Type 'yes' to proceed: "
-            )
+            confirm = input(f"About to STOP and DELETE {len(ids)} VM(s): {ids}. Type 'yes' to proceed: ")
             if confirm.strip().lower() == "yes":
-                quick_delete(targets)
+                quick_delete(ids)
             else:
                 print("Aborted.")
     else:
-        print("Nothing to do. Pass --quick-delete (optionally with --dry-run) to act.")
+        print("Nothing to do. Pass --quick-delete with --ids or --lab-copies (optionally with --dry-run) to act.")

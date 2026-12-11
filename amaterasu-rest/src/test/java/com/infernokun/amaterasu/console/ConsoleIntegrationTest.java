@@ -3,6 +3,8 @@ package com.infernokun.amaterasu.console;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.User;
+import com.infernokun.amaterasu.models.entities.ctf.Room;
+import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
@@ -12,6 +14,7 @@ import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVncTicket;
+import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
@@ -51,6 +54,7 @@ class ConsoleIntegrationTest extends ApiTestSupport {
     @Autowired private LabRepository labRepository;
     @Autowired private LabTrackerRepository labTrackerRepository;
     @Autowired private RemoteServerRepository remoteServerRepository;
+    @Autowired private RoomRepository roomRepository;
 
     private User redMember;
     private User blueMember;
@@ -78,6 +82,7 @@ class ConsoleIntegrationTest extends ApiTestSupport {
         composeLab = labTrackerRepository.save(LabTracker.builder().labStarted(web).labOwner(red).labStatus(LabStatus.ACTIVE)
                 .remoteServer(dock).build());
         when(proxmoxService.createVncProxy(any(), anyInt())).thenReturn(ticket);
+        when(proxmoxService.isOwnVm(any(), any(), anyInt())).thenReturn(true);
     }
 
     private static ProxmoxVM vm(int vmid, String name, String status) {
@@ -139,6 +144,41 @@ class ConsoleIntegrationTest extends ApiTestSupport {
         labTrackerRepository.save(composeLab);
         postAs(url(composeLab, 101), token(redMember), Map.of()).andExpect(status().isConflict());
         verify(proxmoxService, never()).createVncProxy(any(), anyInt());
+    }
+
+    @Test
+    void anIdProxmoxGaveToAnotherVmOpensNoConsole() throws Exception {
+        when(proxmoxService.isOwnVm(any(), any(), eq(101))).thenReturn(false);
+        JsonNode body = objectMapper.readTree(postAs(url(vmLab, 101), token(redMember), Map.of())
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString());
+        assertThat(body.get("message").asText()).isEqualTo("kali is no longer part of this lab. Ask staff to rebuild it.");
+        verify(proxmoxService, never()).createVncProxy(any(), anyInt());
+    }
+
+    private LabTracker sharedCopy(Boolean playersMayOpen, User facilitator) {
+        Lab hunt = labRepository.save(Lab.builder().name("Linux Box Hunt").labType(LabType.VIRTUAL_MACHINE).ready(true)
+                .sharedConsolesForPlayers(playersMayOpen).build());
+        Room room = roomRepository.save(Room.builder().name(unique("lab")).environment(hunt)
+                .environmentMode(EnvironmentMode.SHARED).facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+        return labTrackerRepository.save(LabTracker.builder().labStarted(hunt).roomId(room.getId())
+                .labStatus(LabStatus.ACTIVE).remoteServer(node)
+                .vms(new ArrayList<>(List.of(vm(201, "box", "running")))).build());
+    }
+
+    @Test
+    void onASharedCopyTheConsoleIsForStaffUnlessTheEnvironmentLetsPlayers() throws Exception {
+        User facilitator = user(Role.FACILITATOR, null);
+        LabTracker shared = sharedCopy(null, facilitator);
+
+        JsonNode refused = objectMapper.readTree(postAs(url(shared, 201), token(redMember), Map.of())
+                .andExpect(status().isForbidden()).andReturn().getResponse().getContentAsString());
+        assertThat(refused.get("message").asText()).isEqualTo(ConsoleController.SHARED_CONSOLE_STAFF_ONLY);
+        verify(proxmoxService, never()).createVncProxy(any(), anyInt());
+        postAs(url(shared, 201), token(facilitator), Map.of()).andExpect(status().isOk());
+        postAs(url(shared, 201), adminToken(), Map.of()).andExpect(status().isOk());
+
+        LabTracker open = sharedCopy(true, facilitator);
+        postAs(url(open, 201), token(blueMember), Map.of()).andExpect(status().isOk());
     }
 
     @Test

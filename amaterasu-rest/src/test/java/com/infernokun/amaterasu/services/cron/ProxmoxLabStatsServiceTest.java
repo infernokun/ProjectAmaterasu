@@ -104,7 +104,44 @@ class ProxmoxLabStatsServiceTest {
 
         stats.updateActiveProxmoxLabStats();
 
-        verify(trackers).updateVmsIfStatus(eq(tracker), argThat(vms -> vms.size() == 2), eq(LabStatus.DEGRADED), eq(LabStatus.ACTIVE));
+        // The gone id is dropped: PVE hands it to the next clone, which a later stop must not touch
+        verify(trackers).updateVmsIfStatus(eq(tracker), argThat(vms -> vms.size() == 1 && vms.get(0).getVmid() == 105),
+                eq(LabStatus.DEGRADED), eq(LabStatus.ACTIVE));
+    }
+
+    @Test
+    void anIdNowHeldByAnotherCopysVmIsDroppedAndDegradesTheLab() {
+        tracker.setVms(new ArrayList<>(List.of(ProxmoxVM.builder().vmid(105).name("Red-Fox-Pivot-target").status("running").build(),
+                ProxmoxVM.builder().vmid(106).name("Red-Fox-Pivot-kali").status("running").build())));
+        node.expect(requestTo(NODE + "/qemu/105/status/current")).andRespond(withSuccess(
+                "{\"data\":{\"vmid\":105,\"name\":\"Red-Fox-Pivot-target\",\"status\":\"running\"}}", MediaType.APPLICATION_JSON));
+        node.expect(requestTo(NODE + "/qemu/106/status/current")).andRespond(withSuccess(
+                "{\"data\":{\"vmid\":106,\"name\":\"Blue-Pivot-kali\",\"status\":\"running\"}}", MediaType.APPLICATION_JSON));
+        // Only the VM whose name changed is checked against its mark
+        node.expect(requestTo(NODE + "/qemu/106/config")).andRespond(withSuccess(
+                "{\"data\":{\"name\":\"Blue-Pivot-kali\",\"description\":\"Pivot for Blue\\namaterasu-copy: lt2\"}}",
+                MediaType.APPLICATION_JSON));
+
+        stats.updateActiveProxmoxLabStats();
+
+        node.verify();
+        verify(trackers).updateVmsIfStatus(eq(tracker), argThat(vms -> vms.size() == 1 && vms.get(0).getVmid() == 105),
+                eq(LabStatus.DEGRADED), eq(LabStatus.ACTIVE));
+    }
+
+    @Test
+    void aRenamedVmThatIsStillTheCopysStays() {
+        tracker.setVms(new ArrayList<>(List.of(ProxmoxVM.builder().vmid(105).name("Red-Fox-Pivot-target").status("running").build())));
+        node.expect(requestTo(NODE + "/qemu/105/status/current")).andRespond(withSuccess(
+                "{\"data\":{\"vmid\":105,\"name\":\"target-renamed\",\"status\":\"running\"}}", MediaType.APPLICATION_JSON));
+        node.expect(requestTo(NODE + "/qemu/105/config")).andRespond(withSuccess(
+                "{\"data\":{\"name\":\"target-renamed\",\"description\":\"Pivot for Red Fox\\namaterasu-copy: lt1\\n\"}}",
+                MediaType.APPLICATION_JSON));
+
+        stats.updateActiveProxmoxLabStats();
+
+        node.verify();
+        verify(trackers).updateVmsIfStatus(eq(tracker), argThat(vms -> vms.size() == 1), eq(LabStatus.ACTIVE), eq(LabStatus.ACTIVE));
     }
 
     private static final String AGENT_INTERFACES = "{\"data\":{\"result\":["
