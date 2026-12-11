@@ -16,8 +16,9 @@ TIMEOUT = 30
 MAX_OUTPUT = 4096
 MAX_LINES = 20
 PER_COPY = 4
-MAX_WAITING = 16
-WAIT = 60
+# A Join burst on a shared copy queues here rather than failing; only past this many waiting, or WAIT s, is it busy
+MAX_WAITING = 256
+WAIT = 90
 
 
 def _name(body, key, required):
@@ -66,7 +67,8 @@ def _tail(text):
 
 
 class Accounts:
-    """At most PER_COPY account calls run at once in a copy; like checks, they never take the copy's lock."""
+    """At most PER_COPY account calls run at once in a copy, the rest wait their turn in order; like checks, they
+    never take the copy's lock."""
 
     def __init__(self, labs):
         self.labs = labs
