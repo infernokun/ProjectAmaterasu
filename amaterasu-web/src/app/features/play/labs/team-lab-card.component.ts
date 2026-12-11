@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
+import { RoomsStore } from '../../../core/stores/rooms.store';
 import { SessionStore } from '../../../core/stores/session.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { labStateMeta } from '../../../shared/lab-status';
@@ -9,6 +10,7 @@ import { MonoIdComponent } from '../../../shared/ui/mono-id.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { LabAccessComponent } from './lab-access.component';
 import { LabActionsService } from './lab-actions.service';
+import { LabLink, labConsoleLink, labDetailsLink } from './lab-address';
 import {
   LifeStep, allowedActions, bastionOf, changedAgo, failedServices, isRunningState, isVm, labActions, labDetail, labTypeLabel, lifeStep, mayOpenConsole, plainTypeLabel, serviceName, shortId, stopWarning, toneOf,
 } from './lab-view';
@@ -31,8 +33,19 @@ export class TeamLabCardComponent {
   private readonly store = inject(LabTrackersStore);
   private readonly actions = inject(LabActionsService);
   protected readonly session = inject(SessionStore);
+  private readonly rooms = inject(RoomsStore);
 
   readonly tracker = input.required<LabTracker>();
+
+  /** A shared copy belongs to one lab, so it goes by that lab's name and opens inside it. */
+  protected readonly name = computed(() => {
+    const roomId = this.tracker().roomId;
+    return (roomId && this.rooms.byId().get(roomId)?.name) || this.tracker().labStarted?.name;
+  });
+  protected readonly openLink = computed<LabLink>(() => {
+    const { id, roomId } = this.tracker();
+    return roomId ? labDetailsLink(roomId, id) : { commands: ['/environments', id], queryParams: {} };
+  });
 
   protected readonly state = computed(() => this.store.displayState()(this.tracker()));
   protected readonly meta = computed(() => labStateMeta(this.state()));
@@ -63,6 +76,11 @@ export class TeamLabCardComponent {
   protected readonly showAccess = computed(() => isRunningState(this.state()) && !!bastionOf(this.tracker()));
 
   protected readonly confirming = signal(false);
+
+  protected consoleLink(vmid: number): LabLink {
+    const { id, roomId } = this.tracker();
+    return roomId ? labConsoleLink(roomId, vmid, id) : { commands: ['/environments', id, 'console', vmid], queryParams: {} };
+  }
 
   protected stepClass(step: LifeStep): string {
     return this.step() === step ? `life-step now s-${this.tone()}` : 'life-step';

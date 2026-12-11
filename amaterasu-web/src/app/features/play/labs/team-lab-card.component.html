@@ -1,10 +1,10 @@
-<article class="card flush" [attr.aria-label]="tracker().labStarted?.name">
+<article class="card flush" [attr.aria-label]="name()">
   <div class="card-body stack">
     <div class="row head">
       <div class="feed-ico"><app-icon [name]="vm() ? 'monitor' : 'compose'" size="lg" /></div>
       <div class="grow stack tight">
         <div class="row between">
-          <h3 class="h3 name">{{ tracker().labStarted?.name }}</h3>
+          <h3 class="h3 name">{{ name() }}</h3>
           <app-status-badge [state]="state()" />
         </div>
         <div class="small muted row">
@@ -13,6 +13,9 @@
             <app-mono-id [value]="tracker().id!" [text]="shortId()" [copyable]="true" label="lab id" />
           } @else {
             <span>{{ typeLabel() }}</span>
+          }
+          @if (tracker().roomId) {
+            <span aria-hidden="true">·</span><span>Shared with everyone in the lab</span>
           }
           @if (since()) {
             <span aria-hidden="true">·</span><span>{{ since() }}</span>
@@ -42,7 +45,7 @@
       <div class="banner bad" role="alert">
         <app-icon name="alert" />
         <div class="grow stack tight">
-          <strong>Stop {{ tracker().labStarted?.name }}?</strong>
+          <strong>Stop {{ name() }}?</strong>
           <span class="dim">{{ warning() }} Pause instead if your team wants to come back to it.</span>
           <div class="row" style="margin-top: 6px">
             <button type="button" class="btn sm danger solid" (click)="stop()">Stop and destroy</button>
@@ -56,10 +59,11 @@
 
   <div class="card-foot">
     @if (can().canOpen) {
-      <a class="btn sm" [routerLink]="['/environments', tracker().id]"><app-icon name="terminal" size="sm" />Open</a>
+      <a class="btn sm" [routerLink]="openLink().commands" [queryParams]="openLink().queryParams"><app-icon name="terminal" size="sm" />Open</a>
     }
     @if (consoleVm(); as machine) {
-      <a class="btn sm" [routerLink]="['/environments', tracker().id, 'console', machine.vmid]" [title]="'Console on ' + machine.name">
+      @let console = consoleLink(machine.vmid);
+      <a class="btn sm" [routerLink]="console.commands" [queryParams]="console.queryParams" [title]="'Console on ' + machine.name">
         <app-icon name="monitor" size="sm" />Console</a>
     }
     @if (can().canRestart) {

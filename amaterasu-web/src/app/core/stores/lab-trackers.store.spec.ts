@@ -99,4 +99,31 @@ describe('LabTrackersStore', () => {
     TestBed.tick();
     expect(store.trackers()).toEqual([]);
   });
+
+  it('keeps a shared copy the list returns, and reads the list again when that lab changes but not on answers there', () => {
+    jasmine.clock().install();
+    try {
+      const shared = new LabTracker({ id: 's1', labStatus: LabStatus.ACTIVE, roomId: 'r1', labStarted: { name: 'Pivot' } });
+      trackerService.getMyLabTrackers.and.returnValue(of([tracker('a', LabStatus.ACTIVE), shared]));
+      const store = signedInStore();
+      expect(store.teamLabs().map(t => t.id)).toEqual(['a', 's1']);
+      trackerService.getMyLabTrackers.calls.reset();
+
+      socket.next({ type: 'roomActivity', roomId: 'r1', userId: 'u2' });
+      socket.next({ type: 'roomActivity', roomId: 'r9' });
+      expect(trackerService.getMyLabTrackers).not.toHaveBeenCalled();
+
+      trackerService.getMyLabTrackers.and.returnValue(of([tracker('a', LabStatus.ACTIVE), { ...shared, labStatus: LabStatus.PAUSED } as LabTracker]));
+      socket.next({ type: 'roomActivity', roomId: 'r1' });
+      expect(trackerService.getMyLabTrackers).toHaveBeenCalledTimes(1);
+      expect(store.byId().get('s1')?.labStatus).toBe(LabStatus.PAUSED);
+      socket.next({ type: 'roomActivity', roomId: 'r1' });
+      socket.next({ type: 'roomActivity', roomId: 'r1' });
+      expect(trackerService.getMyLabTrackers).toHaveBeenCalledTimes(1);
+      jasmine.clock().tick(10_000);
+      expect(trackerService.getMyLabTrackers).toHaveBeenCalledTimes(2);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
 });
