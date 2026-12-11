@@ -20,7 +20,7 @@ import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentMode, EnvironmentView, LabCard } from '../data/play.models';
-import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
+import { ENVIRONMENT_STATUS_META, canJoin, viewerStatus, withTrackerChange } from './environment-status';
 
 /**
  * Every lab: its scenario in a line, whether its environment runs, and how far you got. Anyone can open
@@ -209,14 +209,19 @@ export class LabsPage {
     return this.cards()
       .filter(card => !query || `${card.name} ${card.summary}`.toLowerCase().includes(query))
       .filter(card => !selected.size || (card.categories ?? []).some(c => selected.has(c.trim().toLowerCase())))
-      .map(card => ({
-        ...card,
-        view: {
-          status: card.environment ? environmentStatus(trackerOf(card.environment)) : null,
-          meta: card.environment ? ENVIRONMENT_STATUS_META[environmentStatus(trackerOf(card.environment))] : null,
-          pct: card.questionCount ? Math.round((card.solved / card.questionCount) * 100) : 0,
-        },
-      }));
+      .map(card => {
+        // A player who has not joined sees whether the lab runs, with a nudge to join
+        const status = card.environment ? viewerStatus(card.environment) : null;
+        const meta = status ? ENVIRONMENT_STATUS_META[status] : null;
+        return {
+          ...card,
+          view: {
+            status,
+            meta: meta && canJoin(card.environment) ? { ...meta, label: 'Running · Join' } : meta,
+            pct: card.questionCount ? Math.round((card.solved / card.questionCount) * 100) : 0,
+          },
+        };
+      });
   });
 
   /** Running or paused (and labs with nothing to run) first, then not running, then failed; empty groups hide. */
