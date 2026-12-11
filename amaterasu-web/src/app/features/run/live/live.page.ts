@@ -1,8 +1,12 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { MatDialog } from '@angular/material/dialog';
 import { Router, RouterLink } from '@angular/router';
-import { toSignal } from '@angular/core/rxjs-interop';
-import { catchError, firstValueFrom, map, of } from 'rxjs';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { catchError, filter, firstValueFrom, map, merge, of, throttleTime } from 'rxjs';
+import { isRoomActivity } from '../../../core/room-activity';
+import { isLabTrackerMessage } from '../../../core/stores/lab-trackers.store';
+import { LabTracker } from '../../../models/lab/lab-tracker.model';
+import { WebsocketService } from '../../../services/websocket.service';
 import { Room } from '../../../models/ctf/room.model';
 import { RoomService } from '../../../services/ctf/room.service';
 import { CrumbsService } from '../../../core/crumbs.service';
@@ -78,14 +82,21 @@ export class LivePage {
       const id = this.roomId();
       if (id) untracked(() => this.store.load(id));
     });
-    // Copies follow tracker changes; a burst of them is read once
-    effect(onCleanup => {
+    effect(() => {
       const id = this.roomId();
-      const first = !this.store.updatedAt();
-      if (!id) return;
-      const timer = setTimeout(() => this.loadCopies(id), first ? 0 : 1000);
-      onCleanup(() => clearTimeout(timer));
+      if (id) untracked(() => this.loadCopies(id));
     });
+    // Copies follow this lab's tracker changes and its activity (a lab-wide start, pause or stop), at most once a second
+    // through a burst; tracker changes in other labs are ignored
+    const socket = inject(WebsocketService);
+    merge(
+      socket.getMessage().pipe(filter(isLabTrackerMessage), filter(message => this.ours(message.labTracker))),
+      socket.getMessage().pipe(filter(isRoomActivity), filter(message => message.roomId === this.roomId())),
+    ).pipe(throttleTime(1000, undefined, { leading: true, trailing: true }), takeUntilDestroyed())
+      .subscribe(() => {
+        const id = this.roomId();
+        if (id) void this.loadCopies(id);
+      });
     effect(() => {
       const name = this.store.live()?.roomName;
       if (name) untracked(() => this.crumbs.set([{ label: 'Run' }, { label: name }]));
@@ -119,7 +130,16 @@ export class LivePage {
     });
   }
 
-  private async loadCopies(id: string): Promise<void> {
+  /** A tracker of this lab: its shared copy, one of its copies, or a copy of its environment. */
+  private ours(raw: unknown): boolean {
+    const tracker = new LabTracker(raw);
+    const environment = this.environment();
+    return (!!tracker.roomId && tracker.roomId === this.roomId())
+      || (!!environment && ((!!tracker.labStarted?.id && tracker.labStarted.id === environment.labId)
+        || !!environment.copies?.some(copy => !!copy.trackerId && copy.trackerId === tracker.id)));
+  }
+
+    private async loadCopies(id: string): Promise<void> {
     try {
       const environment = await firstValueFrom(this.playApi.labEnvironment(id));
       if (id === this.roomId()) this.environment.set(environment);

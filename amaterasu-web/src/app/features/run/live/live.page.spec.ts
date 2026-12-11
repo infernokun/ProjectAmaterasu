@@ -25,6 +25,7 @@ const controls: LabControls = {
 describe('LivePage room picker', () => {
   let api: jasmine.SpyObj<PlayApiService>;
   let rooms: jasmine.SpyObj<RoomService>;
+  let socket: Subject<unknown>;
   const auth = new FakeAuthService();
 
   function create(facilitated: { id: string; name: string }[], currentRoom?: { id: string }) {
@@ -34,6 +35,7 @@ describe('LivePage room picker', () => {
     api.live.and.callFake((id: string) => of(live(id, facilitated.find(room => room.id === id)?.name ?? id)));
     api.allTrackers.and.returnValue(of([]));
     api.teams.and.returnValue(of([]));
+    socket = new Subject();
     rooms = jasmine.createSpyObj<RoomService>('RoomService', ['getFacilitatedRooms']);
     rooms.getFacilitatedRooms.and.returnValue(of({ code: 200, message: '', data: facilitated } as any));
     TestBed.configureTestingModule({
@@ -44,7 +46,7 @@ describe('LivePage room picker', () => {
         { provide: PlayApiService, useValue: api },
         { provide: RoomService, useValue: rooms },
         { provide: RoomsStore, useValue: { load: () => undefined, currentRoom: () => currentRoom, rooms: () => [] } },
-        { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+        { provide: WebsocketService, useValue: { getMessage: () => socket.asObservable() } },
         { provide: LabManageApi, useValue: { controls: () => of(controls) } },
       ],
     });
@@ -133,5 +135,35 @@ describe('LivePage room picker', () => {
     [...el.querySelectorAll<HTMLButtonElement>('app-lab-run button')].find(b => b.textContent!.trim() === 'Pause lab')!.click();
     await fixture.whenStable();
     expect(api.pauseLab).toHaveBeenCalledWith('r1');
+  });
+
+  it("re-reads the copies on this lab's changes through a burst, and ignores other labs", async () => {
+    auth.signIn({ id: 'f1', username: 'dkim' }, 'FACILITATOR');
+    const fixture = create([{ id: 'r1', name: 'Winter Range' }]);
+    api.labEnvironment.and.returnValue(of({ labId: 'def1', copies: [{ target: 'team:red', label: 'Red', status: 'RUNNING', trackerId: 't1', tracker: null }] } as never));
+    await settle(fixture);
+    api.labEnvironment.calls.reset();
+    jasmine.clock().install();
+    try {
+      const tracker = (id: string, labId: string) => ({ type: 'labTracker', action: 'updated', labTracker: { id, labStarted: { id: labId } } });
+      socket.next(tracker('x9', 'other'));
+      expect(api.labEnvironment).not.toHaveBeenCalled();
+      for (let i = 0; i < 20; i++) {
+        socket.next(tracker('t1', 'def1'));
+        jasmine.clock().tick(200);
+      }
+      // Leading, then about once a second, rather than waiting for a quiet moment
+      expect(api.labEnvironment.calls.count()).toBeGreaterThanOrEqual(4);
+      expect(api.labEnvironment.calls.count()).toBeLessThanOrEqual(6);
+      api.labEnvironment.calls.reset();
+      jasmine.clock().tick(2000);
+      socket.next({ type: 'roomActivity', roomId: 'r1' });
+      expect(api.labEnvironment).toHaveBeenCalledWith('r1');
+      socket.next({ type: 'roomActivity', roomId: 'r2' });
+      jasmine.clock().tick(2000);
+      expect(api.labEnvironment.calls.count()).toBe(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 });
