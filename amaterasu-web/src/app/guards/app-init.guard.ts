@@ -1,6 +1,6 @@
 import { Injectable } from "@angular/core";
-import { ActivatedRoute, CanActivate, Router } from "@angular/router";
-import { Observable, of, switchMap, take } from "rxjs";
+import { CanActivate, Router, RouterStateSnapshot, UrlTree, ActivatedRouteSnapshot } from "@angular/router";
+import { Observable, map, switchMap, take } from "rxjs";
 import { AppInitService } from "../services/app-init.service";
 
 @Injectable({
@@ -8,25 +8,21 @@ import { AppInitService } from "../services/app-init.service";
 })
 export class AppInitGuard implements CanActivate {
 
-  constructor(private appInitService: AppInitService,
-    private router: Router, private activatedRoute: ActivatedRoute) { }
+  constructor(private appInitService: AppInitService, private router: Router) { }
 
-  canActivate(): Observable<boolean> {
-    // Wait until the initialization process is complete
+  // Setup only when the API says it is needed; when it cannot be reached, /init waits for it and comes back
+  canActivate(_route: ActivatedRouteSnapshot, state: RouterStateSnapshot): Observable<boolean | UrlTree> {
     return this.appInitService.initializationComplete$.pipe(
       take(1),
-      switchMap(() => {
-        return this.appInitService.isInitialized().pipe(
-          take(1),
-          switchMap((initialized: boolean) => {
-            if (initialized) {
-              return of(true);
-            } else {
-              this.router.navigate(['/init']);
-              return of(false);
-            }
-          })
-        );
+      switchMap(() => this.appInitService.state$.pipe(take(1))),
+      map(initState => {
+        if (initState === 'ready') {
+          return true;
+        }
+        if (initState === 'unreachable') {
+          return this.router.createUrlTree(['/init'], { queryParams: { next: state.url } });
+        }
+        return this.router.createUrlTree(['/init']);
       })
     );
   }

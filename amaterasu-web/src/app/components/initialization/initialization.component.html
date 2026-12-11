@@ -1,4 +1,26 @@
 <main class="setup">
+  @if (state() !== 'setup') {
+  <section class="card stack loose" aria-labelledby="unreachable-title">
+    <div class="brand">
+      <div class="brand-mark"><app-icon name="brand" /></div>
+      <div>
+        <div class="brand-name">Amaterasu</div>
+        <div class="brand-sub">Labs and CTF</div>
+      </div>
+    </div>
+    @if (state() === 'unreachable') {
+      <div class="stack tight" role="status">
+        <h1 class="h1" id="unreachable-title">Can't reach the server</h1>
+        <p class="sub">Retrying every few seconds. This page carries on by itself once the server answers.</p>
+      </div>
+      <button type="button" class="btn block" (click)="retry()">Try again now</button>
+    } @else {
+      <div class="stack tight" role="status">
+        <h1 class="h1" id="unreachable-title"><app-icon name="spinner" size="sm" [spin]="true" /> Connecting</h1>
+      </div>
+    }
+  </section>
+  } @else {
   <form class="card stack loose" [formGroup]="form" (ngSubmit)="submit()" aria-labelledby="setup-title" novalidate>
     <div class="brand">
       <div class="brand-mark"><app-icon name="brand" /></div>
@@ -38,4 +60,5 @@
       }
     </button>
   </form>
+  }
 </main>
