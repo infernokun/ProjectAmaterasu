@@ -162,6 +162,7 @@ class ApiTest(unittest.TestCase):
 class HelperTimeoutTest(unittest.TestCase):
     def test_a_helper_past_its_timeout_is_stopped(self):
         import sys
+
         from soagent.datasets import Helper
         from soagent.errors import AgentError
         with tempfile.TemporaryDirectory() as d:
