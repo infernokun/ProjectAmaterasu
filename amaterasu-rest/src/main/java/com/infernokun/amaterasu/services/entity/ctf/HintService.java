@@ -16,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 
@@ -43,6 +44,8 @@ public class HintService {
         return hintRepository.save(hint);
     }
 
+    /** Unlocks a hint: the points and the unlock are saved together or not at all. */
+    @Transactional
     public CTFEntityHintResponse useHint(String hintId, String roomId, String userId, String ctfEntityId) {
         // Validate entities exist
         Room room = roomService.findByRoomId(roomId);
@@ -71,7 +74,7 @@ public class HintService {
 
         // Validate user has enough points
         RoomUser roomUser = roomUserService.findByUserAndRoom(user, room).orElse(null);
-        if (roomUser == null && hint.getCost() != null && hint.getCost() > 0) {
+        if (roomUser == null && cost(hint) > 0) {
             throw new IllegalStateException("Not enough points to use this hint");
         }
         roomUser = roomUser != null ? roomUser : roomUserService.seatFor(user, room);
@@ -93,6 +96,10 @@ public class HintService {
         return processHintUsage(roomUser, hint, ctfEntityAnswer);
     }
 
+    private static int cost(Hint hint) {
+        return hint.getCost() == null ? 0 : hint.getCost();
+    }
+
     private void validateHintBelongsToEntity(Hint hint, String ctfEntityId) {
         if (!hint.getCtfEntity().getId().equals(ctfEntityId)) {
             throw new IllegalArgumentException("Hint does not belong to the specified CTF entity");
@@ -100,7 +107,7 @@ public class HintService {
     }
 
     private void validateUserHasEnoughPoints(RoomUser roomUser, Hint hint) {
-        if (roomUser.getPoints() < hint.getCost()) {
+        if (roomUser.getPoints() < cost(hint)) {
             throw new IllegalStateException("Not enough points to use this hint");
         }
     }
@@ -113,13 +120,13 @@ public class HintService {
 
     private CTFEntityHintResponse processHintUsage(RoomUser roomUser, Hint hint, CTFEntityAnswer ctfEntityAnswer) {
         // Deduct points from user
-        roomUser.updatePoints(roomUser.getPoints() - hint.getCost(), "hint used");
+        roomUser.updatePoints(roomUser.getPoints() - cost(hint), "hint used");
         roomUser = roomUserService.save(roomUser);
 
         CTFEntityHintUsage hintUsage = CTFEntityHintUsage.builder()
                 .ctfEntityAnswer(ctfEntityAnswer)
                 .hint(hint)
-                .pointsDeducted(hint.getCost())
+                .pointsDeducted(cost(hint))
                 .usageOrder(ctfEntityAnswer.getHintUsages().size() + 1)
                 .usedAt(LocalDateTime.now())
                 .build();

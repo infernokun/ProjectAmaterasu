@@ -54,7 +54,8 @@ class CopyActivityServiceTest {
         PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
         when(manager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
         when(repository.touchActivity(any(), any())).thenReturn(1);
-        activity = new CopyActivityService(repository, rooms, users, environments, events, new TransactionTemplate(manager), clock);
+        activity = new CopyActivityService(repository, rooms, users, environments, events, new TransactionTemplate(manager),
+                new com.infernokun.amaterasu.services.entity.SideWrites(false), clock);
     }
 
     private static LabTracker tracker(String id, Integer idleMinutes) {

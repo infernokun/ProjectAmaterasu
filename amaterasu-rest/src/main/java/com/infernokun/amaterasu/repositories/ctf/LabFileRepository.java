@@ -18,6 +18,10 @@ public interface LabFileRepository extends JpaRepository<LabFile, String> {
 
     Optional<LabFile> findByRoomIdAndName(String roomId, String name);
 
+    /** {@code length} bytes of a file from {@code start} (1-based), so downloads never load a whole file. */
+    @Query(value = "SELECT SUBSTRING(data FROM :start FOR :length) FROM lab_file WHERE id = :id", nativeQuery = true)
+    byte[] chunk(@Param("id") String id, @Param("start") long start, @Param("length") int length);
+
     @Modifying
     @Query("DELETE FROM LabFile f WHERE f.room.id = :roomId")
     void deleteByRoomId(@Param("roomId") String roomId);

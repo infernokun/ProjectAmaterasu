@@ -39,7 +39,8 @@ class RoomPlayServiceTest {
     private final RoomPlayService service = new RoomPlayService(roomService, roomUserService, mock(CTFEntityService.class),
             answers, users, mock(LabEnvironmentService.class), mock(CurrentUser.class), mock(LabFileRepository.class),
             new TeamResolver(users, mock(TeamRepository.class), mock(LabTeamMemberRepository.class), mock(RoomRepository.class)),
-            mock(TeamPointsAwardRepository.class));
+            mock(TeamPointsAwardRepository.class), mock(LabTeamMemberRepository.class),
+            mock(com.infernokun.amaterasu.services.entity.ctf.LabFileService.class));
 
     private RoomUser player(String name, Team team, LocalDateTime joined, int... totals) {
         User user = new User(name, "x");

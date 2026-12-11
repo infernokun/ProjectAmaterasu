@@ -42,7 +42,7 @@ public class CTFEntityService {
     private final CodeDraftRepository codeDraftRepository;
 
     public CTFEntity findCTFEntityById(String id) {
-        log.info("Fetching CTF entity with id: {}", id);
+        log.debug("Fetching CTF entity with id: {}", id);
 
         return ctfEntityRepository.findById(id)
                 .orElseThrow(() -> {
@@ -52,14 +52,19 @@ public class CTFEntityService {
     }
 
     public CTFEntity findCTFEntityByIdWithFlags(String id) {
-        log.info("Fetching CTF entity with flags and id: {}", id);
+        log.debug("Fetching CTF entity with flags and id: {}", id);
 
         return ctfEntityRepository.findByIdWithFlags(id)
                 .orElseThrow(() -> new ResourceNotFoundException("CTF entity not found with id: " + id));
     }
 
+    /** Visible, active questions per lab. */
+    public List<com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomCount> playableCountsByRoom() {
+        return ctfEntityRepository.playableCountsByRoom();
+    }
+
     public List<CTFEntity> findCTFEntitiesByRoomId(String roomId) {
-        log.info("Fetching CTF entities for room: {}", roomId);
+        log.debug("Fetching CTF entities for room: {}", roomId);
 
         if (roomId == null || roomId.trim().isEmpty()) {
             throw new IllegalArgumentException("Room ID cannot be null or empty");

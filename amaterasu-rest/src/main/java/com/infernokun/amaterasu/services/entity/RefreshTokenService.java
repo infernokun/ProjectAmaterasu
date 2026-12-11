@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 public class RefreshTokenService extends BaseService {
     public static final Duration ACCESS_TOKEN_LIFETIME = Duration.ofMinutes(15);
     static final String ROTATED = "Rotated";
+    static final String REPLACED = "Replaced";
     // Two tabs refreshing at once both present the same token; do not treat that as theft
     private static final Duration ROTATION_GRACE = Duration.ofSeconds(30);
 
@@ -75,6 +76,15 @@ public class RefreshTokenService extends BaseService {
                     return new Tokens(generateAccessToken(current.getUser()), null, current.getUser());
                 }
             } else if (rotated) {
+                // The response that carried its successor never arrived: the browser still holds this one
+                RefreshToken lost = unusedSuccessor(current, request);
+                if (lost != null && current.getUser().isEnabled()) {
+                    lost.revoke(REPLACED);
+                    refreshTokenRepository.save(lost);
+                    RefreshToken next = createRefreshToken(current.getUser(), request, current.getSessionId(),
+                            current.getExpirationDate());
+                    return new Tokens(generateAccessToken(current.getUser()), next.getRawToken(), current.getUser());
+                }
                 LOGGER.warn("Refresh token reuse detected for user {}; revoking all sessions", current.getUser().getId());
                 revokeAllUserSessions(current.getUser().getId(), "Refresh token reuse");
             }
@@ -98,6 +108,28 @@ public class RefreshTokenService extends BaseService {
         RefreshToken next = createRefreshToken(current.getUser(), request, current.getSessionId(),
                 current.getExpirationDate());
         return new Tokens(generateAccessToken(current.getUser()), next.getRawToken(), current.getUser());
+    }
+
+    /**
+     * The session's live token when it came from rotating {@code token} and was never used since, asked for by the
+     * same browser; null when the session moved on past it, which means {@code token} was copied.
+     */
+    private RefreshToken unusedSuccessor(RefreshToken token, HttpServletRequest request) {
+        if (token.getRevokedAt() == null || token.getSessionId() == null) {
+            return null;
+        }
+        List<RefreshToken> session = refreshTokenRepository.findAllByUserId(token.getUser().getId()).stream()
+                .filter(other -> token.getSessionId().equals(other.getSessionId()))
+                .toList();
+        boolean movedOn = session.stream().anyMatch(other -> !other.getId().equals(token.getId())
+                && ROTATED.equals(other.getRevokedReason()) && other.getRevokedAt() != null
+                && other.getRevokedAt().isAfter(token.getRevokedAt()));
+        if (movedOn) {
+            return null;
+        }
+        RefreshToken active = session.stream().filter(other -> !other.isRevoked() && !other.isExpired())
+                .findFirst().orElse(null);
+        return active != null && Objects.equals(active.getUserAgent(), request.getHeader("User-Agent")) ? active : null;
     }
 
     private RefreshToken activeTokenForSession(RefreshToken token) {

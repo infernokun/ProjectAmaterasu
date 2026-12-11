@@ -97,8 +97,8 @@ public class RunnerAnswerService {
         }
         String message = trim(result.message(), MAX_MESSAGE);
         String output = trim(result.output(), MAX_OUTPUT);
-        CTFEntityAnswerResponse answer = flagService.recordRun(userId, request, result.passed(),
-                new FlagService.Run(sent, message, output));
+        CTFEntityAnswerResponse answer = RetryOnConflict.once(() -> flagService.recordRun(userId, request, result.passed(),
+                new FlagService.Run(sent, message, output)));
         return new RunResult(result.passed(), message, output, result.durationMs(), answer);
     }
 

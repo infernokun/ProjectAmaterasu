@@ -224,6 +224,10 @@ class LabRulesIntegrationTest extends IntegrationSupport {
         assertThat(overview(member).get("challenges").get(0).get("solves").asInt()).isZero();
         assertThat(data(call(get("/api/room/" + room.getId() + "/challenges/" + first.getId() + "/solves"), member)
                 .andReturn())).isEmpty();
+        JsonNode oldBoard = data(call(get("/api/room/scoreboard/" + room.getId() + "/users"), member)
+                .andExpect(status().isOk()).andReturn());
+        assertThat(oldBoard.get(0).get("points").asInt()).isZero();
+        assertThat(oldBoard.get(0).get("pointsHistory").isNull()).isTrue();
 
         JsonNode live = data(call(get("/api/room/" + room.getId() + "/standings"), staff).andExpect(status().isOk()).andReturn());
         assertThat(live.get("frozenAt").isNull()).isTrue();

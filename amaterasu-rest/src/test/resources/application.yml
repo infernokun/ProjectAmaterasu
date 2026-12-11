@@ -10,6 +10,9 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create-drop
+    properties:
+      # As in application-local.yml
+      hibernate.default_batch_fetch_size: 50
   data:
     redis:
       host: localhost
@@ -34,6 +37,9 @@ amaterasu:
     async: false
   # Waiting lines move on the calling thread too
   player-copies:
+    async: false
+  # Audit rows and notifications are written before the request returns
+  side-writes:
     async: false
   sshPort: 22
   chatSocket: ""

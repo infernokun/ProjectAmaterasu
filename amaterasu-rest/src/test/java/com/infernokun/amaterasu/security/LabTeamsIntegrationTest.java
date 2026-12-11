@@ -46,7 +46,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@org.springframework.test.context.event.RecordApplicationEvents
 class LabTeamsIntegrationTest extends IntegrationSupport {
+    @Autowired org.springframework.test.context.event.ApplicationEvents applicationEvents;
     @Autowired TeamResolver teamResolver;
     @Autowired LabTeamMemberRepository memberRepository;
     @Autowired DataMigrations migrations;
@@ -93,6 +95,19 @@ class LabTeamsIntegrationTest extends IntegrationSupport {
     private static JsonNode find(JsonNode list, String field, String value) {
         return StreamSupport.stream(list.spliterator(), false).filter(node -> value.equals(node.path(field).asText()))
                 .findFirst().orElse(null);
+    }
+
+    @Test
+    void movingPlayersBetweenTeamsTellsOpenBoardsToReload() throws Exception {
+        String admin = admin();
+        Room room = lab(TeamMode.LAB, TeamCredit.SEE_TEAMMATES, null);
+        User ana = user(Role.MEMBER, null);
+        String red = labTeam(room, "Red", admin);
+        applicationEvents.clear();
+        send(post("/api/room/" + room.getId() + "/teams/" + red + "/members"), Map.of("userIds", List.of(ana.getId())), admin)
+                .andExpect(status().isOk());
+        assertThat(applicationEvents.stream(com.infernokun.amaterasu.websocket.RoomActivityEvent.class)
+                .filter(event -> room.getId().equals(event.roomId()))).isNotEmpty();
     }
 
     @Test

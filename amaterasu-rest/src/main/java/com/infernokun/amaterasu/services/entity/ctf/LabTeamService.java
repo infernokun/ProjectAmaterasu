@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.services.entity.ctf;
 
+import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import com.infernokun.amaterasu.exceptions.ResourceInUseException;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.Team;
@@ -129,6 +130,8 @@ public class LabTeamService {
         labTrackerRepository.deleteAll(copies);
         teamRepository.delete(team);
         events.publishEvent(PlayerAccessChangedEvent.of(members.stream().map(member -> member.getUser().getId()).toList()));
+        // Team boards regroup at once
+        events.publishEvent(new RoomActivityEvent(room.getId()));
         return team;
     }
 
@@ -165,6 +168,8 @@ public class LabTeamService {
         }
         // Moved players lose their old copy's login and may get an old one back
         events.publishEvent(PlayerAccessChangedEvent.of(added.stream().map(User::getId).toList()));
+        // Team boards regroup at once
+        events.publishEvent(new RoomActivityEvent(room.getId()));
         return added;
     }
 
@@ -176,6 +181,8 @@ public class LabTeamService {
                 .orElseThrow(() -> new ResourceNotFoundException("That person is not on " + team.getName()));
         memberRepository.delete(member);
         events.publishEvent(PlayerAccessChangedEvent.of(userId));
+        // Team boards regroup at once
+        events.publishEvent(new RoomActivityEvent(room.getId()));
         return member.getUser();
     }
 
@@ -216,6 +223,8 @@ public class LabTeamService {
             }
         }
         events.publishEvent(PlayerAccessChangedEvent.of(moved));
+        // Team boards regroup at once
+        events.publishEvent(new RoomActivityEvent(room.getId()));
         return new CopyResult(created, added, skipped);
     }
 

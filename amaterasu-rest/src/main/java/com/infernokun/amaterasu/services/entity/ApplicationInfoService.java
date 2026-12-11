@@ -26,6 +26,8 @@ public class ApplicationInfoService extends BaseService {
 
     private final ApplicationInfoRepository applicationInfoRepository;
     private final String classification;
+    @Value("${amaterasu.registration-open:true}")
+    private boolean registrationOpen = true;
 
     public ApplicationInfoService(ApplicationInfoRepository applicationInfoRepository,
                                   @Value("${AMATERASU_CLASSIFICATION:" + DEFAULT_CLASSIFICATION + "}") String classification) {
@@ -55,6 +57,7 @@ public class ApplicationInfoService extends BaseService {
         ApplicationInfo info = appInfo.size() == 1 ? appInfo.getFirst() : null;
         if (info != null) {
             info.setClassification(classification);
+            info.setRegistrationOpen(registrationOpen);
         }
         return info;
     }
