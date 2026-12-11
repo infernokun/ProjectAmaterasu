@@ -10,6 +10,9 @@ spring:
   jpa:
     hibernate:
       ddl-auto: create-drop
+    properties:
+      # As in application-local.yml
+      hibernate.default_batch_fetch_size: 50
   data:
     redis:
       host: localhost

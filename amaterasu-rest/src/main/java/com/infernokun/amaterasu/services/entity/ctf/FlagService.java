@@ -165,8 +165,7 @@ public class FlagService {
         requirePrerequisites(room, ctfEntity, roomUser);
         if (room.effectiveTeamCredit() == TeamCredit.SHARED_SOLVES) {
             ctfAnswerService.solvedByTeammate(roomUser, ctfEntity).ifPresent(answer -> {
-                throw new IllegalStateException(answer.getRoomUser().getUser().getUsername()
-                        + " already solved this for your team");
+                throw new IllegalStateException(answer.username() + " already solved this for your team");
             });
         }
         return new Answering(user, room, ctfEntity, roomUser);

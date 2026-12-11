@@ -14,7 +14,10 @@ import com.infernokun.amaterasu.models.entities.ctf.CTFEntityHintUsage;
 import com.infernokun.amaterasu.models.entities.ctf.Hint;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.RoomUser;
+import com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.EnvironmentView;
+import com.infernokun.amaterasu.models.entities.ctf.dto.play.HintFacts;
+import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomCount;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabCard;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabChallenge;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomLive;
@@ -26,6 +29,7 @@ import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
 import com.infernokun.amaterasu.repositories.ctf.LabFileRepository;
+import com.infernokun.amaterasu.repositories.ctf.LabTeamMemberRepository;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabFileView;
 import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService;
 import com.infernokun.amaterasu.utils.ScenarioText;
@@ -69,6 +73,7 @@ public class RoomPlayService {
     private final LabFileRepository labFileRepository;
     private final TeamResolver teamResolver;
     private final TeamPointsAwardRepository teamAwards;
+    private final LabTeamMemberRepository labTeamMembers;
 
     public RoomOverview overview(String roomId, String viewerId) {
         Room room = roomService.findByRoomId(roomId);
@@ -82,16 +87,16 @@ public class RoomPlayService {
         boolean hidden = room.phaseAt(clock) == LabPhase.UPCOMING && !isAuthor(room);
         List<CTFEntity> challenges = hidden ? List.of() : playable(ctfEntityService.findCTFEntitiesByRoomId(roomId));
         List<RoomUser> players = players(roomId);
-        List<CTFEntityAnswer> answers = answerRepository.findByRoomUserRoomId(roomId);
+        List<AnswerFacts> answers = answerRepository.factsByRoom(roomId);
         LocalDateTime now = LocalDateTime.now();
 
         Map<String, Long> solves = answers.stream().filter(answer -> solvedBy(answer, frozenAt))
-                .collect(Collectors.groupingBy(answer -> answer.getCtfEntity().getId(), Collectors.counting()));
+                .collect(Collectors.groupingBy(AnswerFacts::questionId, Collectors.counting()));
 
         User viewerUser = Optional.ofNullable(viewerId).flatMap(userRepository::findById).orElse(null);
         Optional<RoomUser> viewer = Optional.ofNullable(viewerUser).flatMap(user -> roomUserService.findByUserAndRoom(user, room));
-        Map<String, CTFEntityAnswer> mine = viewer.map(roomUser -> answers.stream()
-                        .filter(answer -> answer.getRoomUser().getId().equals(roomUser.getId()))
+        // Only the viewer's own records in full, for their hints and attempts
+        Map<String, CTFEntityAnswer> mine = viewer.map(roomUser -> answerRepository.findByRoomUserId(roomUser.getId()).stream()
                         .collect(Collectors.toMap(answer -> answer.getCtfEntity().getId(), Function.identity(), (a, b) -> a)))
                 .orElse(Map.of());
 
@@ -113,11 +118,11 @@ public class RoomPlayService {
         Map<String, List<String>> teammates = new HashMap<>();
         if (myTeamId != null) {
             answers.stream()
-                    .filter(answer -> Boolean.TRUE.equals(answer.getCorrect())
-                            && !answer.getRoomUser().getUser().getId().equals(myUserId)
-                            && myTeamId.equals(teamId(answer.getRoomUser(), teams)))
-                    .forEach(answer -> teammates.computeIfAbsent(answer.getCtfEntity().getId(), key -> new ArrayList<>())
-                            .add(answer.getRoomUser().getUser().getUsername()));
+                    .filter(answer -> Boolean.TRUE.equals(answer.correct())
+                            && !answer.userId().equals(myUserId)
+                            && myTeamId.equals(teamId(answer.userId(), teams)))
+                    .forEach(answer -> teammates.computeIfAbsent(answer.questionId(), key -> new ArrayList<>())
+                            .add(answer.username()));
         }
 
         // What the viewer has solved, with the team's solves when they count for everyone on it
@@ -148,28 +153,54 @@ public class RoomPlayService {
     /** Every lab for the Labs list, with the viewer's environment status and progress. */
     public List<LabCard> cards(String viewerId) {
         User viewer = Optional.ofNullable(viewerId).flatMap(userRepository::findById).orElse(null);
+        // Counts for every lab at once, not each lab's questions, seats and answers
+        Map<String, Long> questions = byRoom(ctfEntityService.playableCountsByRoom());
+        Map<String, Long> seated = byRoom(roomUserService.countsByRoom(List.of(RoomUserStatus.KICKED, RoomUserStatus.BANNED)));
+        Map<String, RoomUser> seats = new HashMap<>();
+        Map<String, Long> solvedByRoom = Map.of();
+        Map<String, Team> labTeams = new HashMap<>();
+        if (viewer != null && viewer.getId() != null) {
+            roomUserService.findAllByUserId(viewer.getId()).stream().filter(seat -> seat.getRoom() != null)
+                    .forEach(seat -> seats.putIfAbsent(seat.getRoom().getId(), seat));
+            solvedByRoom = byRoom(answerRepository.playableSolvesByRoom(viewer.getId()));
+            labTeamMembers.findByUserId(viewer.getId()).stream()
+                    .filter(member -> member.getRoomId() != null && member.getTeam() != null)
+                    .forEach(member -> labTeams.putIfAbsent(member.getRoomId(), member.getTeam()));
+        }
         List<LabCard> cards = new ArrayList<>();
         for (Room room : roomService.findAllRooms()) {
             if (!currentUser.canSee(room)) {
                 continue;
             }
-            List<CTFEntity> challenges = playable(ctfEntityService.findCTFEntitiesByRoomId(room.getId()));
-            List<RoomUser> players = players(room.getId());
-            Optional<RoomUser> seat = viewer == null ? Optional.empty() : roomUserService.findByUserAndRoom(viewer, room);
-            Set<String> playableIds = challenges.stream().map(CTFEntity::getId).collect(Collectors.toSet());
-            int solved = seat.map(roomUser -> (int) answerRepository.findByRoomUserId(roomUser.getId()).stream()
-                    .filter(answer -> Boolean.TRUE.equals(answer.getCorrect()) && playableIds.contains(answer.getCtfEntity().getId()))
-                    .count()).orElse(0);
+            Optional<RoomUser> seat = Optional.ofNullable(seats.get(room.getId()));
+            int solved = seat.isPresent() ? solvedByRoom.getOrDefault(room.getId(), 0L).intValue() : 0;
             boolean canRun = currentUser.isAuthenticated() && currentUser.canRun(room);
-            Team team = teamResolver.teamOf(room, viewer);
+            Team team = teamOf(room, viewer, labTeams);
             cards.add(new LabCard(room.getId(), room.getName(), ScenarioText.summary(room.getScenario()),
                     List.copyOf(orEmpty(room.getCategories())),
-                    room.effectiveMode(), labEnvironmentService.view(room, viewer, canRun, false), challenges.size(),
-                    players.size(), seat.map(roomUser -> value(roomUser.getPoints())).orElse(0), solved,
+                    room.effectiveMode(), labEnvironmentService.view(room, viewer, canRun, false),
+                    questions.getOrDefault(room.getId(), 0L).intValue(), seated.getOrDefault(room.getId(), 0L).intValue(),
+                    seat.map(roomUser -> value(roomUser.getPoints())).orElse(0), solved,
                     canRun, team != null ? team.getId() : null, team != null ? team.getName() : null));
         }
         cards.sort(Comparator.comparing(LabCard::name, Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
         return cards;
+    }
+
+    private static Map<String, Long> byRoom(List<RoomCount> counts) {
+        return counts.stream().collect(Collectors.toMap(RoomCount::roomId, RoomCount::count, Long::sum));
+    }
+
+    /** As {@link TeamResolver#teamOf}, with the viewer's lab teams looked up once for every lab. */
+    private static Team teamOf(Room room, User viewer, Map<String, Team> labTeams) {
+        if (viewer == null) {
+            return null;
+        }
+        return switch (room.effectiveTeamMode()) {
+            case SITE -> viewer.getTeam();
+            case NONE -> null;
+            case LAB -> labTeams.get(room.getId());
+        };
     }
 
     /** The lab's environment for the viewer, for refreshing the environment bar alone. */
@@ -193,18 +224,15 @@ public class RoomPlayService {
         }
         Instant frozenAt = isStaff(room) ? null : room.frozenAt(clock);
         Map<String, Team> teamsByUser = teamResolver.teamsByUser(room);
-        List<CTFEntityAnswer> solved = answerRepository.findByCtfEntityId(challenge.getId()).stream()
-                .filter(answer -> solvedBy(answer, frozenAt) && answer.getSolvedAt() != null
-                        && answer.getCreditedBy() == null && answer.getRoomUser() != null
-                        && roomId.equals(answer.getRoomUser().getRoom().getId()))
-                .sorted(Comparator.comparing(CTFEntityAnswer::getSolvedAt))
+        List<AnswerFacts> solved = answerRepository.factsByRoomAndQuestion(roomId, challenge.getId()).stream()
+                .filter(answer -> solvedBy(answer, frozenAt) && answer.solvedAt() != null && answer.creditedBy() == null)
+                .sorted(Comparator.comparing(AnswerFacts::solvedAt))
                 .toList();
         List<RoomOverview.Solve> solves = new ArrayList<>();
-        for (CTFEntityAnswer answer : solved) {
-            User user = answer.getRoomUser().getUser();
-            Team team = teamsByUser.get(user.getId());
-            solves.add(new RoomOverview.Solve(solves.size() + 1, user.getUsername(), team != null ? team.getName() : null,
-                    toInstant(answer.getSolvedAt())));
+        for (AnswerFacts answer : solved) {
+            Team team = teamsByUser.get(answer.userId());
+            solves.add(new RoomOverview.Solve(solves.size() + 1, answer.username(), team != null ? team.getName() : null,
+                    toInstant(answer.solvedAt())));
         }
         return solves;
     }
@@ -222,21 +250,24 @@ public class RoomPlayService {
                 .filter(player -> cutoff == null || player.getCreatedAt() == null || !toInstant(player.getCreatedAt()).isAfter(cutoff))
                 .toList();
         List<RoomUser> ranked = rank(seated, cutoff);
-        Map<String, List<CTFEntityAnswer>> answersByPlayer = answerRepository.findByRoomUserRoomId(roomId).stream()
-                .collect(Collectors.groupingBy(answer -> answer.getRoomUser().getId()));
+        Map<String, List<AnswerFacts>> answersByPlayer = answerRepository.factsByRoom(roomId).stream()
+                .collect(Collectors.groupingBy(AnswerFacts::roomUserId));
+        Map<String, List<HintFacts>> hintsByAnswer = hintsByAnswer(roomId);
+        Map<String, String> categories = ctfEntityService.findCTFEntitiesByRoomId(roomId).stream()
+                .collect(Collectors.toMap(CTFEntity::getId, RoomPlayService::categoryOf, (a, b) -> a));
         Instant hourAgo = (cutoff != null ? cutoff : Instant.now()).minus(Duration.ofHours(1));
         Map<String, Team> teamsByUser = teamResolver.teamsByUser(room);
 
         List<RoomStandings.Player> players = new ArrayList<>();
         for (int i = 0; i < ranked.size(); i++) {
             RoomUser roomUser = ranked.get(i);
-            List<CTFEntityAnswer> answers = answersByPlayer.getOrDefault(roomUser.getId(), List.of());
-            List<CTFEntityAnswer> solved = answers.stream().filter(answer -> solvedBy(answer, cutoff)).toList();
+            List<AnswerFacts> answers = answersByPlayer.getOrDefault(roomUser.getId(), List.of());
+            List<AnswerFacts> solved = answers.stream().filter(answer -> solvedBy(answer, cutoff)).toList();
             List<RoomStandings.Point> history = upTo(history(roomUser), cutoff);
             int points = cutoff == null ? value(roomUser.getPoints()) : history.isEmpty() ? 0 : history.getLast().total();
             Team team = teamsByUser.get(roomUser.getUser().getId());
             Map<String, Integer> byCategory = new TreeMap<>();
-            solved.forEach(answer -> byCategory.merge(categoryOf(answer.getCtfEntity()), 1, Integer::sum));
+            solved.forEach(answer -> byCategory.merge(categories.getOrDefault(answer.questionId(), "General"), 1, Integer::sum));
             players.add(new RoomStandings.Player(
                     i + 1,
                     roomUser.getUser().getId(),
@@ -245,10 +276,10 @@ public class RoomPlayService {
                     team != null ? team.getName() : null,
                     points,
                     solved.size(),
-                    answers.stream().mapToInt(answer -> (int) orEmpty(answer.getHintUsages()).stream()
-                            .filter(usage -> cutoff == null || !isAfter(usage.getUsedAt(), cutoff)).count()).sum(),
+                    answers.stream().mapToInt(answer -> (int) hintsByAnswer.getOrDefault(answer.id(), List.of()).stream()
+                            .filter(usage -> cutoff == null || !isAfter(usage.usedAt(), cutoff)).count()).sum(),
                     answers.stream().mapToInt(answer -> wrongAttempts(answer, cutoff)).sum(),
-                    solved.stream().map(CTFEntityAnswer::getSolvedAt).filter(Objects::nonNull)
+                    solved.stream().map(AnswerFacts::solvedAt).filter(Objects::nonNull)
                             .max(Comparator.naturalOrder()).map(RoomPlayService::toInstant).orElse(null),
                     points - totalAt(history, hourAgo),
                     byCategory,
@@ -265,8 +296,12 @@ public class RoomPlayService {
     public RoomLive live(String roomId) {
         Room room = roomService.findByRoomId(roomId);
         List<RoomUser> players = rank(players(roomId));
-        List<CTFEntity> challenges = playable(ctfEntityService.findCTFEntitiesByRoomId(roomId));
-        List<CTFEntityAnswer> answers = answerRepository.findByRoomUserRoomId(roomId);
+        List<CTFEntity> questions = ctfEntityService.findCTFEntitiesByRoomId(roomId);
+        List<CTFEntity> challenges = playable(questions);
+        Map<String, String> questionTitles = questions.stream()
+                .collect(Collectors.toMap(CTFEntity::getId, question -> Objects.toString(question.getQuestion(), ""), (a, b) -> a));
+        List<AnswerFacts> answers = answerRepository.factsByRoom(roomId);
+        Map<String, List<HintFacts>> hintsByAnswer = hintsByAnswer(roomId);
         LocalDateTime since = LocalDateTime.now().minus(RECENT);
         Map<String, Team> teams = teamResolver.teamsByUser(room);
 
@@ -278,31 +313,30 @@ public class RoomPlayService {
         Map<String, Integer> wrongRecentByChallenge = new HashMap<>();
         List<RoomLive.FeedItem> feed = new ArrayList<>();
 
-        for (CTFEntityAnswer answer : answers) {
-            User user = answer.getRoomUser().getUser();
-            String team = teamName(answer.getRoomUser(), teams);
-            CTFEntity challenge = answer.getCtfEntity();
-            if (Boolean.TRUE.equals(answer.getCorrect())) {
+        for (AnswerFacts answer : answers) {
+            String team = teamName(answer.userId(), teams);
+            String question = questionTitles.getOrDefault(answer.questionId(), "");
+            if (Boolean.TRUE.equals(answer.correct())) {
                 solvesTotal++;
-                if (answer.getSolvedAt() != null && answer.getSolvedAt().isAfter(since)) {
+                if (answer.solvedAt() != null && answer.solvedAt().isAfter(since)) {
                     solvesRecent++;
                 }
-                if (answer.getSolvedAt() != null) {
-                    feed.add(new RoomLive.FeedItem(RoomLive.FeedKind.SOLVE, toInstant(answer.getSolvedAt()),
-                            user.getUsername(), team, "solved " + challenge.getQuestion(), null, value(answer.getScore())));
+                if (answer.solvedAt() != null) {
+                    feed.add(new RoomLive.FeedItem(RoomLive.FeedKind.SOLVE, toInstant(answer.solvedAt()),
+                            answer.username(), team, "solved " + question, null, value(answer.score())));
                 }
             }
             int wrong = recentWrongAttempts(answer, since);
             wrongRecent += wrong;
             if (wrong > 0) {
-                wrongRecentByChallenge.merge(challenge.getId(), wrong, Integer::sum);
+                wrongRecentByChallenge.merge(answer.questionId(), wrong, Integer::sum);
             }
-            for (CTFEntityHintUsage usage : orEmpty(answer.getHintUsages())) {
+            for (HintFacts usage : hintsByAnswer.getOrDefault(answer.id(), List.of())) {
                 hintsUnlocked++;
-                hintPoints += value(usage.getPointsDeducted());
-                feed.add(new RoomLive.FeedItem(RoomLive.FeedKind.HINT, toInstant(usage.getUsedAt()), user.getUsername(),
-                        team, "unlocked hint " + value(usage.getUsageOrder()) + " on " + challenge.getQuestion(), null,
-                        -value(usage.getPointsDeducted())));
+                hintPoints += value(usage.pointsDeducted());
+                feed.add(new RoomLive.FeedItem(RoomLive.FeedKind.HINT, toInstant(usage.usedAt()), answer.username(),
+                        team, "unlocked hint " + value(usage.usageOrder()) + " on " + question, null,
+                        -value(usage.pointsDeducted())));
             }
         }
 
@@ -328,17 +362,17 @@ public class RoomPlayService {
                 .map(entry -> new RoomLive.TopWrong(titles.get(entry.getKey()), entry.getValue()))
                 .orElse(null);
 
-        Map<String, List<CTFEntityAnswer>> byChallenge = answers.stream()
-                .collect(Collectors.groupingBy(answer -> answer.getCtfEntity().getId()));
+        Map<String, List<AnswerFacts>> byChallenge = answers.stream()
+                .collect(Collectors.groupingBy(AnswerFacts::questionId));
         List<RoomLive.ChallengeHealth> health = challenges.stream().map(challenge -> {
-            List<CTFEntityAnswer> forChallenge = byChallenge.getOrDefault(challenge.getId(), List.of());
+            List<AnswerFacts> forChallenge = byChallenge.getOrDefault(challenge.getId(), List.of());
             return new RoomLive.ChallengeHealth(
                     challenge.getId(),
                     challenge.getQuestion(),
-                    (int) forChallenge.stream().filter(answer -> Boolean.TRUE.equals(answer.getCorrect())).count(),
+                    (int) forChallenge.stream().filter(answer -> Boolean.TRUE.equals(answer.correct())).count(),
                     forChallenge.stream().mapToInt(RoomPlayService::wrongAttempts).sum(),
-                    (int) forChallenge.stream().filter(answer -> value(answer.getAttempts()) > 0).count(),
-                    forChallenge.stream().mapToInt(answer -> orEmpty(answer.getHintUsages()).size()).sum());
+                    (int) forChallenge.stream().filter(answer -> value(answer.attempts()) > 0).count(),
+                    forChallenge.stream().mapToInt(answer -> hintsByAnswer.getOrDefault(answer.id(), List.of()).size()).sum());
         }).sorted(Comparator.comparingInt(RoomLive.ChallengeHealth::wrongAttempts).reversed()
                 .thenComparing(RoomLive.ChallengeHealth::title, Comparator.nullsLast(Comparator.naturalOrder()))).toList();
 
@@ -479,9 +513,14 @@ public class RoomPlayService {
     }
 
     /** A correct answer, solved by {@code cutoff} when there is one. */
-    private static boolean solvedBy(CTFEntityAnswer answer, Instant cutoff) {
-        return Boolean.TRUE.equals(answer.getCorrect())
-                && (cutoff == null || (answer.getSolvedAt() != null && !isAfter(answer.getSolvedAt(), cutoff)));
+    private static boolean solvedBy(AnswerFacts answer, Instant cutoff) {
+        return Boolean.TRUE.equals(answer.correct())
+                && (cutoff == null || (answer.solvedAt() != null && !isAfter(answer.solvedAt(), cutoff)));
+    }
+
+    /** The lab's unlocked hints by answer record. */
+    private Map<String, List<HintFacts>> hintsByAnswer(String roomId) {
+        return answerRepository.hintFactsByRoom(roomId).stream().collect(Collectors.groupingBy(HintFacts::answerId));
     }
 
     private static boolean isAfter(LocalDateTime time, Instant cutoff) {
@@ -663,21 +702,21 @@ public class RoomPlayService {
         return history;
     }
 
-    private static int wrongAttempts(CTFEntityAnswer answer) {
-        return Math.max(0, value(answer.getAttempts()) - (Boolean.TRUE.equals(answer.getCorrect()) ? 1 : 0));
+    private static int wrongAttempts(AnswerFacts answer) {
+        return Math.max(0, value(answer.attempts()) - (Boolean.TRUE.equals(answer.correct()) ? 1 : 0));
     }
 
-    private static int wrongAttempts(CTFEntityAnswer answer, Instant cutoff) {
+    private static int wrongAttempts(AnswerFacts answer, Instant cutoff) {
         if (cutoff == null) {
             return wrongAttempts(answer);
         }
-        int before = (int) orEmpty(answer.getAttemptTimes()).stream().filter(time -> !isAfter(time, cutoff)).count();
+        int before = (int) orEmpty(answer.attemptTimes()).stream().filter(time -> !isAfter(time, cutoff)).count();
         return Math.max(0, before - (solvedBy(answer, cutoff) ? 1 : 0));
     }
 
-    private static int recentWrongAttempts(CTFEntityAnswer answer, LocalDateTime since) {
-        int recent = (int) orEmpty(answer.getAttemptTimes()).stream().filter(time -> time != null && time.isAfter(since)).count();
-        boolean solvedRecently = answer.getSolvedAt() != null && answer.getSolvedAt().isAfter(since);
+    private static int recentWrongAttempts(AnswerFacts answer, LocalDateTime since) {
+        int recent = (int) orEmpty(answer.attemptTimes()).stream().filter(time -> time != null && time.isAfter(since)).count();
+        boolean solvedRecently = answer.solvedAt() != null && answer.solvedAt().isAfter(since);
         return Math.max(0, recent - (solvedRecently ? 1 : 0));
     }
 
@@ -686,8 +725,17 @@ public class RoomPlayService {
     }
 
     private static String teamId(RoomUser player, Map<String, Team> teams) {
-        Team team = player.getUser() != null ? teams.get(player.getUser().getId()) : null;
+        return player.getUser() != null ? teamId(player.getUser().getId(), teams) : null;
+    }
+
+    private static String teamId(String userId, Map<String, Team> teams) {
+        Team team = userId != null ? teams.get(userId) : null;
         return team != null ? team.getId() : null;
+    }
+
+    private static String teamName(String userId, Map<String, Team> teams) {
+        Team team = userId != null ? teams.get(userId) : null;
+        return team != null ? team.getName() : null;
     }
 
     private static String teamName(RoomUser player, Map<String, Team> teams) {
