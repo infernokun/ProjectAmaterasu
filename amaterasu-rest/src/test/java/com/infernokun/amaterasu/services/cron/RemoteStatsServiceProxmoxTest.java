@@ -108,4 +108,37 @@ class RemoteStatsServiceProxmoxTest {
         assertThat(row.getWarning()).startsWith("No answer from");
         assertThat(row.getTotalRam()).isEqualTo(31.2f);
     }
+
+    @Test
+    void anOnlineServerThatMissesOneCheckStaysOnlineWithAWarningAndGoesOfflineOnTheNext() {
+        RemoteServerStats row = reported();
+        row.setId("stats-1");
+        java.time.LocalDateTime readAt = java.time.LocalDateTime.now().minusSeconds(40);
+        row.setUpdatedAt(readAt);
+        server.setRemoteServerStats(row);
+        when(repository.findByRemoteServerId("server-1")).thenReturn(Optional.of(row));
+        RemoteServerStats offline = RemoteServerStats.builder().status(LabStatus.OFFLINE).warning("No answer").build();
+        when(proxmox.nodeStats(server)).thenReturn(offline);
+
+        remoteStats.refresh(server);
+
+        assertThat(row.getStatus()).isEqualTo(LabStatus.ACTIVE);
+        assertThat(row.getWarning()).startsWith("Did not answer at");
+        // Its numbers are not taken for a fresh read
+        assertThat(row.getUpdatedAt()).isEqualTo(readAt);
+        verify(repository).save(row);
+        org.mockito.Mockito.verify(statsService, org.mockito.Mockito.never()).updateStats(any());
+
+        remoteStats.refresh(server);
+        verify(statsService).updateStats(row);
+        assertThat(row.getStatus()).isEqualTo(LabStatus.OFFLINE);
+
+        // An answer starts the count again
+        row.setStatus(LabStatus.ACTIVE);
+        when(proxmox.nodeStats(server)).thenReturn(reported());
+        remoteStats.refresh(server);
+        when(proxmox.nodeStats(server)).thenReturn(offline);
+        remoteStats.refresh(server);
+        assertThat(row.getStatus()).isEqualTo(LabStatus.ACTIVE);
+    }
 }
