@@ -6,7 +6,7 @@ import tempfile
 
 from aiohttp import web
 
-from . import auth, compose, docker, host
+from . import auth, compose, docker, host, usage
 from . import exec as terminal
 from .accounts import Accounts
 from .check import Checks
@@ -73,6 +73,10 @@ async def health(request):
 
 async def stats(request):
     return web.json_response(await host.stats(request.app[CONFIG]))
+
+
+async def container_stats(request):
+    return web.json_response({"containers": await usage.containers(request.app[CONFIG])})
 
 
 async def list_images(request):
@@ -183,6 +187,16 @@ async def sessions(request):
     return web.json_response(await request.app[SESSIONS].count(request.match_info["project"]))
 
 
+async def lab_stats(request):
+    labs = labs_of(request)
+    project = request.match_info["project"]
+    labs.require_project(project)
+    found = await usage.containers(request.app[CONFIG], usage.project_filters(project))
+    if not found and labs.meta(project) is None:
+        raise NotFound(f"No lab copy {project} on this host")
+    return web.json_response({"project": project, "containers": found})
+
+
 async def exec_ws(request):
     labs = labs_of(request)
     labs.require_project(request.match_info["project"])
@@ -205,6 +219,7 @@ def create_app(config, token, fingerprint=""):
         web.get("/healthz", healthz),
         web.get("/v1/health", health),
         web.get("/v1/stats", stats),
+        web.get("/v1/stats/containers", container_stats),
         web.get("/v1/images", list_images),
         web.post("/v1/images/check", check_images),
         web.post("/v1/images/load", load_images),
@@ -223,6 +238,7 @@ def create_app(config, token, fingerprint=""):
         web.post(lab + "/check", check),
         web.post(lab + "/accounts", accounts),
         web.get(lab + "/sessions", sessions),
+        web.get(lab + "/stats", lab_stats),
         web.get(lab + "/exec", exec_ws),
     ])
     return app
