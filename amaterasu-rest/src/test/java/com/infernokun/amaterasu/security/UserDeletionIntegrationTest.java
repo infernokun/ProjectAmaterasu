@@ -13,6 +13,7 @@ import com.infernokun.amaterasu.models.entities.lab.PlayerCopyWait;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.Role;
@@ -89,7 +90,7 @@ class UserDeletionIntegrationTest extends IntegrationSupport {
         server.setDockerConnection(DockerConnection.AGENT);
         server = remoteServerRepository.save(server);
         room = roomRepository.save(Room.builder().name(unique("room")).environment(lab)
-                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE).build());
+                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE).labState(LabRunState.RUNNING).build());
         LabTracker tracker = LabTracker.builder().labStarted(lab).roomId(room.getId())
                 .labStatus(LabStatus.ACTIVE).remoteServer(server).build();
         DockerServiceInfo bastion = new DockerServiceInfo();
@@ -107,6 +108,7 @@ class UserDeletionIntegrationTest extends IntegrationSupport {
     void aPlayerWhoSignedInAndPlayedCanBeDeleted() throws Exception {
         User ana = user(Role.MEMBER, null);
         RoomUser seat = join(ana, room);
+        inSession(room, ana);
         String token = token(ana);
         String login = data(call(get("/api/lab-tracker/" + copy.getId() + "/access"), token)
                 .andExpect(status().isOk()).andReturn()).get("username").asText();

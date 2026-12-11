@@ -29,18 +29,29 @@ def require_name(name):
 
 
 class Helper:
+    # On a timeout the helper gets SIGTERM (sudo passes it on; SIGKILL it cannot) and this long to stop
+    GRACE = 30
+
     def __init__(self, config):
         self.config = config
 
     def __call__(self, *args, stdin=None, timeout=None):
         try:
-            result = subprocess.run([*self.config.helper, *args], stdin=stdin, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, universal_newlines=True,
-                                    timeout=timeout or self.config.cmd_timeout)
-        except subprocess.TimeoutExpired:
-            raise AgentError(f"The helper ran past its timeout on {args[0]}", status=504, code="timeout")
+            proc = subprocess.Popen([*self.config.helper, *args], stdin=stdin, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, universal_newlines=True)
         except OSError as e:
             raise HelperError(f"Could not run the helper: {e}")
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout or self.config.cmd_timeout)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=self.GRACE)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+            raise AgentError(f"The helper ran past its timeout on {args[0]}", status=504, code="timeout")
+        result = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
         try:
             out = json.loads(result.stdout.strip().splitlines()[-1]) if result.stdout.strip() else {}
         except ValueError:
@@ -89,12 +100,12 @@ class Datasets:
     def state(entry, job):
         if job and job.state in ("queued", "running"):
             return "loading" if job.action == "load" else "unloading"
+        if job and job.state == "failed":
+            return "failed"
         if entry and entry.get("partial"):
             return "partial"
         if entry and entry.get("loaded"):
             return "loaded"
-        if job and job.state == "failed" and job.action == "load":
-            return "failed"
         return "not_loaded" if entry and entry.get("staged") else "missing"
 
     def _view(self, entry, name):
@@ -102,7 +113,7 @@ class Datasets:
         entry = entry or {}
         return {"name": name, "state": self.state(entry, job), "staged": entry.get("staged"),
                 "loaded": bool(entry.get("loaded")), "loadedAt": entry.get("loadedAt"),
-                "expectedRecords": entry.get("records"), "kibana": entry.get("kibana"),
+                "expectedRecords": entry.get("records"), "shortOf": entry.get("shortOf"), "kibana": entry.get("kibana"),
                 "job": job.view() if job else None}
 
     def list(self):
@@ -185,7 +196,10 @@ class Datasets:
         try:
             result = self.helper(job.action, name, timeout=self.config.job_timeout)
             job.state = "succeeded"
-            if job.action == "load":
+            if job.action == "load" and result.get("shortOf"):
+                job.message = f"only {result.get('records', 0)} of the {result['shortOf']} records the last full load " \
+                              f"had, after {result.get('seconds', 0)}s"
+            elif job.action == "load":
                 job.message = "already loaded" if result.get("already") else \
                     f"{result.get('records', 0)} records in {result.get('seconds', 0)}s"
             else:

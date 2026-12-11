@@ -14,6 +14,8 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.DockerConnection;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.LabAccountState;
+import com.infernokun.amaterasu.models.enums.LabRunState;
+import com.infernokun.amaterasu.models.enums.LabSessionEnd;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.Role;
@@ -28,10 +30,12 @@ import com.infernokun.amaterasu.utils.AESUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +47,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
@@ -54,8 +59,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Each player's own login on a shared copy: made on first access, kept across fresh deployments, locked when the
- * player loses the copy and unlocked when they get it back, removed on start over. Staff keep the shared login.
+ * Each player's own login on a shared copy: made on first access by a player in the lab's session, kept across fresh
+ * deployments, locked when the player loses the copy and unlocked when they get it back, removed on start over.
+ * Staff keep the shared login. Players here have joined every running lab's session unless a test says otherwise.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -92,6 +98,8 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
     private Team blue;
     private LabTracker redCopy;
     private LabTracker blueCopy;
+    /** Running labs whose session every player joins on getting a token. */
+    private final List<Room> running = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -111,8 +119,9 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
         server = remoteServerRepository.save(server);
         // Own logins are on shared copies: redCopy is this lab's, blueCopy another lab's
         room = roomRepository.save(Room.builder().name(unique("room")).environment(lab)
-                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE)
+                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE).labState(LabRunState.RUNNING)
                 .facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+        running.add(room);
         other = roomRepository.save(Room.builder().name(unique("room")).environment(lab)
                 .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE).published(false).build());
         red = team();
@@ -128,9 +137,19 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
 
     /** A team's copy in a lab with a copy per team or player. */
     private LabTracker teamCopy(Team team) {
-        roomRepository.save(Room.builder().name(unique("room")).environment(lab)
-                .environmentMode(EnvironmentMode.PER_TEAM).teamMode(TeamMode.SITE).build());
+        running.add(roomRepository.save(Room.builder().name(unique("room")).environment(lab)
+                .environmentMode(EnvironmentMode.PER_TEAM).teamMode(TeamMode.SITE).labState(LabRunState.RUNNING).build()));
         return running(tracker(lab, team, LabStatus.ACTIVE, server));
+    }
+
+    @Override
+    String token(User user) throws Exception {
+        running.forEach(lab -> inSession(roomRepository.findById(lab.getId()).orElseThrow(), user));
+        return notJoined(user);
+    }
+
+    private String notJoined(User user) throws Exception {
+        return super.token(user);
     }
 
     private LabTracker running(LabTracker tracker) {
@@ -254,8 +273,73 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
     }
 
     @Test
+    void aPlayerWhoHasNotJoinedGetsNoLoginOfTheirOwn() throws Exception {
+        User ana = user(Role.MEMBER, red);
+        String token = notJoined(ana);
+        String body = call(get("/api/lab-tracker/" + redCopy.getId() + "/access"), token).andExpect(status().isConflict())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("Join the lab").doesNotContain(SHARED);
+        call(post("/api/lab-tracker/" + redCopy.getId() + "/services/bastion/terminal"), token)
+                .andExpect(status().isConflict());
+        assertThat(calls).isEmpty();
+        assertThat(accounts.findByTrackerId(redCopy.getId())).isEmpty();
+    }
+
+    @Test
+    void aPausedLabMakesNoNewLoginButKeepsTheOnesItHas() throws Exception {
+        User ana = user(Role.MEMBER, red);
+        User bob = user(Role.MEMBER, red);
+        String anas = token(ana);
+        String bobs = token(bob);
+        JsonNode login = access(redCopy, anas);
+        room.setLabState(LabRunState.PAUSED);
+        room = roomRepository.save(room);
+
+        assertThat(access(redCopy, anas).get("password").asText()).isEqualTo(login.get("password").asText());
+        call(get("/api/lab-tracker/" + redCopy.getId() + "/access"), bobs).andExpect(status().isConflict());
+        assertThat(calls).hasSize(1);
+    }
+
+    @Test
+    void aNewSessionMakesLoginsOnlyForThoseWhoJoinIt() throws Exception {
+        User ana = user(Role.MEMBER, red);
+        User bob = user(Role.MEMBER, red);
+        JsonNode anas = access(redCopy, token(ana));
+        access(redCopy, token(bob));
+        // Stop and Start: the session ends, the copy is deployed fresh
+        labSessionService.end(room, "staff", LabSessionEnd.MANUAL, Instant.now());
+        labSessionService.begin(room, "staff", Instant.now());
+        LabTracker fresh = labTrackerRepository.findById(redCopy.getId()).orElseThrow();
+        fresh.noteContainers("bastion:second-session");
+        labTrackerRepository.save(fresh);
+
+        labAccountService.sync(redCopy.getId());
+        assertThat(calls("add")).hasSize(2);
+
+        inSession(room, ana);
+        labAccountService.sync(redCopy.getId());
+        assertThat(calls("add")).hasSize(3).last().satisfies(call -> {
+            assertThat(call.username()).isEqualTo(anas.get("username").asText());
+            assertThat(call.password()).isEqualTo(anas.get("password").asText());
+        });
+        assertThat(account(redCopy, bob).getGeneration()).isNotEqualTo(fresh.currentGeneration());
+    }
+
+    @Test
+    void aPlayerBannedWhileTheirRequestWaitedGetsNoLogin() throws Exception {
+        User ana = user(Role.MEMBER, red);
+        join(ana, room);
+        token(ana);
+        send(put("/api/room/" + room.getId() + "/manage/players/" + ana.getId() + "/status"),
+                Map.of("status", "BANNED", "reason", "Shared answers"), token(facilitator)).andExpect(status().isOk());
+        assertThatThrownBy(() -> labAccountService.ensure(redCopy, ana)).isInstanceOf(AccessDeniedException.class);
+        assertThat(calls).isEmpty();
+    }
+
+    @Test
     void concurrentFirstRequestsMakeOneLogin() throws Exception {
         User ana = user(Role.MEMBER, red);
+        token(ana);
         CountDownLatch go = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
@@ -280,15 +364,17 @@ class PlayerLoginsIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void namesThatCleanUpTheSameGetANumber() {
+    void namesThatCleanUpTheSameGetANumber() throws Exception {
         String name = unique("Ana.");
         User first = named(name);
         User second = named(name.toLowerCase().replace('.', ' '));
+        inSession(room, first, second);
         String expected = "p-" + name.toLowerCase().replace('.', '-');
         assertThat(labAccountService.ensure(redCopy, first).username()).isEqualTo(expected);
         assertThat(labAccountService.ensure(redCopy, second).username()).isEqualTo(expected + "2");
         User longName = user(Role.MEMBER, red);
         longName.setUsername("x".repeat(40));
+        inSession(room, longName);
         assertThat(labAccountService.ensure(redCopy, userRepository.save(longName)).username()).hasSize(32).startsWith("p-xxx");
     }
 

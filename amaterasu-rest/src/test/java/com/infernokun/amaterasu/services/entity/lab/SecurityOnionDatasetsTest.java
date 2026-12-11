@@ -54,7 +54,18 @@ class SecurityOnionDatasetsTest {
     }
 
     private static Dataset state(String name, String state) {
-        return new Dataset(name, state, "loaded".equals(state), "loaded".equals(state) ? 16503L : null, null, null, null, null);
+        return new Dataset(name, state, "loaded".equals(state), "loaded".equals(state) ? 16503L : null, null, null, null, null, null);
+    }
+
+    private static Dataset failed(String name, String action) {
+        return new Dataset(name, "failed", false, null, null, action, "failed", "Elasticsearch refused", null);
+    }
+
+    private RemoteServer node(String id, String name) {
+        RemoteServer other = RemoteServer.builder().name(name).ipAddress("192.168.10.16").port(9443)
+                .serverType(ServerType.SECURITY_ONION).build();
+        other.setId(id);
+        return other;
     }
 
     private Room room(String dataset, LabRunState state) {
@@ -125,6 +136,71 @@ class SecurityOnionDatasetsTest {
         datasets.reconcile();
         datasets.reconcile();
         verify(client, never()).load(any(), anyString());
+    }
+
+    @Test
+    void aFailedUnloadWaitsBeforeTryingAgainAndAFailedLoadIsUnloadedAtOnce() {
+        Room stopped = room("dead-air", LabRunState.STOPPED);
+        onNode(failed("dead-air", "unload"));
+        datasets.reconcile();
+        datasets.reconcile();
+        verify(client, never()).unload(any(), anyString());
+        assertThat(datasets.status(stopped).message()).startsWith("Removing failed, tried again within 5 minutes");
+
+        onNode(failed("dead-air", "load"));
+        datasets.reconcile();
+        verify(client).unload(node, "dead-air");
+    }
+
+    @Test
+    void aFailedUnloadOfAWantedDatasetLoadsItAgainAtOnce() {
+        room("dead-air", LabRunState.RUNNING);
+        onNode(failed("dead-air", "unload"));
+        datasets.reconcile();
+        verify(client).load(node, "dead-air");
+    }
+
+    @Test
+    void aShortLoadIsShown() {
+        Room running = room("dead-air", LabRunState.RUNNING);
+        Dataset shortLoad = new Dataset("dead-air", "loaded", true, null, 9000L, "load", "succeeded", "only 9000", 16503L);
+        onNode(shortLoad);
+        when(client.dataset(any(), anyString())).thenReturn(shortLoad);
+        datasets.reconcile();
+        assertThat(datasets.status(running).message()).isEqualTo("Loaded, but only 9000 of the 16503 records the last full load had");
+    }
+
+    @Test
+    void withTwoNodesTheOneHoldingTheDatasetIsTheOneShown() {
+        RemoteServer stale = node("so-0", "old-so");
+        when(servers.findByServerType(ServerType.SECURITY_ONION)).thenReturn(List.of(stale, node));
+        Room running = room("dead-air", LabRunState.RUNNING);
+        when(client.datasets(stale)).thenThrow(new AgentException("unreachable", "Could not reach", List.of()));
+        onNode(state("dead-air", "loaded"));
+        datasets.reconcile();
+        assertThat(datasets.status(running).state()).isEqualTo("loaded");
+        assertThat(datasets.status(running).server()).isEqualTo("so");
+
+        // Staged on both: loaded on the first only, and the one without it does not hide that
+        org.mockito.Mockito.reset(client);
+        when(client.datasets(stale)).thenReturn(List.of(state("dead-air", "not_loaded")));
+        when(client.datasets(node)).thenReturn(List.of(state("dead-air", "not_loaded")));
+        when(client.load(any(), anyString())).thenAnswer(call -> state(call.getArgument(1), "loading"));
+        datasets.reconcile();
+        verify(client).load(stale, "dead-air");
+        verify(client, never()).load(node, "dead-air");
+        assertThat(datasets.status(running).server()).isEqualTo("old-so");
+    }
+
+    @Test
+    void withTwoNodesNoneHoldingItIsMissingNotUnreachable() {
+        RemoteServer other = node("so-2", "so-b");
+        when(servers.findByServerType(ServerType.SECURITY_ONION)).thenReturn(List.of(node, other));
+        Room running = room("dead-air", LabRunState.RUNNING);
+        onNode();
+        when(client.datasets(other)).thenReturn(List.of());
+        datasets.reconcile();
+        assertThat(datasets.status(running).state()).isEqualTo("missing");
     }
 
     @Test

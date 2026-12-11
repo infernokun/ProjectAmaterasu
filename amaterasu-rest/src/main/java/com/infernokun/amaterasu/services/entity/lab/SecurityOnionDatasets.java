@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,7 +41,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Keeps each Security Onion node's datasets in line with the labs: a dataset is loaded while any lab whose
  * environment names it is running or paused, and unloaded when none is (stopped, its environment changed, or the
  * lab deleted). Runs on every lab change and every 20 seconds, so a node that was down, or a load that failed, is
- * put right without anyone acting. The agent does the work in the background; this only asks and reads.
+ * put right without anyone acting. The agent does the work in the background; this only asks and reads. With more
+ * than one node, a dataset is loaded on one: the first that already holds it, else the first that has it staged.
  */
 @Service
 public class SecurityOnionDatasets {
@@ -49,6 +51,8 @@ public class SecurityOnionDatasets {
     static final Duration RETRY = Duration.ofMinutes(5);
     private static final Set<String> LOADABLE = Set.of("not_loaded", "partial");
     private static final Set<String> UNLOADABLE = Set.of("loaded", "partial");
+    /** States of a dataset a node holds or is working on, so that node keeps it. */
+    private static final Set<String> HELD = Set.of("loaded", "loading", "unloading", "partial", "failed");
 
     /** What staff see for a lab's dataset. */
     public record Status(String dataset, String server, String state, Long records, Long expectedRecords,
@@ -145,9 +149,8 @@ public class SecurityOnionDatasets {
             if (nodes.isEmpty()) {
                 wanted.keySet().forEach(dataset -> statuses.put(dataset, new Status(dataset, null, "no_server", null, null,
                         "No Security Onion server: add one in Admin, Servers", now)));
-            }
-            for (RemoteServer node : nodes) {
-                reconcile(node, wanted, now);
+            } else {
+                reconcile(nodes, wanted, now);
             }
             statuses.keySet().retainAll(wanted.keySet());
             // Staff pages reload on room activity: tell them when what they show changed, and only then
@@ -164,48 +167,100 @@ public class SecurityOnionDatasets {
         }
     }
 
-    private void reconcile(RemoteServer node, Map<String, Boolean> wanted, Instant now) {
-        Map<String, Dataset> present = new HashMap<>();
-        try {
-            client.datasets(node).forEach(dataset -> present.put(dataset.name(), dataset));
-        } catch (AgentException e) {
-            wanted.keySet().forEach(dataset -> statuses.put(dataset, new Status(dataset, node.getName(), "unreachable",
-                    null, null, e.full(), now)));
-            return;
+    private void reconcile(List<RemoteServer> nodes, Map<String, Boolean> wanted, Instant now) {
+        Map<RemoteServer, Map<String, Dataset>> seen = new LinkedHashMap<>();
+        Map<RemoteServer, AgentException> down = new LinkedHashMap<>();
+        for (RemoteServer node : nodes) {
+            try {
+                Map<String, Dataset> present = new HashMap<>();
+                client.datasets(node).forEach(dataset -> present.put(dataset.name(), dataset));
+                seen.put(node, present);
+            } catch (AgentException e) {
+                down.put(node, e);
+            }
         }
         Set<String> names = new TreeSet<>(wanted.keySet());
-        names.addAll(present.keySet());
+        seen.values().forEach(present -> names.addAll(present.keySet()));
         for (String name : names) {
             boolean want = wanted.getOrDefault(name, false);
-            Dataset dataset = present.getOrDefault(name, Dataset.missing(name));
-            String key = node.getId() + "/" + name;
-            String message = null;
-            try {
-                if ("failed".equals(dataset.state())) {
-                    failedSince.putIfAbsent(key, now);
-                } else {
-                    failedSince.remove(key);
+            RemoteServer owner = owner(name, seen);
+            Status status = null;
+            for (Map.Entry<RemoteServer, Map<String, Dataset>> entry : seen.entrySet()) {
+                RemoteServer node = entry.getKey();
+                Dataset dataset = entry.getValue().getOrDefault(name, Dataset.missing(name));
+                // Only the owner loads; any node unloads what no lab wants
+                if (node != owner && want) {
+                    continue;
                 }
-                boolean retry = "failed".equals(dataset.state()) && failedSince.get(key).plus(RETRY).isBefore(now);
-                if (want && (LOADABLE.contains(dataset.state()) || retry)) {
-                    dataset = client.load(node, name);
-                    failedSince.remove(key);
-                    record("SECURITY_ONION_LOAD", node, name);
-                } else if (!want && UNLOADABLE.contains(dataset.state())) {
-                    dataset = client.unload(node, name);
-                    record("SECURITY_ONION_UNLOAD", node, name);
-                } else if (want && "loaded".equals(dataset.state())) {
-                    dataset = client.dataset(node, name);
+                Status after = reconcile(node, name, dataset, want, now);
+                if (node == owner) {
+                    status = after;
                 }
-            } catch (AgentException e) {
-                message = e.full();
-                LOGGER.warn("Security Onion dataset {} on {}: {}", name, node.getName(), message);
             }
-            if (wanted.containsKey(name)) {
-                statuses.put(name, new Status(name, node.getName(), dataset.state(), dataset.records(),
-                        dataset.expectedRecords(), message != null ? message : describe(dataset, want), now));
+            if (!wanted.containsKey(name)) {
+                continue;
+            }
+            if (status == null && !down.isEmpty()) {
+                Map.Entry<RemoteServer, AgentException> first = down.entrySet().iterator().next();
+                status = new Status(name, first.getKey().getName(), "unreachable", null, null, first.getValue().full(), now);
+            } else if (status == null) {
+                RemoteServer first = seen.keySet().iterator().next();
+                status = new Status(name, first.getName(), "missing", null, null, describe(Dataset.missing(name), want), now);
+            }
+            statuses.put(name, status);
+        }
+    }
+
+    /** The node a dataset belongs on: the first holding it, else the first with it staged; null when none has it. */
+    private static RemoteServer owner(String name, Map<RemoteServer, Map<String, Dataset>> seen) {
+        RemoteServer staged = null;
+        for (Map.Entry<RemoteServer, Map<String, Dataset>> entry : seen.entrySet()) {
+            Dataset dataset = entry.getValue().get(name);
+            if (dataset == null) {
+                continue;
+            }
+            if (HELD.contains(dataset.state())) {
+                return entry.getKey();
+            }
+            if (staged == null && "not_loaded".equals(dataset.state())) {
+                staged = entry.getKey();
             }
         }
+        return staged;
+    }
+
+    /** Loads or unloads one dataset on one node as wanted; the status to show for it there. */
+    private Status reconcile(RemoteServer node, String name, Dataset dataset, boolean want, Instant now) {
+        String key = node.getId() + "/" + name;
+        String message = null;
+        try {
+            boolean failed = "failed".equals(dataset.state());
+            if (failed) {
+                failedSince.putIfAbsent(key, now);
+            } else {
+                failedSince.remove(key);
+            }
+            // The action that failed is tried again after a wait; the other one at once. Agents before 0.3.0 report
+            // only failed loads, without fail-safe unloads
+            String failedAction = dataset.jobAction() != null ? dataset.jobAction() : "load";
+            boolean due = failed && failedSince.get(key).plus(RETRY).isBefore(now);
+            if (want && (LOADABLE.contains(dataset.state()) || failed && (due || !"load".equals(failedAction)))) {
+                dataset = client.load(node, name);
+                failedSince.remove(key);
+                record("SECURITY_ONION_LOAD", node, name);
+            } else if (!want && (UNLOADABLE.contains(dataset.state()) || failed && (due || !"unload".equals(failedAction)))) {
+                dataset = client.unload(node, name);
+                failedSince.remove(key);
+                record("SECURITY_ONION_UNLOAD", node, name);
+            } else if (want && "loaded".equals(dataset.state())) {
+                dataset = client.dataset(node, name);
+            }
+        } catch (AgentException e) {
+            message = e.full();
+            LOGGER.warn("Security Onion dataset {} on {}: {}", name, node.getName(), message);
+        }
+        return new Status(name, node.getName(), dataset.state(), dataset.records(), dataset.expectedRecords(),
+                message != null ? message : describe(dataset, want), now);
     }
 
     private static boolean same(Status a, Status b) {
@@ -216,11 +271,15 @@ public class SecurityOnionDatasets {
     private static String describe(Dataset dataset, boolean want) {
         return switch (dataset.state()) {
             case "missing" -> "Not on the node: upload it (lab push-dataset) before starting the lab";
-            case "failed" -> "Load failed, tried again within " + RETRY.toMinutes() + " minutes: " + dataset.jobMessage();
+            case "failed" -> ("unload".equals(dataset.jobAction()) ? "Removing failed" : "Load failed")
+                    + ", tried again within " + RETRY.toMinutes() + " minutes: " + dataset.jobMessage();
             case "loading" -> "Loading; Security Onion takes a minute or two";
             case "unloading" -> "Removing";
-            case "loaded" -> dataset.jobMessage() != null ? "Loaded (" + dataset.jobMessage() + ")" : "Loaded";
-            case "partial" -> "A load stopped halfway; it is being cleaned up";
+            case "loaded" -> dataset.shortOf() != null
+                    ? "Loaded, but only " + dataset.expectedRecords() + " of the " + dataset.shortOf()
+                    + " records the last full load had"
+                    : dataset.jobMessage() != null ? "Loaded (" + dataset.jobMessage() + ")" : "Loaded";
+            case "partial" -> "A load or removal stopped halfway; it is being cleaned up";
             default -> want ? "Waiting to load" : "Not loaded";
         };
     }

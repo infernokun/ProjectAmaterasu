@@ -22,6 +22,7 @@ class FakeNode:
             "AMATERASU_SO_IMPORTS": os.path.join(root, "import"),
             "FAKE_SO_STORE": os.path.join(root, "records.json"),
             "AMATERASU_SO_SETTLE": "0",
+            "AMATERASU_SO_LIMIT": "5",
             "PATH": os.path.join(HERE, "fake_bin") + os.pathsep + os.environ.get("PATH", ""),
         }
         self.saved = {k: os.environ.get(k) for k in self.env}
@@ -34,8 +35,9 @@ class FakeNode:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        os.environ.pop("FAKE_SO_FAIL", None)
-        os.environ.pop("FAKE_KIBANA_FAIL", None)
+        for key in ("FAKE_SO_FAIL", "FAKE_KIBANA_FAIL", "FAKE_ES_FAIL", "FAKE_ES_WITHOUT_STATUS", "FAKE_SO_PER_FILE",
+                    "FAKE_SO_SLOW"):
+            os.environ.pop(key, None)
         self.dir.cleanup()
 
     def records(self):

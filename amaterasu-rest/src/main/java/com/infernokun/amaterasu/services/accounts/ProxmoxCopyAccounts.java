@@ -59,6 +59,17 @@ public class ProxmoxCopyAccounts implements CopyAccounts {
     }
 
     @Override
+    public String notReady(LabTracker tracker) {
+        List<String> waiting = PlayerLogins.accountVms(tracker).stream()
+                .filter(vm -> !"running".equals(vm.getStatus()) || !Boolean.TRUE.equals(vm.getReady()))
+                .map(ProxmoxCopyAccounts::name).toList();
+        if (waiting.isEmpty()) {
+            return null;
+        }
+        return String.join(", ", waiting) + (waiting.size() == 1 ? " is" : " are") + " still starting up";
+    }
+
+    @Override
     public int maxNameLength(LabTracker tracker) {
         return PlayerLogins.accountVms(tracker).stream().anyMatch(ProxmoxVM::isWindows) ? WINDOWS_MAX_NAME : 32;
     }

@@ -18,6 +18,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionalEventListener;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -54,6 +56,12 @@ public class HubDirectorySync {
     static final Set<Role> STAFF_ROLES = EnumSet.of(Role.ADMIN, Role.CREATOR, Role.FACILITATOR);
     // lldap takes nearly anything, but the player services put the id in a DN and a login form
     private static final Pattern ID = Pattern.compile("[a-z0-9._-]{1,64}");
+    /** A sync that carries a password and fails is tried again this many times, waiting twice as long each time. */
+    static final int RETRIES = 8;
+    static final Duration FIRST_WAIT = Duration.ofSeconds(30);
+    static final Duration MAX_WAIT = Duration.ofMinutes(5);
+    /** After lldap did not answer, password syncs wait this long before trying it again, instead of timing out. */
+    static final Duration DOWN_FOR = Duration.ofSeconds(30);
 
     private final UserRepository users;
     private final TeamRepository teams;
@@ -63,6 +71,15 @@ public class HubDirectorySync {
     private final Executor runner;
     private final AtomicBoolean reconcileQueued = new AtomicBoolean();
     private final Set<String> skipped = ConcurrentHashMap.newKeySet();
+    /** The password is held only until the retry runs or runs out. */
+    private record Retry(String password, int attempt, Instant due) {
+        @Override
+        public String toString() {
+            return "Retry[attempt=" + attempt + ", due=" + due + "]";
+        }
+    }
+    private final Map<String, Retry> retries = new ConcurrentHashMap<>();
+    private volatile Instant downUntil = Instant.EPOCH;
 
     @Autowired
     public HubDirectorySync(UserRepository users, TeamRepository teams, HubLdapClient client,
@@ -116,8 +133,65 @@ public class HubDirectorySync {
     @TransactionalEventListener(fallbackExecution = true)
     public void onSync(HubSyncEvent event) {
         if (enabled) {
-            event.userIds().forEach(userId -> submit(() -> sync(userId, event.password())));
+            Instant now = Instant.now();
+            event.userIds().forEach(userId -> submit(() -> sync(userId, event.password(), 0, now)));
         }
+    }
+
+    /** Password syncs that failed, tried again when due. */
+    @Scheduled(fixedDelayString = "${amaterasu.hub-ldap.retry-ms:15000}", initialDelay = 15000)
+    public void retryDue() {
+        if (enabled) {
+            retryDue(Instant.now());
+        }
+    }
+
+    void retryDue(Instant now) {
+        retries.forEach((userId, retry) -> {
+            if (!retry.due().isAfter(now) && retries.remove(userId, retry)) {
+                submit(() -> sync(userId, retry.password(), retry.attempt(), now));
+            }
+        });
+    }
+
+    int retriesWaiting() {
+        return retries.size();
+    }
+
+    /**
+     * A sync with the password kept for another try when the directory fails it: the password exists only in this
+     * event, so a sign in while lldap is down would otherwise leave the player out until they sign in again.
+     */
+    private void sync(String userId, String password, int attempt, Instant now) {
+        if (password == null) {
+            sync(userId, null);
+            return;
+        }
+        if (now.isBefore(downUntil)) {
+            later(userId, password, attempt, downUntil);
+            return;
+        }
+        try {
+            sync(userId, password);
+            retries.remove(userId);
+        } catch (HubLdapException e) {
+            if (e.unreachable()) {
+                downUntil = now.plus(DOWN_FOR);
+            }
+            if (attempt + 1 >= RETRIES) {
+                LOGGER.warn("Directory sync of {} gave up after {} tries: {}", userId, RETRIES, e.getMessage());
+                retries.remove(userId);
+                return;
+            }
+            Duration wait = FIRST_WAIT.multipliedBy(1L << Math.min(attempt, 10));
+            later(userId, password, attempt + 1, now.plus(wait.compareTo(MAX_WAIT) > 0 ? MAX_WAIT : wait));
+            LOGGER.warn("Directory sync of {} failed, trying again: {}", userId, e.getMessage());
+        }
+    }
+
+    private void later(String userId, String password, int attempt, Instant due) {
+        // A newer password for the same account replaces an older one waiting
+        retries.put(userId, new Retry(password, attempt, due));
     }
 
     /** Team moves, removals, disables and deletes. */
@@ -185,11 +259,35 @@ public class HubDirectorySync {
             }
             return;
         }
-        if ((entry.isEmpty() || !owned(entry.get())) && password == null) {
+        if (entry.isPresent() && !owned(entry.get())) {
+            // Someone else's entry (made by hand, or a service's): never adopted
+            if (skipped.add("foreign:" + id)) {
+                LOGGER.warn("Directory sync skips account {}: the directory has an entry by that name it does not manage", id);
+            }
+            return;
+        }
+        if (entry.isEmpty() && password == null) {
             // Made at their next sign in, when the password is known
             return;
         }
-        DirectoryUser current = entry.isPresent() ? profile(entry.get(), user) : create(id, user);
+        if (entry.isEmpty()) {
+            DirectoryUser created = create(id, user);
+            try {
+                // The players group first: it is what marks the entry as managed here
+                memberships(created, user, groupIds());
+            } catch (HubLdapException e) {
+                try {
+                    client.deleteUser(id);
+                } catch (HubLdapException again) {
+                    LOGGER.warn("Directory user {} was made but not marked as managed; remove it by hand: {}", id, again.getMessage());
+                }
+                throw e;
+            }
+            client.setPassword(id, password);
+            LOGGER.info("Directory password set for {}", id);
+            return;
+        }
+        DirectoryUser current = profile(entry.get(), user);
         if (password != null && !client.canBind(id, password)) {
             client.setPassword(id, password);
             LOGGER.info("Directory password set for {}", id);

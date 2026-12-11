@@ -15,6 +15,11 @@ public interface CopyAccounts {
     /** Whether the copy's hosts are up, so an action can run now. */
     boolean running(LabTracker tracker);
 
+    /** While the copy runs but not every host is up: which is not, in words for players ("VM win10 is starting"). */
+    default String notReady(LabTracker tracker) {
+        return null;
+    }
+
     /** The longest login name every host of the copy takes (Windows: 20). */
     default int maxNameLength(LabTracker tracker) {
         return 32;
