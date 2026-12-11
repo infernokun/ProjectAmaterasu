@@ -433,7 +433,8 @@ class PlayerCopiesIntegrationTest extends IntegrationSupport {
             }
             assertThat(admitted).hasSize(2);
             assertThat(admitted.stream().map(a -> a.ticket().tracker().getOwnerUserId()).distinct()).hasSize(2);
-            assertThat(waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())).hasSize(2);
+            // Their places are kept until their starts begin, but they no longer count as waiting
+            assertThat(line.line(room)).hasSize(2);
             admitted.forEach(a -> line.release(a.ticket().tracker().getId()));
         } finally {
             pool.shutdownNow();
