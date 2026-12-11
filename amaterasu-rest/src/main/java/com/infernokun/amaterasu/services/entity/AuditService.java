@@ -21,8 +21,9 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Records who did what. Recording runs in its own transaction and never throws, so an audit
- * problem can't fail or roll back the action being recorded.
+ * Records who did what. Recording runs in its own transaction off the caller's thread (see {@link SideWrites}) and
+ * never throws, so an audit problem can't fail or roll back the action being recorded, and recording never needs a
+ * second connection while the action holds one.
  */
 @Service
 public class AuditService {
@@ -36,12 +37,15 @@ public class AuditService {
     private final CurrentUser currentUser;
     private final TransactionTemplate ownTransaction;
     private final ApplicationEventPublisher events;
+    private final SideWrites sideWrites;
 
     public AuditService(AuditEventRepository repository, CurrentUser currentUser,
-                        PlatformTransactionManager transactionManager, ApplicationEventPublisher events) {
+                        PlatformTransactionManager transactionManager, ApplicationEventPublisher events,
+                        SideWrites sideWrites) {
         this.repository = repository;
         this.currentUser = currentUser;
         this.events = events;
+        this.sideWrites = sideWrites;
         this.ownTransaction = new TransactionTemplate(transactionManager);
         this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -82,7 +86,9 @@ public class AuditService {
                     .teamId(teamId)
                     .detail(clip(detail, MAX_DETAIL))
                     .build();
-            ownTransaction.executeWithoutResult(status -> repository.save(event));
+            sideWrites.submit("record audit event " + action,
+                    () -> ownTransaction.executeWithoutResult(status -> repository.save(event)));
+            // Listeners run once the action commits
             events.publishEvent(new AuditRecordedEvent(event));
         } catch (RuntimeException e) {
             LOGGER.warn("Could not record audit event {} on {} {}", action, targetType, targetId, e);

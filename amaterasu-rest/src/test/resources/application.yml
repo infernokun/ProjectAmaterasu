@@ -35,6 +35,9 @@ amaterasu:
   # Waiting lines move on the calling thread too
   player-copies:
     async: false
+  # Audit rows and notifications are written before the request returns
+  side-writes:
+    async: false
   sshPort: 22
   chatSocket: ""
 
