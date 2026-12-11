@@ -207,12 +207,17 @@ public class LabTrackerService extends BaseService {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void saveProgress(LabTracker tracker) {
+        // Copies of the lists: the deploy keeps changing the tracker's own while this is written
         entityManager.createQuery("update LabTracker t set t.vms = :vms, t.bridges = :bridges, t.segments = :segments,"
                         + " t.peerServer = :peer where t.id = :id")
-                .setParameter("vms", tracker.getVms()).setParameter("bridges", tracker.getBridges())
-                .setParameter("segments", tracker.getSegments()).setParameter("peer", tracker.getPeerServer())
+                .setParameter("vms", copy(tracker.getVms())).setParameter("bridges", copy(tracker.getBridges()))
+                .setParameter("segments", copy(tracker.getSegments())).setParameter("peer", tracker.getPeerServer())
                 .setParameter("id", tracker.getId())
                 .executeUpdate();
+    }
+
+    private static <T> List<T> copy(List<T> list) {
+        return list == null ? new ArrayList<>() : new ArrayList<>(list);
     }
 
     /** A start whose result could not be saved: FAILED where it ran, so Stop still removes whatever it made. */
