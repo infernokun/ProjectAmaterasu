@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { Clipboard } from '@angular/cdk/clipboard';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { CrumbsService } from '../../../core/crumbs.service';
@@ -16,7 +17,8 @@ import { ConsoleService } from './console.service';
 import { ConsoleState, disconnectReason, unavailableReason } from './console-state';
 import { LabAccessComponent } from './lab-access.component';
 import { hasVms, labTypeLabel } from './lab-view';
-import { RFB_LOADER, RfbClient } from './novnc';
+import { followFetched, trackerInLab } from './live-tracker';
+import { RFB_LOADER, RfbClient, typeText } from './novnc';
 
 const STATE_LOOK: Record<ConsoleState, { tone: StatusTone; label: string }> = {
   connecting: { tone: 'work', label: 'Connecting' },
@@ -43,6 +45,7 @@ export class VmConsolePage {
   private readonly consoles = inject(ConsoleService);
   private readonly loadRfb = inject(RFB_LOADER);
   private readonly crumbs = inject(CrumbsService);
+  private readonly clipboard = inject(Clipboard);
   protected readonly session = inject(SessionStore);
   /** The lab around this page; null on the standalone page. */
   private readonly lab = inject(RoomPlayStore, { optional: true });
@@ -64,7 +67,7 @@ export class VmConsolePage {
     const id = this.id();
     if (!id) return null;
     const fetched = this.fetched();
-    return this.trackers.byId().get(id) ?? (fetched?.id === id ? fetched : null);
+    return this.trackers.byId().get(id) ?? trackerInLab(this.lab, id) ?? (fetched?.id === id ? fetched : null);
   });
   /** Back to the copy's services and VMs. */
   protected readonly detailsLink = computed<LabLink>(() => {
@@ -74,6 +77,7 @@ export class VmConsolePage {
   });
   protected readonly vms = computed(() => this.tracker()?.vms ?? []);
   protected readonly vm = computed(() => this.vms().find(machine => String(machine.vmid) === String(this.vmid())));
+  private readonly vmRunning = computed(() => this.vm()?.status === 'running');
   protected readonly vmName = computed(() => this.vm()?.name ?? `VM ${this.vmid()}`);
   protected readonly typeLabel = computed(() => (!this.session.canRun() ? 'Virtual machine'
     : this.tracker() ? labTypeLabel(this.tracker()!.labStarted) : 'Proxmox VM'));
@@ -82,6 +86,11 @@ export class VmConsolePage {
   protected readonly state = signal<ConsoleState>('connecting');
   protected readonly reason = signal('');
   protected readonly desktopName = signal('');
+  /** The box for text to type into the VM is open. */
+  protected readonly pasting = signal(false);
+  /** What the VM put on its clipboard, when its console shares it. */
+  protected readonly vmClipboard = signal('');
+  protected readonly copied = signal(false);
   protected readonly look = computed(() => STATE_LOOK[this.state()]);
 
   private readonly screen = viewChild<ElementRef<HTMLDivElement>>('screen');
@@ -90,6 +99,7 @@ export class VmConsolePage {
   private attempt = 0;
 
   constructor() {
+    followFetched(this.fetched);
     effect(() => {
       const trackerId = this.id();
       const vmid = this.vmid();
@@ -97,6 +107,11 @@ export class VmConsolePage {
       untracked(() => (trackerId ? this.connect(trackerId, vmid)
         : this.unavailable(this.session.canRun() ? 'Your copy of this environment is not running. Start it from the environment bar first.'
           : "Your lab isn't running yet.")));
+    });
+    // A machine that was not running gets its console once it is
+    effect(() => {
+      const id = untracked(() => this.id());
+      if (id && this.vmRunning() && untracked(() => this.state()) === 'unavailable') untracked(() => this.connect(id, this.vmid()));
     });
     // Inside a lab, the lab page sets the breadcrumb
     effect(() => {
@@ -119,7 +134,7 @@ export class VmConsolePage {
 
   protected reconnect(): void {
     const id = this.id();
-    if (id) this.connect(id, this.vmid());
+    if (id) this.connect(id, this.vmid(), true);
   }
 
   protected vmLink(vmid: number | string | undefined): LabLink {
@@ -140,20 +155,38 @@ export class VmConsolePage {
     this.rfb?.focus({ preventScroll: true });
   }
 
+  /** Types the pasted text into the VM. */
+  protected typeIn(event: Event, box: HTMLTextAreaElement): void {
+    event.preventDefault();
+    if (!this.rfb || !box.value) return;
+    typeText(this.rfb, box.value);
+    box.value = '';
+    this.rfb.focus({ preventScroll: true });
+  }
+
+  protected copyOut(): void {
+    if (this.clipboard.copy(this.vmClipboard())) {
+      this.copied.set(true);
+      setTimeout(() => this.copied.set(false), 1500);
+    }
+  }
+
   protected fullScreen(): void {
     this.frame()?.nativeElement.requestFullscreen?.().catch(() => undefined);
     this.rfb?.focus({ preventScroll: true });
   }
 
-  private async connect(trackerId: string, vmid: string): Promise<void> {
+  /** `recheck` reads a copy fetched on its own again, in case an update was missed. */
+  private async connect(trackerId: string, vmid: string, recheck = false): Promise<void> {
     const attempt = ++this.attempt;
     const current = () => attempt === this.attempt;
     this.close();
     this.state.set('connecting');
     this.reason.set('');
     this.desktopName.set('');
+    this.vmClipboard.set('');
 
-    const tracker = await this.ensureTracker(trackerId);
+    const tracker = await this.ensureTracker(trackerId, recheck);
     if (!current()) return;
     if (!tracker) {
       return this.unavailable(this.loadError() || 'This lab could not be loaded.');
@@ -202,6 +235,9 @@ export class VmConsolePage {
       this.state.set('connected');
       rfb.focus({ preventScroll: true });
     });
+    rfb.addEventListener('clipboard', event => {
+      if (current()) this.vmClipboard.set((event as CustomEvent<{ text: string }>).detail?.text ?? '');
+    });
     rfb.addEventListener('desktopname', event => this.desktopName.set((event as CustomEvent<{ name: string }>).detail?.name ?? ''));
     rfb.addEventListener('securityfailure', event => {
       const detail = (event as CustomEvent<{ status: number; reason?: string }>).detail;
@@ -236,9 +272,10 @@ export class VmConsolePage {
     }
   }
 
-  private async ensureTracker(id: string): Promise<LabTracker | null> {
-    const known = this.trackers.byId().get(id) ?? (this.fetched()?.id === id ? this.fetched() : null);
-    if (known) return known;
+  private async ensureTracker(id: string, recheck: boolean): Promise<LabTracker | null> {
+    const live = this.trackers.byId().get(id) ?? trackerInLab(this.lab, id);
+    if (live) return live;
+    if (!recheck && this.fetched()?.id === id) return this.fetched();
     try {
       const tracker = await firstValueFrom(this.api.tracker(id));
       this.fetched.set(tracker);

@@ -10,9 +10,11 @@ import { RoomsStore } from '../../../core/stores/rooms.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { SessionStore } from '../../../core/stores/session.store';
 import { WebsocketService } from '../../../services/websocket.service';
+import { coalesced } from '../data/coalesced';
 import { PlayApiService } from '../data/play-api.service';
 import { ChallengeView, EnvironmentView, HintView, RoomOverview, RunResult } from '../data/play.models';
-import { withTrackerChange } from '../labs/environment-status';
+import { environmentStatus, trackerOf, withTrackerChange } from '../labs/environment-status';
+import { clockOffset } from '../labs/lab-clock';
 
 export type StatusFilter = 'all' | 'open' | 'solved';
 
@@ -32,6 +34,8 @@ interface RoomPlayState {
   hintBusy: string | null;
   /** Bumped when the viewer's copy changes on the server, so its login is read again. */
   accessVersion: number;
+  /** How far the server's clock is ahead of this one (ms), for countdowns. */
+  clockOffset: number;
 }
 
 export interface SubmitOutcome {
@@ -43,7 +47,7 @@ export interface SubmitOutcome {
 export const RoomPlayStore = signalStore(
   withState<RoomPlayState>({
     roomId: null, overview: null, loading: false, error: null, selectedId: null, category: 'All', status: 'all', search: '',
-    submitting: false, wrongFor: null, answerError: null, hintBusy: null, accessVersion: 0,
+    submitting: false, wrongFor: null, answerError: null, hintBusy: null, accessVersion: 0, clockOffset: 0,
   }),
   withComputed(({ overview, selectedId, category, status, search }) => {
     // With shared solves a teammate's solve counts for the viewer too
@@ -85,18 +89,19 @@ export const RoomPlayStore = signalStore(
     };
   }),
   withMethods((store, api = inject(PlayApiService), session = inject(SessionStore), rooms = inject(RoomsStore)) => {
-    async function reload(): Promise<void> {
+    // One at a time, so a reply that started before an answer was saved never lands after a newer one
+    const reload = coalesced(async () => {
       const roomId = store.roomId();
       if (!roomId) return;
       try {
         const overview = await firstValueFrom(api.overview(roomId));
         if (store.roomId() === roomId) {
-          patchState(store, { overview, error: null });
+          patchState(store, { overview, error: null, clockOffset: clockOffset(overview.room.serverTime) });
         }
       } catch (error) {
-        patchState(store, { error: errorMessage(error) ?? 'This room could not be loaded.' });
+        if (store.roomId() === roomId) patchState(store, { error: errorMessage(error) ?? 'This room could not be loaded.' });
       }
-    }
+    });
 
     return {
       reload,
@@ -195,8 +200,11 @@ export const RoomPlayStore = signalStore(
           if (tracker.id && tracker.id === overview.environment.trackerId) {
             patchState(store, { accessVersion: store.accessVersion() + 1 });
           }
-          store.setEnvironment(withTrackerChange(overview.environment, overview.room.id, tracker,
-            message.action === 'removed', overview.me.teamId, session.userId()));
+          const before = overview.environment;
+          const next = withTrackerChange(before, overview.room.id, tracker, message.action === 'removed', overview.me.teamId, session.userId());
+          store.setEnvironment(next);
+          // The viewer's copy left the line or paused with the lab: its place in line and the lab's state moved too
+          if (next !== before && environmentStatus(trackerOf(next)) !== environmentStatus(trackerOf(before))) void store.reload();
         });
     },
   }),

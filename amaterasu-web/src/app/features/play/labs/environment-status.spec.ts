@@ -1,7 +1,7 @@
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { EnvironmentView } from '../data/play.models';
-import { environmentStatus, withTrackerChange } from './environment-status';
+import { canJoin, environmentStatus, viewerStatus, withTrackerChange } from './environment-status';
 
 describe('environmentStatus', () => {
   const tracker = (labStatus: LabStatus, extra: object = {}) => new LabTracker({ id: 't1', labStatus, ...extra });
@@ -27,8 +27,15 @@ describe('environmentStatus', () => {
 describe('withTrackerChange', () => {
   const shared: EnvironmentView = {
     labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'SHARED', status: 'NOT_RUNNING', trackerId: null,
-    tracker: null, canControl: false, note: null, copiesRunning: 0,
+    tracker: null, canControl: false, note: null, copiesRunning: 0, joined: true,
   };
+
+  it("shows a player no copy before they join, even when it is pushed to them", () => {
+    const copy = new LabTracker({ id: 't9', labStatus: LabStatus.ACTIVE, labStarted: { id: 'def1' }, roomId: 'lab1' });
+    const outside: EnvironmentView = { ...shared, joined: false, labState: 'RUNNING' };
+    expect(withTrackerChange(outside, 'lab1', copy, false, null)).toBe(outside);
+    expect(withTrackerChange({ ...outside, canControl: true }, 'lab1', copy, false, null).trackerId).toBe('t9');
+  });
 
   it('picks up a new shared copy for this lab only', () => {
     const copy = new LabTracker({ id: 't9', labStatus: LabStatus.ACTIVE, labStarted: { id: 'def1' }, roomId: 'lab1' });
@@ -75,5 +82,26 @@ describe('withTrackerChange', () => {
     expect(changed.copies![0].status).toBe('RUNNING');
     expect(changed.copies![1].trackerId).toBeNull();
     expect(changed.trackerId).toBeNull();
+  });
+});
+
+describe('viewerStatus', () => {
+  const view = (extra: Partial<EnvironmentView>): EnvironmentView => ({
+    labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'PER_PLAYER', status: 'NOT_RUNNING', trackerId: null,
+    tracker: null, canControl: false, note: null, copiesRunning: 0, joined: false, labState: 'RUNNING', ...extra,
+  });
+
+  it("shows a player who has not joined whether the lab runs", () => {
+    expect(viewerStatus(view({}))).toBe('RUNNING');
+    expect(canJoin(view({}))).toBeTrue();
+    expect(viewerStatus(view({ labState: 'PAUSED' }))).toBe('PAUSED');
+    expect(viewerStatus(view({ labState: 'STOPPED' }))).toBe('NOT_RUNNING');
+  });
+
+  it('shows the copy itself once joined, and to those who run the lab', () => {
+    expect(viewerStatus(view({ joined: true }))).toBe('NOT_RUNNING');
+    expect(canJoin(view({ joined: true }))).toBeFalse();
+    expect(viewerStatus(view({ canControl: true }))).toBe('NOT_RUNNING');
+    expect(canJoin(view({ canControl: true }))).toBeFalse();
   });
 });

@@ -74,6 +74,20 @@ describe('LabsPage', () => {
     localStorage.removeItem('amaterasu.preferences.u1');
   });
 
+  it("files a running lab the player has not joined under Active, with a nudge to join", async () => {
+    const open = card('j', 'PER_TEAM', false);
+    open.environment = { ...open.environment!, labState: 'RUNNING', joined: false };
+    const paused = card('p', 'PER_TEAM', false);
+    paused.environment = { ...paused.environment!, labState: 'PAUSED', joined: false };
+    await render([open, paused, card('s', 'PER_TEAM', false)]);
+    const badge = (name: string) => el().querySelector(`article[aria-label="${name}"] app-status-badge`)!.textContent!.trim();
+    expect(badge('Lab j')).toBe('Running · Join');
+    expect(badge('Lab p')).toBe('Paused');
+    expect(badge('Lab s')).toBe('Not running');
+    const active = [...el().querySelectorAll('.lab-group')].find(g => g.querySelector('h2')!.textContent!.includes('Active'))!;
+    expect([...active.querySelectorAll('article')].map(a => a.getAttribute('aria-label'))).toEqual(['Lab j', 'Lab p']);
+  });
+
   it('gives members Open lab and Scoreboard only: no Join and no lifecycle controls', async () => {
     await render([card('a', 'SHARED', false), card('b', 'PER_TEAM', false), card('c', 'NONE', false)]);
     for (const name of ['Lab a', 'Lab b', 'Lab c']) {

@@ -120,7 +120,7 @@ let nextUid = 0;
               <div class="small dim note lab-state" role="status"><app-icon name="pause" size="sm" />{{ pausedNote }}</div>
             }
             @default {
-              @if (environment().linePosition; as place) {
+              @if (status() !== 'STARTING' && status() !== 'RUNNING' && environment().linePosition; as place) {
                 <div class="banner line-wait" role="status" aria-atomic="true">
                   <app-icon name="clock" size="sm" />
                   <div class="stack tight">

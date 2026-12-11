@@ -103,10 +103,12 @@ export class ChallengeDetailComponent {
     return `${left} ${left === 1 ? 'attempt' : 'attempts'} left.`;
   });
   protected readonly wrong = computed(() => this.store.wrongFor() === this.challenge().id);
+  // Reloads hand in a new object for the same question; only a new id resets the form
+  private readonly challengeId = computed(() => this.challenge().id);
 
   constructor() {
     effect(() => {
-      this.challenge().id;
+      this.challengeId();
       untracked(() => {
         this.answer.set('');
         this.confirmingHint.set(null);

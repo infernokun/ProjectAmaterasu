@@ -18,6 +18,7 @@
   <div class="row">
     @if (state() === 'connected') {
       <button type="button" class="btn" (click)="ctrlAltDel()"><app-icon name="keyboard" />Send Ctrl+Alt+Del</button>
+      <button type="button" class="btn" [attr.aria-expanded]="pasting()" aria-controls="paste-box" (click)="pasting.set(!pasting())"><app-icon name="copy" />Paste text</button>
       <button type="button" class="btn" (click)="fullScreen()"><app-icon name="expand" />Full screen</button>
       <button type="button" class="btn ghost" (click)="disconnect()">Disconnect</button>
     } @else if (state() !== 'connecting') {
@@ -52,6 +53,24 @@
     }
     <span class="small muted help">Click the screen to type. Keys go to the VM until you click outside it.</span>
   </div>
+  @if (pasting() && state() === 'connected') {
+    <form id="paste-box" class="card-body stack tight paste" (submit)="typeIn($event, pasteIn)">
+      <label class="label" for="paste-in">Text to type into {{ vmName() }}</label>
+      <textarea #pasteIn id="paste-in" class="input mono" rows="3" maxlength="4000" spellcheck="false" autocomplete="off"
+                placeholder="Paste a command or answer here"></textarea>
+      <div class="row">
+        <button type="submit" class="btn sm primary">Type it in</button>
+        <button type="button" class="btn sm ghost" (click)="pasting.set(false)">Close</button>
+        <span class="small muted">Sent as keystrokes, for a US keyboard layout. Click where it should go in the VM first.</span>
+      </div>
+    </form>
+  }
+  @if (vmClipboard(); as text) {
+    <div class="card-body row vm-clip" role="status">
+      <span class="small muted">Copied in the VM:</span><code class="mono clip-text">{{ text }}</code>
+      <button type="button" class="btn sm" (click)="copyOut()"><app-icon [name]="copied() ? 'check' : 'copy'" size="sm" />{{ copied() ? 'Copied' : 'Copy' }}</button>
+    </div>
+  }
   <div class="frame" #frame>
     <div #screen class="console-screen" [class.dim]="state() !== 'connected'" role="application"
          [attr.aria-label]="'Screen of ' + vmName()"></div>

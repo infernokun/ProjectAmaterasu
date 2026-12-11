@@ -65,6 +65,8 @@ export class LabLogsComponent {
   protected readonly filter = signal('');
   protected readonly follow = signal(false);
 
+  private readonly trackerId = computed(() => this.tracker().id);
+
   protected readonly choices = computed(() => ['all', ...new Set(this.services())]);
 
   private readonly lines = computed<LogLine[]>(() => this.raw().split('\n').filter(line => line.length).map(line => {
@@ -91,7 +93,7 @@ export class LabLogsComponent {
   constructor() {
     effect(() => {
       this.service();
-      this.tracker().id;
+      this.trackerId();
       untracked(() => {
         this.raw.set('');
         this.load();
