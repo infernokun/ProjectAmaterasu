@@ -130,8 +130,81 @@ class ProxmoxServiceVmIdentityTest {
         assertThat(tracker.getVms()).extracting(ProxmoxVM::getVmid).containsExactly(105);
     }
 
+    private void deployed(boolean... configured) {
+        List<ProxmoxVM> vms = new ArrayList<>();
+        for (int i = 0; i < configured.length; i++) {
+            vms.add(ProxmoxVM.builder().vmid(105 + i).name("vm" + (105 + i)).status("stopped")
+                    .configured(configured[i]).deploymentSize(2).build());
+        }
+        tracker.setVms(vms);
+    }
+
+    @Test
+    void aDeploymentIsCompleteWhenEveryCloneWasSetUpAndNoneIsGone() {
+        deployed(true, true);
+        assertThat(ProxmoxService.deploymentComplete(tracker)).isTrue();
+        deployed(true, false);
+        assertThat(ProxmoxService.deploymentComplete(tracker)).as("a clone without its NICs or password").isFalse();
+        deployed(true);
+        assertThat(ProxmoxService.deploymentComplete(tracker)).as("a clone that never got made, or is gone").isFalse();
+        deployed();
+        assertThat(ProxmoxService.deploymentComplete(tracker)).isFalse();
+        // Deployed before this was kept: as many VMs as the lab has templates
+        tracker.setVms(new ArrayList<>(List.of(ProxmoxServiceTeardownTest.vm(105, "stopped"))));
+        assertThat(ProxmoxService.deploymentComplete(tracker)).isTrue();
+        tracker.setVms(new ArrayList<>(List.of(ProxmoxServiceTeardownTest.vm(105, "stopped"),
+                ProxmoxServiceTeardownTest.vm(106, "stopped"))));
+        assertThat(ProxmoxService.deploymentComplete(tracker)).isFalse();
+    }
+
+    @Test
+    void startingAHalfDeployedVmCopyTearsItDownAndDeploysAgain() {
+        deployed(true, false);
+        status(105, "vm105", "running");
+        status(106, "vm106", "stopped");
+        config(105, "vm105", "Pivot for Red Fox\namaterasu-copy: lt1");
+        config(106, "vm106", "Pivot for Red Fox\namaterasu-copy: lt1");
+        // The teardown, then the deploy (which stops here: the template is gone)
+        status(105, "vm105", "running");
+        status(106, "vm106", "stopped");
+        config(105, "vm105", "Pivot for Red Fox\namaterasu-copy: lt1");
+        config(106, "vm106", "Pivot for Red Fox\namaterasu-copy: lt1");
+        ok(NODE + "/qemu/105/status/stop", HttpMethod.POST, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
+        ok(NODE + "/qemu/105?purge=1&destroy-unreferenced-disks=1", HttpMethod.DELETE, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
+        ok(NODE + "/qemu/106?purge=1&destroy-unreferenced-disks=1", HttpMethod.DELETE, "{\"data\":\"" + UPID + "\"}");
+        task("OK");
+        ok(NODE + "/qemu", HttpMethod.GET, "{\"data\":[{\"vmid\":200,\"name\":\"other\",\"status\":\"running\"}]}");
+
+        LabActionResult result = proxmox.resumeProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains("did not finish deploying; deploying it again")
+                .contains("Templates not found on pve-a: [9000]");
+        assertThat(tracker.getVms()).isEmpty();
+    }
+
+    @Test
+    void aHalfDeployedMixedCopyIsLeftForARebuild() {
+        tracker.getLabStarted().setLabType(LabType.MIXED);
+        deployed(true, false);
+        status(105, "vm105", "stopped");
+        status(106, "vm106", "stopped");
+        config(105, "vm105", "Pivot for Red Fox\namaterasu-copy: lt1");
+        config(106, "vm106", "Pivot for Red Fox\namaterasu-copy: lt1");
+
+        LabActionResult result = proxmox.resumeProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains("rebuild it");
+    }
+
     @Test
     void resumeStartsVmsWhoseStartLoggedWarnings() {
+        deployed(true, true);
         status(105, "vm105", "stopped");
         status(106, "vm106", "stopped");
         config(105, "vm105", "Pivot for Red Fox\namaterasu-copy: lt1");

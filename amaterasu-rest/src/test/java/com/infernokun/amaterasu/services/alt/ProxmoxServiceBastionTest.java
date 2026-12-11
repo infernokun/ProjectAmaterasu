@@ -207,6 +207,11 @@ class ProxmoxServiceBastionTest {
         assertThat(vm(105).getRole()).isEqualTo("bastion");
         assertThat(vm(105).getUplinkBridge()).isEqualTo("vmbr0");
         assertThat(vm(106).getRole()).isNull();
+        assertThat(tracker.getVms()).allSatisfy(vm -> {
+            assertThat(vm.getConfigured()).isTrue();
+            assertThat(vm.getDeploymentSize()).isEqualTo(2);
+        });
+        assertThat(ProxmoxService.deploymentComplete(tracker)).isTrue();
     }
 
     @Test

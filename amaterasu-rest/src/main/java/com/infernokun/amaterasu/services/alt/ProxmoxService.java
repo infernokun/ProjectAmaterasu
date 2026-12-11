@@ -10,6 +10,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.*;
 import com.infernokun.amaterasu.services.BaseService;
@@ -716,6 +717,8 @@ public class ProxmoxService extends BaseService {
                 }
                 ProxmoxVMConfig source = templateConfigs.get(templateId);
                 ProxmoxVM copy = labCopy(newVmid, template, source);
+                copy.setConfigured(false);
+                copy.setDeploymentSize(templateIds.size());
                 clones.add(copy);
 
                 Boolean cloned = taskResult(remoteServer, upid(clone), CLONE_TIMEOUT);
@@ -754,6 +757,7 @@ public class ProxmoxService extends BaseService {
                     }
                 }
 
+                copy.setConfigured(true);
                 if (copy.isBastion()) {
                     readMacs(remoteServer, copy, responses);
                 }
@@ -786,10 +790,9 @@ public class ProxmoxService extends BaseService {
         requireProxmox(remoteServer);
         List<String> responses = new ArrayList<>();
         try {
-            int tracked = labTracker.getVms().size();
             List<ProxmoxVM> current = ownVMs(remoteServer, labTracker);
-            if (current.size() != tracked) {
-                return failed(labTracker, "Some lab VMs no longer exist; stop the lab to redeploy it");
+            if (!deploymentComplete(labTracker)) {
+                return redeploy(labTracker, remoteServer);
             }
             List<ProxmoxVM> notRunning = current.stream().filter(vm -> !"running".equals(vm.getStatus())).toList();
             int failures = startVMs(notRunning, remoteServer, responses);
@@ -806,6 +809,43 @@ public class ProxmoxService extends BaseService {
         } catch (Exception e) {
             return failed(labTracker, "Resume failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * Whether the copy's VMs are all its last deploy was to make, each set up in full, and none has gone since.
+     * VMs deployed before this was kept count when there are as many as the lab has templates.
+     */
+    static boolean deploymentComplete(LabTracker labTracker) {
+        List<ProxmoxVM> vms = labTracker.getVms();
+        if (vms.isEmpty()) {
+            return false;
+        }
+        if (vms.stream().anyMatch(vm -> vm.getDeploymentSize() == null)) {
+            return vms.size() == labTracker.getLabStarted().getVmIds().size();
+        }
+        return vms.stream().allMatch(vm -> Boolean.TRUE.equals(vm.getConfigured()) && vm.getDeploymentSize() == vms.size());
+    }
+
+    /**
+     * A copy whose deploy stopped partway (or that lost a VM) is not resumed as it is: it could come up missing a
+     * machine, with a NIC still on the template's bridge or without its password. A VM copy is torn down and deployed
+     * again; a mixed copy's shared networks belong to the whole copy, so it is left for a rebuild.
+     */
+    private LabActionResult redeploy(LabTracker labTracker, RemoteServer remoteServer) {
+        String reason = "The copy is missing machines or did not finish deploying";
+        if (labTracker.getLabStarted().getLabType() != LabType.VIRTUAL_MACHINE) {
+            return failed(labTracker, reason + "; rebuild it to deploy it again");
+        }
+        List<String> output = new ArrayList<>(List.of(reason + "; deploying it again"));
+        LabActionResult down = teardownProxmoxLab(labTracker, remoteServer);
+        output.add(down.getOutput());
+        if (!down.isSuccessful()) {
+            return failed(labTracker, String.join("\n", output));
+        }
+        LabActionResult up = deployProxmoxLab(labTracker, remoteServer);
+        output.add(up.getOutput());
+        return LabActionResult.builder().labTracker(labTracker).isSuccessful(up.isSuccessful())
+                .output(String.join("\n", output)).build();
     }
 
     /** Shuts the VMs down gracefully and keeps their disks, so progress survives. */
