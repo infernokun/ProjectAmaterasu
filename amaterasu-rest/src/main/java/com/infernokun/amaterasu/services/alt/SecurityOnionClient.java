@@ -35,11 +35,14 @@ public class SecurityOnionClient {
     private final RestTemplate http;
     private final ObjectMapper mapper = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
-    /** A dataset as the agent reports it; records is null when the call does not count them. */
+    /**
+     * A dataset as the agent reports it; records is null when the call does not count them. shortOf is the count of
+     * the last full load when this one ended below it (agent 0.3.0+, else null).
+     */
     public record Dataset(String name, String state, boolean loaded, Long records, Long expectedRecords,
-                          String jobAction, String jobState, String jobMessage) {
+                          String jobAction, String jobState, String jobMessage, Long shortOf) {
         public static Dataset missing(String name) {
-            return new Dataset(name, "missing", false, null, null, null, null, null);
+            return new Dataset(name, "missing", false, null, null, null, null, null, null);
         }
     }
 
@@ -178,7 +181,8 @@ public class SecurityOnionClient {
         return new Dataset(node.path("name").asText(), node.path("state").asText("missing"), node.path("loaded").asBoolean(),
                 node.hasNonNull("records") ? node.path("records").asLong() : null,
                 node.hasNonNull("expectedRecords") ? node.path("expectedRecords").asLong() : null,
-                job.path("action").asText(null), job.path("state").asText(null), job.path("message").asText(null));
+                job.path("action").asText(null), job.path("state").asText(null), job.path("message").asText(null),
+                node.hasNonNull("shortOf") ? node.path("shortOf").asLong() : null);
     }
 
     private static List<String> strings(JsonNode array) {
