@@ -1,7 +1,8 @@
-import { ChangeDetectionStrategy, Component, effect, inject, input, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, Injector, effect, inject, input, signal, untracked } from '@angular/core';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
+import { SessionStore } from '../../../core/stores/session.store';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { PlayApiService } from '../data/play-api.service';
 import { ACCESS_VERSION } from './access-version';
@@ -39,6 +40,7 @@ export class PasswordChipComponent {
   private readonly api = inject(PlayApiService);
   private readonly clipboard = inject(Clipboard);
   private readonly version = inject(ACCESS_VERSION, { optional: true });
+  private readonly injector = inject(Injector);
 
   readonly trackerId = input.required<string>();
 
@@ -79,7 +81,9 @@ export class PasswordChipComponent {
       if (!access.password) this.error.set('This copy has no password.');
       return access.password;
     } catch (error) {
-      this.error.set(errorMessage(error) ?? 'The password could not be loaded.');
+      // Players get no server output; the session is looked up only here, as it starts the auth service
+      this.error.set(!this.injector.get(SessionStore).canRun() ? 'The password could not be loaded. Try again in a minute.'
+        : errorMessage(error) ?? 'The password could not be loaded.');
       return null;
     } finally {
       this.loading.set(false);
