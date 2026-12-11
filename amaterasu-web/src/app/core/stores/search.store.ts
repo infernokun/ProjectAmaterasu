@@ -1,5 +1,5 @@
-import { InjectionToken, computed, inject } from '@angular/core';
-import { patchState, signalStore, withComputed, withMethods, withState } from '@ngrx/signals';
+import { InjectionToken, computed, effect, inject, untracked } from '@angular/core';
+import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from '@ngrx/signals';
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
 import { EMPTY, catchError, debounceTime, distinctUntilChanged, map, of, pipe, switchMap, tap } from 'rxjs';
 import { SearchHit, SearchHitType } from '../../models/search.model';
@@ -86,6 +86,15 @@ export const SearchStore = signalStore(
         patchState(store, { query: '' });
       },
     };
+  }),
+  withHooks({
+    // Results belong to whoever searched: the next person signed in on this tab starts empty
+    onInit(store, session = inject(SessionStore)) {
+      effect(() => {
+        session.userId();
+        untracked(() => patchState(store, { query: '', hits: [], answered: null, ...initialRequestState }));
+      });
+    },
   }),
 );
 
