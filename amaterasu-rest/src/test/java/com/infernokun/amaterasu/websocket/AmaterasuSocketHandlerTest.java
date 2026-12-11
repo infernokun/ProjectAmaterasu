@@ -44,9 +44,16 @@ class AmaterasuSocketHandlerTest {
     @BeforeEach
     void setUp() {
         userRepository = mock(UserRepository.class);
-        handler = new AmaterasuSocketHandler(objectMapper, userRepository);
+        handler = direct(objectMapper, (user, copy) -> AmaterasuSocketHandler.onSiteTeam(user, copy));
         red = team("red");
         blue = team("blue");
+    }
+
+    /** Delivers on the calling thread, so each test sees what was sent when the call returns. */
+    private AmaterasuSocketHandler direct(ObjectMapper mapper,
+                                          java.util.function.BiPredicate<User, LabTracker> worksIn) {
+        return new AmaterasuSocketHandler(mapper, userRepository, new com.infernokun.amaterasu.components.LabActionGuard(),
+                worksIn, Runnable::run, Runnable::run);
     }
 
     private static Team team(String id) {
@@ -95,7 +102,7 @@ class AmaterasuSocketHandlerTest {
         ObjectMapper typed = new ObjectMapper().findAndRegisterModules();
         typed.activateDefaultTyping(typed.getPolymorphicTypeValidator(), ObjectMapper.DefaultTyping.NON_FINAL,
                 com.fasterxml.jackson.annotation.JsonTypeInfo.As.PROPERTY);
-        handler = new AmaterasuSocketHandler(typed, userRepository);
+        handler = direct(typed, (user, copy) -> AmaterasuSocketHandler.onSiteTeam(user, copy));
         user("member-red", Role.MEMBER, red, false);
         WebSocketSession session = connect("member-red");
         LabTracker tracker = tracker(red);
@@ -111,8 +118,7 @@ class AmaterasuSocketHandlerTest {
     @Test
     void teamCopiesGoToWhoeverTheLabsTeamsSayWorksInThem() throws Exception {
         // The app passes TeamResolver::worksIn; here a lab team that does not match anyone's site team
-        handler = new AmaterasuSocketHandler(objectMapper, userRepository, new com.infernokun.amaterasu.components.LabActionGuard(),
-                (user, copy) -> user.getId().equals("member-blue") && copy.getLabOwner() == red);
+        handler = direct(objectMapper, (user, copy) -> user.getId().equals("member-blue") && copy.getLabOwner() == red);
         user("member-red", Role.MEMBER, red, false);
         user("member-blue", Role.MEMBER, blue, false);
         WebSocketSession redSession = connect("member-red");
@@ -193,6 +199,40 @@ class AmaterasuSocketHandlerTest {
         JsonNode payload = sentTo(session);
         assertThat(payload.get("type").asText()).isEqualTo("roomActivity");
         assertThat(payload.get("roomId").asText()).isEqualTo("room1");
+    }
+
+    @Test
+    void aWrongAttemptReachesStaffAndThePlayerOnly() throws Exception {
+        user("member-red", Role.MEMBER, red, false);
+        user("member-blue", Role.MEMBER, blue, false);
+        user("facilitator", Role.FACILITATOR, null, false);
+        WebSocketSession player = connect("member-red");
+        WebSocketSession other = connect("member-blue");
+        WebSocketSession staff = connect("facilitator");
+
+        handler.onRoomActivity(RoomActivityEvent.attempt("room1", "member-red"));
+
+        assertThat(sentTo(player).get("userId").asText()).isEqualTo("member-red");
+        assertThat(sentTo(staff).get("roomId").asText()).isEqualTo("room1");
+        verify(other, never()).sendMessage(any());
+    }
+
+    @Test
+    void aFailingSocketIsDroppedAndTheOthersStillGetTheMessage() throws Exception {
+        user("member-red", Role.MEMBER, red, false);
+        user("member-blue", Role.MEMBER, blue, false);
+        WebSocketSession stalled = connect("member-red");
+        WebSocketSession fine = connect("member-blue");
+        org.mockito.Mockito.doThrow(new org.springframework.web.socket.handler.SessionLimitExceededException(
+                "Send time 10001 (ms) exceeded the limit", org.springframework.web.socket.CloseStatus.SESSION_NOT_RELIABLE))
+                .when(stalled).sendMessage(any());
+
+        handler.onRoomActivity(new RoomActivityEvent("room1"));
+        handler.onRoomActivity(new RoomActivityEvent("room2"));
+
+        verify(stalled).sendMessage(any());
+        verify(stalled).close(org.springframework.web.socket.CloseStatus.SESSION_NOT_RELIABLE);
+        verify(fine, org.mockito.Mockito.times(2)).sendMessage(any());
     }
 
     @Test
