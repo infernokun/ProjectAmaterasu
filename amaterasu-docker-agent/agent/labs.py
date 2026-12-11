@@ -13,14 +13,16 @@ import shutil
 import socket
 import stat
 
-from . import compose, docker, limits
+from . import compose, docker, host, limits
 from . import segments as shared
-from .errors import BadRequest, Conflict, DockerError, ImagesMissing, NotFound
+from .errors import BadRequest, Conflict, DiskLow, DockerError, ImagesMissing, NotFound, SubnetInUse
 from .firewall import HostFirewall
 
 LOGGER = logging.getLogger(__name__)
 MAX_TAIL = 10000
 SERVICE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+SUBNET_CLASH = "Pool overlaps with other one on this address space"
+SUBNET_MESSAGE = "A subnet this lab fixes is already used on this host; a lab with a fixed subnet runs one copy per host"
 
 
 def now():
@@ -134,8 +136,22 @@ class Labs:
         ids = await self._containers(project)
         if not ids:
             return []
-        result = await docker.check(["inspect", *ids], self.config.cmd_timeout, "Could not inspect containers")
-        return json.loads(result.out or "[]")
+        # A container removed between ps and inspect makes inspect fail but still print the others
+        result = await docker.run(["inspect", *ids], self.config.cmd_timeout)
+        try:
+            return json.loads(result.out or "[]")
+        except ValueError:
+            if result.ok:
+                raise
+            raise DockerError("Could not inspect containers", result.tail())
+
+    def count(self):
+        """Copies on this host by their directories, without asking Docker."""
+        try:
+            return sum(1 for p in os.listdir(self.config.labs_dir)
+                       if compose.valid_project(p) and os.path.isdir(self.dir(p)))
+        except FileNotFoundError:
+            return 0
 
     async def inspect(self, project):
         return parse_inspect(await self._inspect_raw(project))
@@ -288,6 +304,48 @@ class Labs:
             if labels.get(compose.MANAGED) != "true" or labels.get(compose.TRACKER) != project:
                 raise Conflict(f"Compose project {project} exists on this host and was not made by the agent")
 
+    def _require_disk(self):
+        if not self.config.min_free_disk:
+            return
+        state = host.disk(self.config)
+        if state["low"]:
+            raise DiskLow(host.disk_message(state))
+
+    async def _check_subnets(self, project, networks):
+        """Refuses fixed subnets that another network on the host already has, before anything is made."""
+        wanted = []
+        for key, network in (networks or {}).items():
+            for pool in (((network or {}).get("ipam") or {}).get("config") or []):
+                subnet = pool.get("subnet") if isinstance(pool, dict) else None
+                if subnet:
+                    wanted.append((key, ipaddress.ip_network(str(subnet), strict=False)))
+        if not wanted:
+            return
+        ids = (await docker.check(["network", "ls", "-q", "--no-trunc"], self.config.cmd_timeout,
+                                  "Could not list networks")).out.split()
+        if not ids:
+            return
+        # A network removed between ls and inspect makes inspect fail but still print the others
+        result = await docker.run(["network", "inspect", *ids], self.config.cmd_timeout)
+        try:
+            existing = json.loads(result.out or "[]")
+        except ValueError:
+            raise DockerError("Could not inspect networks", result.tail())
+        clashes = []
+        for network in existing:
+            if (network.get("Labels") or {}).get("com.docker.compose.project") == project:
+                continue
+            for pool in ((network.get("IPAM") or {}).get("Config") or []):
+                try:
+                    other = ipaddress.ip_network(str(pool.get("Subnet")), strict=False)
+                except ValueError:
+                    continue
+                for key, subnet in wanted:
+                    if subnet.version == other.version and subnet.overlaps(other):
+                        clashes.append(f"network {key}: {subnet} overlaps {other} of {network.get('Name')}")
+        if clashes:
+            raise SubnetInUse(SUBNET_MESSAGE, clashes)
+
     async def put(self, project, body):
         self.require_project(project)
         text = body.get("compose")
@@ -300,10 +358,12 @@ class Labs:
             meta = self.meta(project)
             if meta is None:
                 await self._check_ownership(project)
+                self._require_disk()
             directory = self.dir(project)
             probe = compose.rewrite(text, project, directory, self.config)
             segments = shared.validate(requested, probe.data.get("networks") or {}, self.config)
             shared.check_vnis(project, segments, self._other_metas(project))
+            await self._check_subnets(project, probe.data.get("networks"))
             if meta and meta.get("segments") and [s for s in meta["segments"] if s not in segments]:
                 await self.segments.remove(project, [s for s in meta["segments"] if s not in segments])
             async with self._port_lock:
@@ -329,17 +389,21 @@ class Labs:
             fd = os.open(os.path.join(directory, "run.yaml"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 file.write(rewrite.yaml)
-            written = set()
-            for item in files:
-                if not isinstance(item, dict):
-                    raise BadRequest("Each file needs a path and content")
-                self._write_file(project, item.get("path"), item.get("content"), item.get("mode"))
-                written.add(os.path.join(self.files_dir(project), compose.safe_relative(item.get("path")) or ""))
-            self._prepare_binds(rewrite, written)
+            await asyncio.to_thread(self._write_all, project, files, rewrite)
             status = await self.status(project)
             status["warnings"] = rewrite.warnings
             status["limits"] = rewrite.limits
             return status
+
+    def _write_all(self, project, files, rewrite):
+        """Off the event loop: bodies may be tens of megabytes."""
+        written = set()
+        for item in files:
+            if not isinstance(item, dict):
+                raise BadRequest("Each file needs a path and content")
+            self._write_file(project, item.get("path"), item.get("content"), item.get("mode"))
+            written.add(os.path.join(self.files_dir(project), compose.safe_relative(item.get("path")) or ""))
+        self._prepare_binds(rewrite, written)
 
     def _stored_credentials(self, project):
         # Credentials live only in run.yaml (mode 600); a replace without new ones keeps them
@@ -403,6 +467,8 @@ class Labs:
             meta["started"] = True
             self._save_meta(project, meta)
             if not result.ok:
+                if SUBNET_CLASH in (result.err or "") + (result.out or ""):
+                    raise SubnetInUse(SUBNET_MESSAGE, result.tail())
                 raise DockerError("docker compose up failed", result.tail())
             await self._join_segments(project, meta)
             return await self.status(project)
@@ -456,13 +522,16 @@ class Labs:
             raise BadRequest("files and restart must be lists")
         async with self.lock(project):
             self._require_files(project)
-            for item in files:
-                if not isinstance(item, dict):
-                    raise BadRequest("Each file needs a path and content")
-                self._write_file(project, item.get("path"), item.get("content"), item.get("mode"))
+            await asyncio.to_thread(self._write_each, project, files)
         if restart:
             return await self.restart(project, restart)
         return await self.status(project)
+
+    def _write_each(self, project, files):
+        for item in files:
+            if not isinstance(item, dict):
+                raise BadRequest("Each file needs a path and content")
+            self._write_file(project, item.get("path"), item.get("content"), item.get("mode"))
 
     async def down(self, project):
         self.require_project(project)
@@ -477,8 +546,8 @@ class Labs:
                                    self.config.down_timeout, "docker compose down failed")
             removed = await self._remove_leftovers(project)
             if existed:
-                shutil.rmtree(directory, ignore_errors=True)
-            self._locks.pop(project, None)
+                # Off the loop: containers may have left many files behind
+                await asyncio.to_thread(shutil.rmtree, directory, True)
             return {"project": project, "removed": existed or removed}
 
     async def _remove_leftovers(self, project):
