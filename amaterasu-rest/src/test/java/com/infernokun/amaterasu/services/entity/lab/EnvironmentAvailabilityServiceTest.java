@@ -640,4 +640,48 @@ class EnvironmentAvailabilityServiceTest {
         assertThat(availability.fit(compose, docker).fit()).isEqualTo(EnvironmentFit.NOT_READY);
         verify(dockerClient, times(0)).checkImages(any(), anyCollection());
     }
+
+    private LabTracker runningCopy(String id, Lab lab, RemoteServer host, LabStatus status) {
+        LabTracker tracker = LabTracker.builder().labStarted(lab).remoteServer(host).labStatus(status).build();
+        tracker.setId(id);
+        return tracker;
+    }
+
+    @Test
+    void aDockerHostCountsTheLimitsOfTheCopiesRunningThereNotJustWhatTheyUseNow() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 10);
+        docker2.getRemoteServerStats().setTotalRam(12);
+        when(servers.findAllServers()).thenReturn(List.of(docker2));
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\n    mem_limit: 4g\n");
+        hostHas(docker2, "nginx:1.27");
+        // Two copies run there using little so far: 10 GB is available, but their limits promise 8 of 12
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(runningCopy("a", compose, docker2, LabStatus.ACTIVE),
+                runningCopy("b", compose, docker2, LabStatus.ACTIVE), runningCopy("c", compose, docker2, LabStatus.PAUSED)));
+
+        EnvironmentAvailabilityService.Placement third = availability.reserve(compose, null);
+
+        assertThat(third.server()).isNull();
+        assertThat(third.problem()).contains("the most free is 3 GB on docker-02");
+    }
+
+    @Test
+    void aHostAlreadyRunningACopyThatFixesTheSameSubnetIsNeverPicked() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 4);
+        when(servers.findAllServers()).thenReturn(List.of(docker, docker2));
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\nnetworks:\n  lab:\n    ipam:\n"
+                + "      config:\n        - subnet: 10.210.5.0/24\n");
+        hostHas(docker, "nginx:1.27");
+        hostHas(docker2, "nginx:1.27");
+        LabTracker first = runningCopy("a", compose, docker, LabStatus.PAUSED);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(first));
+
+        // docker-01 has more room but already holds the subnet, paused or not
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+        assertThat(availability.reserve(compose, docker).problem()).contains("already runs a copy using subnet 10.210.5.0/24");
+        // The copy itself resumes where it is
+        assertThat(availability.reserveOn(compose, docker, first).server()).isEqualTo(docker);
+
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(first, runningCopy("b", compose, docker2, LabStatus.ACTIVE)));
+        assertThat(availability.reserve(compose, null).problem()).startsWith("Every Docker host taking new labs already runs");
+    }
 }

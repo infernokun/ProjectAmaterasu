@@ -9,6 +9,7 @@ import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
+import com.infernokun.amaterasu.services.entity.lab.FixedSubnets;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.utils.ComposeFacts;
 import org.springframework.stereotype.Service;
@@ -35,6 +36,8 @@ import java.util.Set;
  * the agent joins to the network's bridge.
  */
 @Service
+// Server calls: no transaction of its own, which would hold a database connection for the whole call
+@jakarta.transaction.Transactional(jakarta.transaction.Transactional.TxType.SUPPORTS)
 public class LabActionService extends BaseService {
     private final DockerHosts dockerHosts;
     private final LabComposeService labComposeService;
@@ -103,10 +106,10 @@ public class LabActionService extends BaseService {
     private LabActionResult deployMixed(LabTracker labTracker, RemoteServer node) {
         Lab lab = labTracker.getLabStarted();
         List<String> output = new ArrayList<>();
-        RemoteServer docker = labTracker.getPeerServer() != null ? labTracker.getPeerServer() : pickDockerHost();
+        RemoteServer docker = labTracker.getPeerServer() != null ? labTracker.getPeerServer() : pickDockerHost(labTracker);
         if (docker == null) {
-            return new LabActionResult(false, labTracker,
-                    "No Docker host with the agent is ACTIVE and taking new labs, for the lab's containers");
+            return new LabActionResult(false, labTracker, "No Docker host with the agent is ACTIVE, taking new labs and"
+                    + " free of the subnets this lab's compose file fixes, for the lab's containers");
         }
         if (!RemoteServer.usesAgent(docker)) {
             return new LabActionResult(false, labTracker, docker.getName() + " has no agent; mixed labs need one");
@@ -184,13 +187,17 @@ public class LabActionService extends BaseService {
         return taken;
     }
 
-    /** The ACTIVE agent host taking new labs with the fewest copies on it. */
-    private RemoteServer pickDockerHost() {
+    /**
+     * The ACTIVE agent host taking new labs with the fewest copies on it, skipping hosts with a copy already using a
+     * subnet the lab fixes (Docker refuses the second network).
+     */
+    private RemoteServer pickDockerHost(LabTracker labTracker) {
         List<LabTracker> trackers = labTrackerRepository.findAll().stream()
                 .filter(t -> t.getLabStatus() != LabStatus.DELETED && t.getLabStatus() != LabStatus.STOPPED).toList();
         return remoteServerRepository.findByServerType(ServerType.DOCKER_HOST).stream()
                 .filter(RemoteServer::usesAgent)
                 .filter(server -> !Boolean.TRUE.equals(server.getNoNewLabs()))
+                .filter(server -> FixedSubnets.clash(labTracker.getLabStarted(), server, trackers, labTracker.getId()) == null)
                 .filter(server -> server.getRemoteServerStats() != null
                         && server.getRemoteServerStats().getStatus() == LabStatus.ACTIVE)
                 .min(Comparator.comparingLong(server -> trackers.stream()
