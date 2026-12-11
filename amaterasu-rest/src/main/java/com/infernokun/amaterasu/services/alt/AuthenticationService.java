@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.services.alt;
 
+import com.infernokun.amaterasu.config.ActiveUserTokenValidator;
 import com.infernokun.amaterasu.exceptions.AuthFailedException;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.exceptions.WrongPasswordException;
@@ -159,6 +160,7 @@ public class AuthenticationService extends BaseService {
         user.setRole(role);
         user.setSessionsValidAfter(Instant.now().truncatedTo(ChronoUnit.SECONDS));
         User saved = userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         auditService.record("USER_ROLE_CHANGED", "USER", saved.getId(), saved.getUsername(), teamIdOf(saved),
                 (previous == null ? "None" : previous.name()) + " to " + role.name());
         events.publishEvent(HubSyncEvent.of(saved.getId()));
@@ -200,6 +202,7 @@ public class AuthenticationService extends BaseService {
         User user = userService.findUserById(userId);
         user.setDisabled(disabled);
         User saved = disabled ? invalidateSessions(user) : userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         auditService.record(disabled ? "USER_DISABLED" : "USER_ENABLED", "USER", saved.getId(),
                 saved.getUsername(), teamIdOf(saved), null);
         events.publishEvent(PlayerAccessChangedEvent.of(saved.getId()));
@@ -243,6 +246,7 @@ public class AuthenticationService extends BaseService {
     private RefreshTokenService.Tokens refreshAccessOnly(User user) {
         user.setSessionsValidAfter(Instant.now().truncatedTo(ChronoUnit.SECONDS));
         User saved = userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         return new RefreshTokenService.Tokens(refreshTokenService.generateAccessToken(saved), null, saved);
     }
 
@@ -254,6 +258,7 @@ public class AuthenticationService extends BaseService {
     private User invalidateSessions(User user) {
         user.setSessionsValidAfter(Instant.now().truncatedTo(ChronoUnit.SECONDS));
         User saved = userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         refreshTokenService.revokeAllUserSessions(user.getId(), "Password changed or account disabled");
         return saved;
     }
