@@ -183,7 +183,7 @@ public class PlayerCopyLine {
     }
 
     /**
-     * Holds memory for the copy: a new one wherever placement puts it, a paused one on the server it is on (resuming
+     * Holds memory for the copy: a new one wherever placement puts it, a paused or failed one on the server it is on (resuming
      * powers its VMs or containers on again). Null when nothing is to be held: a copy deployed and not paused, or one
      * on a server that is offline, which the start deals with.
      */
@@ -192,7 +192,7 @@ public class PlayerCopyLine {
         if (on == null) {
             return availability.reserve(environment, null);
         }
-        if (tracker.getLabStatus() != LabStatus.PAUSED || !EnvironmentAvailabilityService.online(on)) {
+        if (!LabEnvironmentService.needsRoomToResume(tracker) || !EnvironmentAvailabilityService.online(on)) {
             return null;
         }
         return availability.reserveOn(environment, on, tracker);

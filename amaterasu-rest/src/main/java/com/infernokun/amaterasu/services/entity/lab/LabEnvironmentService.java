@@ -608,12 +608,13 @@ public class LabEnvironmentService {
             availability.release(reserved, false, null);
             return startElsewhere(environment, copy, tracker, stranded, remoteServerId, fresh);
         }
-        // A deployed copy resumes where it is, a paused one only with room there again; a new one gets a server with
-        // room. Either holds the memory until the start is done
+        // A deployed copy resumes where it is: a paused or failed one (whose VMs may be shut down, or which a VM node
+        // deploys again when it is incomplete) only with room there; a new one gets a server with room. Either holds the
+        // memory until the start is done
         RemoteServer deployed = deployedOn(tracker);
         Placement placement = reserved != null ? reserved
                 : deployed == null ? availability.reserve(environment, requested(remoteServerId), credit)
-                : tracker.getLabStatus() == LabStatus.PAUSED ? availability.reserveOn(environment, deployed, tracker) : null;
+                : needsRoomToResume(tracker) ? availability.reserveOn(environment, deployed, tracker) : null;
         if (deployed != null && placement != null && placement.server() == null) {
             return new LabActionResult(false, tracker, label(copy) + " cannot resume on " + deployed.getName()
                     + " now: " + placement.problem());
@@ -860,6 +861,11 @@ public class LabEnvironmentService {
         return new LabActionResult(false, tracker, label + " is on " + offline.getName()
                 + ", which is offline, and no other " + serverKind(environment) + " can run " + environment.getName()
                 + ". Bring " + offline.getName() + " back, then start it again.");
+    }
+
+    /** A deployed copy whose start may claim memory again: paused (shut down), or failed (possibly deployed anew). */
+    static boolean needsRoomToResume(LabTracker tracker) {
+        return tracker != null && (tracker.getLabStatus() == LabStatus.PAUSED || tracker.getLabStatus() == LabStatus.FAILED);
     }
 
     /** The server a copy is deployed on: where it resumes. Null when it has nothing deployed. */
