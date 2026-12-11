@@ -53,6 +53,10 @@ public class RoomUserService {
                 .build()));
     }
 
+    public Optional<RoomUser> findById(String id) {
+        return roomUserRepository.findById(id);
+    }
+
     public List<RoomUser> findAllByUserId(String userId) {
         return roomUserRepository.findAllByUserId(userId);
     }
