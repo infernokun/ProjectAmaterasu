@@ -29,6 +29,8 @@ public interface LabTrackerRepository extends JpaRepository<LabTracker, String> 
 
     List<LabTracker> findByRemoteServer(RemoteServer remoteServer);
 
+    List<LabTracker> findByPeerServer(RemoteServer peerServer);
+
     List<LabTracker> findByRoomId(String roomId);
 
     List<LabTracker> findAllByLabStartedAndLabOwnerAndLabStatusNot(Lab labStarted, Team labOwner, LabStatus labStatus);

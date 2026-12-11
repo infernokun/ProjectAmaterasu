@@ -11,6 +11,7 @@ import com.infernokun.amaterasu.models.ServerCheck;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.dto.ResourceView;
 import com.infernokun.amaterasu.services.BaseService;
 import org.springframework.stereotype.Service;
 import org.yaml.snakeyaml.DumperOptions;
@@ -186,6 +187,27 @@ public class DockerService extends BaseService implements DockerHostClient {
 
     /** The images a compose file's services use, in order, without repeats. */
     @SuppressWarnings("unchecked")
+    static final String STATS_SPLIT = "--- amaterasu stats ---";
+
+    /**
+     * Every container on the host with what it uses now: docker inspect, then docker stats of the running ones.
+     * Throws IllegalStateException when the host could not be read.
+     */
+    public List<ResourceView.Container> containerStats(RemoteServer server) {
+        RemoteCommandResponse response = remoteCommandService.handleRemoteCommand(
+                "ids=$(docker ps -aq --no-trunc); if [ -n \"$ids\" ]; then docker inspect $ids; fi; echo "
+                        + shellQuote(STATS_SPLIT) + "; docker stats --no-stream --no-trunc --format '{{json .}}'",
+                server, null, java.time.Duration.ofSeconds(20));
+        String output = response.getOutput() == null ? "" : response.getOutput();
+        int split = output.indexOf(STATS_SPLIT);
+        // The exit status is docker stats'; a container gone between ps and inspect only costs its own entry
+        if (split < 0 || !response.isSuccess()) {
+            throw new IllegalStateException(response.getError() == null || response.getError().isBlank()
+                    ? "docker stats did not answer on " + server.getName() : response.getError());
+        }
+        return ContainerUsage.fromDocker(output.substring(0, split), output.substring(split + STATS_SPLIT.length()));
+    }
+
     public static List<String> composeImages(String compose) {
         Set<String> images = new LinkedHashSet<>();
         try {
