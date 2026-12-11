@@ -54,7 +54,8 @@ export class LivePage {
   /** The lab's environment: its run controls and copies; null without one. */
   protected readonly environment = signal<EnvironmentView | null>(null);
   protected readonly copies = computed<EnvironmentCopy[]>(() => this.environment()?.copies ?? []);
-  protected readonly rebuilding = signal<string | null>(null);
+  /** Copies being rebuilt, by target. */
+  protected readonly rebuilding = signal<ReadonlySet<string>>(new Set());
   protected readonly filters: { value: FeedFilter; label: string }[] = [
     { value: 'all', label: 'All' }, { value: 'SOLVE', label: 'Solves' }, { value: 'HINT', label: 'Hints' }, { value: 'AWARD', label: 'Awards' },
   ];
@@ -105,8 +106,17 @@ export class LivePage {
     const id = this.roomId();
     if (!id) return;
     const result = await this.rebuilder.run(id, { target: copy.target, label: copy.label, server: copy.server, members: copy.members },
-      running => this.rebuilding.set(running ? copy.target : null));
+      running => this.markRebuilding(copy.target, running));
     if (result?.environment) this.environment.set(result.environment);
+  }
+
+  private markRebuilding(target: string, running: boolean): void {
+    this.rebuilding.update(set => {
+      const next = new Set(set);
+      if (running) next.add(target);
+      else next.delete(target);
+      return next;
+    });
   }
 
   private async loadCopies(id: string): Promise<void> {

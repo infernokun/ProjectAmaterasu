@@ -119,9 +119,9 @@
                   <span class="small muted">{{ copy.target === 'shared' ? 'Everyone in this lab' : copy.userId ? 'Own copy' : copy.members + (copy.members === 1 ? ' person' : ' people') }}@if (copy.server) { · on <span class="mono">{{ copy.server }}</span>@if (copy.serverOnline === false) { (offline)}}</span></div>
                 <span class="chip" [class]="'chip s-' + statusMeta[copy.status].tone">{{ statusMeta[copy.status].label }}</span>
                 @if (copy.server) {
-                  <button type="button" class="btn sm ghost" [disabled]="copy.serverOnline === false || rebuilding() === copy.target"
+                  <button type="button" class="btn sm ghost" [disabled]="copy.serverOnline === false || rebuilding().has(copy.target)"
                           [attr.aria-label]="'Rebuild ' + copy.label" (click)="rebuild(copy)">
-                    @if (rebuilding() === copy.target) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="refresh" size="sm" />}
+                    @if (rebuilding().has(copy.target)) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="refresh" size="sm" />}
                     Rebuild</button>
                 }
               </div>

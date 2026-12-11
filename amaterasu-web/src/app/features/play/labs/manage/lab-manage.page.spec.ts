@@ -11,7 +11,7 @@ import { FakeAuthService } from '../../../../testing/fake-auth';
 import { AwardDialogComponent } from '../../../run/live/award-dialog.component';
 import { LabStatus } from '../../../../enums/lab-status.enum';
 import { PlayApiService } from '../../data/play-api.service';
-import { EnvironmentView } from '../../data/play.models';
+import { EnvironmentActionResult, EnvironmentView } from '../../data/play.models';
 import { LabManageApi } from './lab-manage-api.service';
 import { LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, Submission, SubmissionPage } from './lab-manage.models';
 import { LabManagePage } from './lab-manage.page';
@@ -321,6 +321,31 @@ describe('LabManagePage', () => {
     await settle();
     expect(confirm.open.calls.mostRecent().args[0].message).toContain('2 people work in it');
     expect(playApi.environmentAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps a spinner on every copy still rebuilding', async () => {
+    const lab = { id: 'def1', name: 'Hunt', copyLifetimeMinutes: 60, extendMinutes: 15, maxExtensions: 1 };
+    const tracker = (id: string) => ({ id, labStatus: LabStatus.ACTIVE, labStarted: lab, extensionsUsed: 0, expiresAt: null });
+    await create('FACILITATOR', undefined, { ...overview, environmentMode: 'PER_TEAM', copies: [
+      { target: 'team:red', label: 'Red', teamId: 'red', solo: false, members: 2, status: 'RUNNING', trackerId: 't1', tracker: tracker('t1'),
+        server: 'pve-a', serverOnline: true },
+      { target: 'team:blue', label: 'Blue', teamId: 'blue', solo: false, members: 2, status: 'RUNNING', trackerId: 't2', tracker: tracker('t2'),
+        server: 'pve-a', serverOnline: true },
+    ] });
+    confirm.open.and.returnValue(of('confirm'));
+    const red = new Subject<EnvironmentActionResult>();
+    const blue = new Subject<EnvironmentActionResult>();
+    playApi.environmentAction.and.returnValues(red, blue);
+    const rebuild = (i: number) => [...el().querySelectorAll('.copy')][i].querySelector<HTMLButtonElement>('button')!;
+    rebuild(0).click();
+    await settle();
+    rebuild(1).click();
+    await settle();
+    expect([rebuild(0).disabled, rebuild(1).disabled]).toEqual([true, true]);
+    red.next({ successful: true, message: 'Rebuilt', environment: null });
+    red.complete();
+    await settle();
+    expect([rebuild(0).disabled, rebuild(1).disabled]).toEqual([false, true]);
   });
 
   it('awards a team from the Teams list', async () => {
