@@ -185,11 +185,35 @@ public class HubDirectorySync {
             }
             return;
         }
-        if ((entry.isEmpty() || !owned(entry.get())) && password == null) {
+        if (entry.isPresent() && !owned(entry.get())) {
+            // Someone else's entry (made by hand, or a service's): never adopted
+            if (skipped.add("foreign:" + id)) {
+                LOGGER.warn("Directory sync skips account {}: the directory has an entry by that name it does not manage", id);
+            }
+            return;
+        }
+        if (entry.isEmpty() && password == null) {
             // Made at their next sign in, when the password is known
             return;
         }
-        DirectoryUser current = entry.isPresent() ? profile(entry.get(), user) : create(id, user);
+        if (entry.isEmpty()) {
+            DirectoryUser created = create(id, user);
+            try {
+                // The players group first: it is what marks the entry as managed here
+                memberships(created, user, groupIds());
+            } catch (HubLdapException e) {
+                try {
+                    client.deleteUser(id);
+                } catch (HubLdapException again) {
+                    LOGGER.warn("Directory user {} was made but not marked as managed; remove it by hand: {}", id, again.getMessage());
+                }
+                throw e;
+            }
+            client.setPassword(id, password);
+            LOGGER.info("Directory password set for {}", id);
+            return;
+        }
+        DirectoryUser current = profile(entry.get(), user);
         if (password != null && !client.canBind(id, password)) {
             client.setPassword(id, password);
             LOGGER.info("Directory password set for {}", id);

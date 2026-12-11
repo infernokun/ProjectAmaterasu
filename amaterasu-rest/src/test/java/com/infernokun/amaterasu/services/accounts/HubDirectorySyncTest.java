@@ -45,6 +45,7 @@ class HubDirectorySyncTest {
         final Map<Integer, Set<String>> members = new HashMap<>();
         int passwordSets;
         boolean down;
+        boolean groupsDown;
         private int nextGroup = 1;
 
         FakeDirectory() {
@@ -144,6 +145,9 @@ class HubDirectorySyncTest {
         @Override
         public void addToGroup(String id, int groupId) {
             up();
+            if (groupsDown) {
+                throw new HubLdapException("lldap answered HTTP 500");
+            }
             if (!members.get(groupId).add(id)) {
                 throw new HubLdapException("UNIQUE constraint failed: memberships.user_id, memberships.group_id");
             }
@@ -311,6 +315,38 @@ class HubDirectorySyncTest {
         assertThat(directory.entries.get("ana").displayName()).isEqualTo("Ana L");
         assertThat(directory.groupNames).doesNotContainKey(stale).containsValue("lldap_admin");
         assertThat(directory.groupsOf("admin")).containsExactly("lldap_admin");
+    }
+
+    @Test
+    void anEntryItDoesNotManageIsNeverTakenOver() {
+        directory.createUser("ops", "ops@example.org", "Operations");
+        int admins = directory.groups().stream().filter(g -> g.name().equals("lldap_admin")).findFirst().orElseThrow().id();
+        directory.addToGroup("ops", admins);
+        directory.setPassword("ops", "their-own");
+        User ops = account("ops", Role.MEMBER, null);
+        ops.setDisplayName("Not Ops");
+
+        signIn(ops, "player-password");
+        sync.onAccessChanged(PlayerAccessChangedEvent.of(ops.getId()));
+        sync.reconcile();
+
+        assertThat(directory.passwords).containsEntry("ops", "their-own");
+        assertThat(directory.entries.get("ops").email()).isEqualTo("ops@example.org");
+        assertThat(directory.entries.get("ops").displayName()).isEqualTo("Operations");
+        assertThat(directory.groupsOf("ops")).containsExactly("lldap_admin");
+    }
+
+    @Test
+    void anEntryThatCouldNotBeMarkedAsManagedIsUndone() {
+        User ana = account("ana", Role.MEMBER, null);
+        directory.groupsDown = true;
+        signIn(ana, "correct-horse");
+        assertThat(directory.entries).doesNotContainKey("ana");
+
+        directory.groupsDown = false;
+        signIn(ana, "correct-horse");
+        assertThat(directory.groupsOf("ana")).containsExactly("players");
+        assertThat(directory.passwords).containsEntry("ana", "correct-horse");
     }
 
     @Test
