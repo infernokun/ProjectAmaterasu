@@ -8,7 +8,9 @@ load`, or `POST /v1/images/load`).
 
 - Base URL: `https://<management address>:8443` (`AGENT_LISTEN`, `AGENT_PORT`).
 - TLS with a self-signed certificate made on first start, or one you provide. Its SHA-256 fingerprint is
-  logged at start and returned by `/v1/health`.
+  logged at start and returned by `/v1/health`. The Amaterasu API pins the certificate it sees on first
+  contact and from then on sends nothing (not even the token) to a server presenting another one; after
+  replacing the certificate on purpose, edit the server in Admin › Servers and enter its token again.
 - Every `/v1` call needs `Authorization: Bearer <token>`. A missing or wrong token gets `401`.
 - Request and response bodies are JSON (`application/json`) except image load (a tar) and the exec
   websocket.
@@ -29,14 +31,16 @@ Every error has the same body:
 | 404 | `not_found` | Unknown project (on calls other than `DELETE`), service or route |
 | 409 | `images_missing` | `details` lists the image references not on this host |
 | 409 | `conflict` | The project name belongs to Compose containers the agent did not create |
+| 409 | `subnet_in_use` | Since 0.3.0. A fixed `ipam` subnet of the lab is already used by another network on this host; `details` names it. A lab with a fixed subnet runs one copy per host |
 | 413 | `too_large` | A JSON body over `AGENT_MAX_JSON_MB` (default 64) |
 | 422 | `policy_violation` | The compose file breaks the [policy](#compose-policy); `details` lists each problem |
 | 422 | `invalid_compose` | Not YAML, or `docker compose config` rejects it; `details` has its output |
-| 429 | `busy` | A copy's [check](#post-v1labsprojectcheck) or [accounts](#post-v1labsprojectaccounts) slots and queue are full |
+| 429 | `busy` | A copy's [check](#post-v1labsprojectcheck) slots and queue are full, or an [accounts](#post-v1labsprojectaccounts) call waited too long |
 | 502 | `checker_error` | A lab's checker failed instead of giving a verdict |
 | 502 | `docker_error` | A docker command failed; `details` has the last lines of its output |
 | 503 | `docker_unavailable` | The docker CLI could not be started (not installed, or not executable) |
 | 504 | `timeout` | A docker command ran past its timeout and was killed. Safe to retry |
+| 507 | `disk_low` | Since 0.3.0. A new copy, with less free disk than `AGENT_MIN_FREE_DISK` (see [disk](#disk)) |
 
 Calls on one project are serialized: a second call waits for the first rather than failing. Checks and
 account calls are the exception: they run alongside other calls, a few at a time per copy. Every lab
@@ -60,11 +64,17 @@ No auth; for the container health check. `200 {"status": "ok"}`.
   "tls": {"fingerprintSha256": "AB:CD:..."},
   "bastion": {"address": "192.168.20.11", "bindAddress": "192.168.20.11", "ports": "22000-22999"},
   "isolation": {"enabled": true, "enforced": true, "rules": ["INPUT -i amlab+ -m conntrack --ctstate NEW -j DROP", "…"], "problems": []},
-  "managedProjects": 3
+  "managedProjects": 3,
+  "disk": {"path": "/var/lib/amaterasu-agent", "totalBytes": 502400000000, "availableBytes": 430800000000,
+           "minFreeBytes": 2147483648, "low": false}
 }
 ```
 
 `status` is `"ok"`, or `"degraded"` with `problems: [...]` when the Docker daemon does not answer.
+Health is cheap: `docker info`, `docker version` and `docker compose version` at once, nothing per copy
+(`managedProjects` counts copy directories), so it answers in time on a busy host. Since 0.3.0, `disk` is
+the filesystem holding `AGENT_DATA_DIR` ([disk](#disk)); below the floor `low` is true and `warnings`
+says so, but `status` stays `"ok"`: the copies already there keep running, only new ones are refused.
 `bastion` is `null` when `AGENT_PLAYER_ADDRESS` is not set; `address` is what the app shows players
 (`AGENT_ADVERTISED_ADDRESS` when set), `bindAddress` where ports are published. `isolation` is the
 [host rules](#isolation): `enforced` false with `problems` when `iptables` failed (no `NET_ADMIN`, say).
@@ -80,8 +90,10 @@ and the Proxmox node check report), plus exact byte counts:
   "cpu": 8, "cpuUsagePercent": 12.5,
   "totalRam": 31.2, "availableRam": 27.9, "usedRam": 3.3,
   "totalDiskSpace": 467.9, "availableDiskSpace": 401.2, "usedDiskSpace": 66.7,
+  "minFreeDiskSpace": 2.0, "diskLow": false,
   "uptime": 86400,
-  "bytes": {"totalRam": 33500000000, "availableRam": 29900000000, "totalDisk": 502400000000, "availableDisk": 430800000000}
+  "bytes": {"totalRam": 33500000000, "availableRam": 29900000000, "totalDisk": 502400000000, "availableDisk": 430800000000,
+            "minFreeDisk": 2147483648}
 }
 ```
 
@@ -207,6 +219,9 @@ Creates or replaces a copy's files. Does not start anything; call `up` next.
   namespace of its relative bind mounts, see [rewrite](#what-the-agent-changes)). No `..`, no absolute
   paths. `mode` defaults to `0644`.
 - `bastion` (optional): per-copy credentials for the bastion service, see [bastion](#bastion-contract).
+- A new copy is refused with `507 disk_low` below the [disk floor](#disk), and with `409 subnet_in_use`
+  when a fixed `ipam` subnet overlaps a network another copy (or anything else) has on this host; nothing
+  is made then.
 - `segments` (optional): networks of this copy to stretch to Proxmox hosts over VXLAN, see
   [shared segments](#shared-segments).
 
@@ -216,7 +231,9 @@ its files only; the running containers change at the next `up`. Images are not c
 
 ### `POST /v1/labs/{project}/up`
 
-Starts the copy to match its files: `docker compose up -d --pull never --remove-orphans`. Before it runs,
+Starts the copy to match its files: `docker compose up -d --pull never --remove-orphans`. Containers whose
+configuration changed are recreated, which resets their writable layer: use `start` to bring back a
+paused copy as it was. Before it runs,
 every image is checked; any missing gives `409 images_missing` and nothing starts. Waits until every
 container has been started (not for health checks), up to `AGENT_UP_TIMEOUT` (default 300 s).
 `200` with the copy's status.
@@ -228,7 +245,9 @@ Pauses: `docker compose stop`. Containers, volumes and files stay. `200` with st
 ### `POST /v1/labs/{project}/start`
 
 Resumes a paused copy without recreating anything: `docker compose up -d --no-recreate --pull never`
-(so a container removed by hand comes back too). `200` with status.
+(so a container removed by hand comes back too). `200` with status. The Amaterasu API resumes with this
+and never with `PUT` + `up`, so a lab file edited since, or a newer agent's rewrite, does not wipe what
+players left in a paused copy; a failed `start` leaves the copy as it is.
 
 ### `DELETE /v1/labs/{project}`
 
@@ -320,6 +339,10 @@ websocket subprotocol `bearer.<token>` (`Sec-WebSocket-Protocol`).
 - The socket closes with code 1000 when the process exits; before that a text frame
   `{"type": "exit", "code": 0}` is sent. A missing service or container closes with 4404, a failed exec
   with 4500.
+- Input never blocks the agent (since 0.3.0). What the terminal has not taken yet waits in a buffer;
+  past 64 KiB the agent stops reading the socket until it drains, and a terminal that takes no input for
+  30 s, or more than 1 MiB waiting, is closed with 4408 and the reason "The terminal stopped taking
+  input". Output is read from the terminal only as fast as the client takes it. Frames over 1 MiB are refused.
 
 ### `POST /v1/labs/{project}/check`
 
@@ -394,8 +417,10 @@ In each labelled container, in parallel, the agent runs `docker exec -i -u 0 <co
 | ------ | ---- | ---- |
 | `400` | `bad_request` | Bad `action`, `username`, `group` or `password`, or a `password`/`group` with an action that takes none |
 | `404` | `not_found` | No such copy, or no running `amaterasu.accounts` container in it |
-| `429` | `busy` | 4 account calls are running in the copy and 16 more are waiting, or no slot freed up within 60 s |
+| `429` | `busy` | No slot freed up within 90 s, or 256 calls are already waiting in the copy |
 
+At most 4 account calls run at once in a copy; the others wait their turn in order (since 0.3.0; before,
+more than 16 waiting were refused), so a burst of players joining a shared copy is served, not refused.
 Like checks, account calls do not take the copy's lock.
 
 ### `GET /v1/labs/{project}/sessions`
@@ -442,6 +467,32 @@ Like checks, it does not take the copy's lock.
   (`com.docker.network.bridge.name`), so the [host rules](#isolation) match every copy.
 - The bastion service gets its port, its credentials and the access network (below).
 - Every service gets the default [resource limits](#resource-limits) it does not set itself.
+- Since 0.3.0, every service's logs rotate: one without `logging` gets the `json-file` driver with
+  `max-size: 10m` and `max-file: 3`; one with `json-file` or `local` and no size gets those two options.
+  Other drivers are left as written. With `AGENT_CONTAINER_DISK`, every service gets `storage_opt.size`
+  ([disk](#disk)).
+
+## Disk
+
+Since 0.3.0. A player with a shell can write until the host's disk is full, which breaks every copy on
+it. What the agent enforces on any host:
+
+- New copies are refused (`507 disk_low`) while the filesystem holding `AGENT_DATA_DIR` has less free
+  than `AGENT_MIN_FREE_DISK` (default `2g`, `0` for no floor). Resuming, stopping and removing copies still
+  work. Health and stats report it, so the Amaterasu API shows it on the server.
+- Container logs rotate (see [what the agent changes](#what-the-agent-changes)).
+
+What needs the host set up for it, and is therefore off by default:
+
+- A size limit on each container's writable layer: set `AGENT_CONTAINER_DISK` (for example `4g`) and the
+  agent adds `storage_opt: {size: …}` to every service. Docker supports this only with `overlay2` on
+  `xfs` mounted with `pquota` (or the `btrfs`/`zfs` drivers); elsewhere every `up` fails, so set it only
+  on such hosts. See the [README](README.md#disk-space).
+- Named volumes and the copy's `files/` have no per-copy limit; they share the filesystem of Docker's data
+  root and `AGENT_DATA_DIR`. Put those on their own filesystem (or project quotas) to keep a full disk
+  away from the host itself.
+- Report the disk Docker uses: keep `AGENT_DATA_DIR` on the same filesystem as Docker's data root, since
+  that is the one the floor and the stats measure.
 
 ## Resource limits
 
@@ -592,7 +643,7 @@ a VXLAN port to the copy's bridge for that network, so containers and VMs are on
   `AGENT_VXLAN_LOCAL` (default `AGENT_LISTEN`), with learning off and one all-zero FDB entry per peer,
   as Proxmox SDN builds it. The segment's network gets MTU 1450, as Proxmox gives the vnet.
 - `up` and `start` add or repair the ports after Compose has made the bridges (`502` if one cannot be
-  added; the containers stay up). `DELETE`, and a `PUT` that drops a segment, remove them.
+  added; the containers stay up, and the Amaterasu API leaves a copy it resumed as it is). `DELETE`, and a `PUT` that drops a segment, remove them.
 - With `AGENT_HOST_FIREWALL` the agent also lets UDP 4789 in from each peer, to its own address, ahead of
   ufw's chains. firewalld filters in its own table: `setup-host.sh --vxlan-peers` opens it there (and in ufw).
 
@@ -635,3 +686,5 @@ a VXLAN port to the copy's bridge for that network, so containers and VMs are on
 | `AGENT_MAX_JSON_MB` | `64` | |
 | `AGENT_DEFAULT_MEM` / `AGENT_DEFAULT_PIDS` / `AGENT_DEFAULT_CPUS` | `512m` / `256` / `1.0` | [Resource limits](#resource-limits) for a service that sets none |
 | `AGENT_MAX_MEM` / `AGENT_MAX_PIDS` / `AGENT_MAX_CPUS` | `4g` / `4096` / `4` | The most a lab may set; more is refused |
+| `AGENT_MIN_FREE_DISK` | `2g` | No new copy below this much free disk in `AGENT_DATA_DIR`; `0` for none ([disk](#disk)) |
+| `AGENT_CONTAINER_DISK` | `0` (off) | Writable-layer size per lab container; needs a storage driver with quotas ([disk](#disk)) |

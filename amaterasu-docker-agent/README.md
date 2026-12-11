@@ -39,7 +39,24 @@ one CPU unless the lab sets its own, up to 4 GB, 4096 and 4 CPUs. Change them wi
 `AGENT_DEFAULT_PIDS`, `AGENT_DEFAULT_CPUS` and `AGENT_MAX_*` ([resource limits](API.md#resource-limits)).
 
 The certificate is self-signed and kept in the `agent-config` volume with the token; its fingerprint is
-in the agent's log and in `GET /v1/health`.
+in the agent's log and in `GET /v1/health`. Amaterasu pins it on first contact. If you replace it (a new
+`agent-config` volume, your own certificate), Amaterasu refuses the host with "presented a different TLS
+certificate" until you check the new fingerprint against the log and enter the token again in Admin ›
+Servers.
+
+### Disk space
+
+A full disk stops every copy on the host, and players with a shell can fill it. The agent refuses new
+copies below `AGENT_MIN_FREE_DISK` (default `2g`) and rotates container logs; Admin › Servers shows a
+warning when the floor is reached. Per-container size limits need the host set up for them:
+
+1. Put Docker's data root (`/var/lib/docker`) on an `xfs` filesystem mounted with `pquota` (in
+   `/etc/fstab`: `defaults,pquota`; it cannot be added to a mounted root filesystem with a remount, so
+   use a separate disk or partition), keeping the `overlay2` storage driver.
+2. Set `AGENT_CONTAINER_DISK=4g` (or what labs need) for the agent; every lab container then gets that
+   writable-layer limit (`storage_opt.size`). Without step 1 every start fails, so leave it unset.
+3. Named volumes and `AGENT_DATA_DIR` (bind mounts under `files/`) are not covered by that limit. Keep
+   them on a filesystem other than the host's root, or give them xfs project quotas.
 
 ## Development
 
