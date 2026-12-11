@@ -47,7 +47,7 @@ export class LoginComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly showPassword = signal(false);
-  protected readonly registrationOpen = registrationOpen();
+  protected readonly registrationOpen = registrationOpen(false);
 
   protected submit(): void {
     this.form.markAllAsTouched();
