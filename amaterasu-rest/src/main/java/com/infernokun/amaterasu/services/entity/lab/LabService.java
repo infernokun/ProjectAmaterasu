@@ -35,6 +35,7 @@ import com.infernokun.amaterasu.services.entity.TeamService;
 import com.infernokun.amaterasu.services.entity.UserService;
 import com.infernokun.amaterasu.services.entity.ctf.CTFEntityService;
 import com.infernokun.amaterasu.websocket.LabTrackerBusyEvent;
+import jakarta.transaction.Transactional;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.beans.factory.annotation.Value;
@@ -375,15 +376,17 @@ public class LabService extends BaseService {
     }
 
     /**
-     * Lab actions (start, pause, stop, delete, move) run with no transaction or transaction scope at all, and callers
-     * must not open one around them: an entity manager holds its connection until it closes, and the servers may take
-     * minutes. Each read and save commits on its own.
+     * Lab actions (start, pause, stop, delete, move) run outside any transaction (the class is otherwise transactional
+     * through BaseService): a transaction holds its database connection from begin to end, and the servers may take
+     * minutes. Each read and save commits on its own; callers must not open a transaction around them either.
      */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult startLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
         return startLab(labId, userId, labTrackerId, remoteServer, true);
     }
 
     /** {@code checked} false: a start without a caller, such as a player's copy admitted from the waiting line. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult startLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
                                     boolean checked) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
@@ -554,11 +557,13 @@ public class LabService extends BaseService {
     }
 
     /** Brings the lab down but keeps its containers or VM disks. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult pauseLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
         return pauseLab(labId, userId, labTrackerId, remoteServer, true);
     }
 
     /** {@code checked} false: a pause without a caller, such as Pause lab from the schedule. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult pauseLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
                                     boolean checked) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
@@ -593,6 +598,7 @@ public class LabService extends BaseService {
      * The janitor's pause: no caller and no transaction, so a failing server rolls nothing back. {@code reasonFor}
      * rechecks the stored copy once it is held and returns null when it no longer has to pause.
      */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult autoPause(String labTrackerId, Function<LabTracker, String> reasonFor) {
         if (!labActionGuard.tryAcquire(labTrackerId, LabActionGuard.PAUSING)) {
             return new LabActionResult(false, null, "Another action is already running for this lab");
@@ -671,11 +677,13 @@ public class LabService extends BaseService {
     }
 
     /** Removes the lab's containers or VMs. The tracker stays with the team and the next start is a fresh copy. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult stopLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
         return stopLab(labId, userId, labTrackerId, remoteServer, true);
     }
 
     /** {@code checked} false: a stop without a caller, such as Stop lab at closesAt or a copy nobody owns now. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult stopLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer,
                                    boolean checked) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
@@ -707,6 +715,7 @@ public class LabService extends BaseService {
     }
 
     /** Tears the lab down and removes it from the team. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult deleteLab(String labId, String userId, String labTrackerId, RemoteServer remoteServer) {
         String trackerKey = labTrackerId == null || labTrackerId.isBlank() ? null : labTrackerId;
         if (!labActionGuard.tryAcquire(trackerKey, LabActionGuard.REMOVING)) {
@@ -754,6 +763,7 @@ public class LabService extends BaseService {
      * Removes a lab from the team. Anything still deployed is torn down first so nothing is left
      * running without a tracker.
      */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabTracker deleteLabFromTeam(String labId, String userId, String labTrackerId) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .orElseThrow(() -> new ResourceNotFoundException("This lab could not be found."));
@@ -781,6 +791,7 @@ public class LabService extends BaseService {
      * next. A deployed one is torn down where it is and started fresh on the new server, so the
      * caller has to confirm with startFresh; its current containers or VMs and their data are lost.
      */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult moveLab(String labTrackerId, RemoteServer target, boolean startFresh) {
         return moveLab(labTrackerId, target, startFresh, false);
     }
@@ -789,6 +800,7 @@ public class LabService extends BaseService {
      * As above; with leaveBehind, a copy whose server is offline is not torn down there. Its VMs or
      * containers are forgotten, recorded in the audit log for an admin to delete once the server is back.
      */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult moveLab(String labTrackerId, RemoteServer target, boolean startFresh, boolean leaveBehind) {
         LabTracker labTracker = labTrackerService.findLabTrackerById(labTrackerId)
                 .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
@@ -973,6 +985,12 @@ public class LabService extends BaseService {
         }
         LabTracker tracker = result.getLabTracker();
         tracker.setUpdatedBy(userId);
+        if (!result.isSuccessful() && onSuccess == LabStatus.PAUSED && CopyLifetimes.RUNNING.contains(tracker.getLabStatus())) {
+            // A pause that did not finish leaves the copy as it was, still holding its slot and memory; the failure is
+            // in the answer and the audit log, and the copy can be paused again or resumed by its players
+            labTrackerService.updateLabTracker(tracker);
+            return result;
+        }
         tracker.setLabStatus(result.isSuccessful() ? onSuccess : LabStatus.FAILED);
         CopyLifetimes.stopped(tracker, result.isSuccessful() ? autoPauseReason : null);
         labTrackerService.updateLabTracker(tracker);
