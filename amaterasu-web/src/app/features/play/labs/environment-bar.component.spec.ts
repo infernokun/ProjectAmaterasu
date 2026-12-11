@@ -337,6 +337,12 @@ describe('EnvironmentBarComponent', () => {
       expect(emitted[0].linePosition).toBeNull();
     });
 
+    it('says the copy is starting, not their old place in line, once it was let in', () => {
+      render(player({ linePosition: 1, lineLength: 2, copiesRunning: 6, trackerId: 'p1', tracker: { ...mine, pendingAction: 'STARTING' } }));
+      expect(el().querySelector('.line-wait')).toBeNull();
+      expect(el().querySelector('.copy-state')!.textContent).toContain('Your copy is starting…');
+    });
+
     it("says a copy failed, with the server's note when it has one", () => {
       const failed = { ...mine, labStatus: LabStatus.FAILED };
       render(player({ trackerId: 'p1', tracker: failed, status: 'FAILED' }));

@@ -69,4 +69,9 @@ export class HomePage {
   }));
 
   protected readonly activity = computed(() => this.home.activity().map(activityLine));
+
+  protected retry(): void {
+    this.home.loadRooms();
+    this.home.loadStandings();
+  }
 }

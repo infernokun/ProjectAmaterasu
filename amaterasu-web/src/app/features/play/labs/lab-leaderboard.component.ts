@@ -1,12 +1,13 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
-import { catchError, firstValueFrom, of } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 import { roomActivity } from '../../../core/room-activity';
 import { SessionStore } from '../../../core/stores/session.store';
 import { WebsocketService } from '../../../services/websocket.service';
 import { clock, ordinal, points } from '../../../shared/format';
 import { EmptyStateComponent } from '../../../shared/ui/empty-state.component';
+import { coalesced } from '../data/coalesced';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomStandings } from '../data/play.models';
 
@@ -47,6 +48,9 @@ type View = 'people' | 'teams';
             </tbody>
           </table>
         </div>
+      } @else if (failed()) {
+        <div class="card-body"><div class="banner bad" role="alert"><div class="grow row between"><span>The leaderboard could not be loaded.</span>
+          <button type="button" class="btn sm" (click)="refresh()">Try again</button></div></div></div>
       } @else {
         <app-empty-state [title]="view() === 'teams' ? 'No teams yet' : 'No players yet'"
           [message]="view() === 'teams' ? 'Teams show here once their members score. Admins set up teams.' : 'Players show here once they answer a question.'" />
@@ -69,6 +73,7 @@ export class LabLeaderboardComponent {
 
   protected readonly view = signal<View>('people');
   private readonly standings = signal<RoomStandings | null>(null);
+  protected readonly failed = signal(false);
   protected readonly fmt = { clock, ordinal, points };
   protected readonly frozenAt = computed(() => this.standings()?.frozenAt ?? null);
 
@@ -86,15 +91,28 @@ export class LabLeaderboardComponent {
   constructor() {
     effect(() => {
       const id = this.labId();
-      untracked(() => this.load(id));
+      untracked(() => {
+        this.standings.set(null);
+        this.failed.set(false);
+        this.load(id);
+      });
     });
     roomActivity(inject(WebsocketService).getMessage(), roomId => roomId === this.labId())
       .pipe(takeUntilDestroyed())
-      .subscribe(() => this.load(this.labId()));
+      .subscribe(() => this.refresh());
   }
 
+  protected readonly refresh = coalesced(() => this.load(this.labId()));
+
   private async load(id: string): Promise<void> {
-    const standings = await firstValueFrom(this.api.standings(id).pipe(catchError(() => of(null))));
-    if (id === this.labId()) this.standings.set(standings);
+    try {
+      const standings = await firstValueFrom(this.api.standings(id));
+      if (id !== this.labId()) return;
+      this.standings.set(standings);
+      this.failed.set(false);
+    } catch {
+      // What was shown stays; an empty board says it could not load
+      if (id === this.labId()) this.failed.set(true);
+    }
   }
 }

@@ -2,7 +2,7 @@ import { computed, effect, inject, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { patchState, signalStore, withComputed, withHooks, withMethods, withState } from '@ngrx/signals';
 import { rxMethod } from '@ngrx/signals/rxjs-interop';
-import { catchError, forkJoin, map, of, pipe, switchMap, tap } from 'rxjs';
+import { catchError, firstValueFrom, forkJoin, map, of, pipe, switchMap, tap } from 'rxjs';
 import { roomActivity } from '../../../core/room-activity';
 import { AuditService } from '../../../core/services/audit.service';
 import { PLAY_ACTIONS } from '../data/activity';
@@ -10,6 +10,7 @@ import { RoomsStore } from '../../../core/stores/rooms.store';
 import { SessionStore } from '../../../core/stores/session.store';
 import { AuditEvent } from '../../../models/audit-event.model';
 import { WebsocketService } from '../../../services/websocket.service';
+import { coalesced } from '../data/coalesced';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomOverview, RoomStandings } from '../data/play.models';
 
@@ -19,12 +20,16 @@ interface HomeState {
   standings: RoomStandings | null;
   activity: AuditEvent[];
   activityLoaded: boolean;
+  roomsFailed: boolean;
+  standingsFailed: boolean;
 }
 
 /** Room progress and team activity for Home. Provided by the page. */
 export const HomeStore = signalStore(
-  withState<HomeState>({ overviews: {}, standings: null, activity: [], activityLoaded: false }),
-  withComputed(({ overviews, standings }, rooms = inject(RoomsStore), session = inject(SessionStore)) => ({
+  withState<HomeState>({ overviews: {}, standings: null, activity: [], activityLoaded: false, roomsFailed: false, standingsFailed: false }),
+  withComputed(({ overviews, standings, roomsFailed, standingsFailed }, rooms = inject(RoomsStore), session = inject(SessionStore)) => ({
+    /** Some lab's progress or the standings could not be loaded. */
+    failed: computed(() => roomsFailed() || standingsFailed()),
     current: computed(() => {
       const room = rooms.currentRoom();
       return room?.id ? overviews()[room.id] : undefined;
@@ -48,15 +53,17 @@ export const HomeStore = signalStore(
         results.forEach(result => {
           if (result) overviews[result.room.id] = result;
         });
-        patchState(store, { overviews });
+        patchState(store, { overviews, roomsFailed: results.some(result => !result) });
       }),
     )),
     loadStandings: rxMethod<void>(pipe(
       switchMap(() => {
         const roomId = rooms.currentRoom()?.id;
-        return roomId ? api.standings(roomId).pipe(catchError(() => of(null))) : of(null);
+        return roomId ? api.standings(roomId).pipe(
+          map(standings => ({ standings, standingsFailed: false })),
+          catchError(() => of({ standings: store.standings(), standingsFailed: true }))) : of({ standings: null, standingsFailed: false });
       }),
-      tap(standings => patchState(store, { standings })),
+      tap(result => patchState(store, result)),
     )),
     loadActivity: rxMethod<void>(pipe(
       switchMap(() => {
@@ -69,6 +76,29 @@ export const HomeStore = signalStore(
       tap(activity => patchState(store, { activity, activityLoaded: true })),
     )),
   })),
+  withMethods((store, api = inject(PlayApiService)) => {
+    /** Labs with activity since their progress was last read. */
+    const changed = new Set<string>();
+    const refreshChanged = coalesced(async () => {
+      const ids = [...changed];
+      changed.clear();
+      await Promise.all(ids.map(async id => {
+        try {
+          const overview = await firstValueFrom(api.overview(id));
+          patchState(store, { overviews: { ...store.overviews(), [id]: overview }, roomsFailed: false });
+        } catch {
+          patchState(store, { roomsFailed: true });
+        }
+      }));
+    });
+    return {
+      /** Reads one lab's progress again, after activity there. */
+      refreshRoom(roomId: string): void {
+        changed.add(roomId);
+        void refreshChanged();
+      },
+    };
+  }),
   withHooks({
     onInit(store, rooms = inject(RoomsStore), socket = inject(WebsocketService), session = inject(SessionStore)) {
       effect(() => {
@@ -84,11 +114,12 @@ export const HomeStore = signalStore(
         session.isAdmin();
         untracked(() => store.loadActivity());
       });
+      // Only the lab that changed, and the standings only when it is the current one
       roomActivity(socket.getMessage(), roomId => rooms.playedRooms().some(room => room.id === roomId))
         .pipe(takeUntilDestroyed())
-        .subscribe(() => {
-          store.loadRooms();
-          store.loadStandings();
+        .subscribe(roomId => {
+          store.refreshRoom(roomId);
+          if (roomId === rooms.currentRoom()?.id) store.loadStandings();
         });
     },
   }),

@@ -7,6 +7,10 @@
 
 <app-announcements-strip [canManageAll]="session.isAdmin()" />
 
+@if (home.failed()) {
+  <div class="banner bad" role="alert"><app-icon name="alert" /><div class="grow row between"><span>Your lab progress could not be loaded.</span><button type="button" class="btn sm" (click)="retry()">Try again</button></div></div>
+}
+
 
 <div class="kpis">
   <div class="card">
