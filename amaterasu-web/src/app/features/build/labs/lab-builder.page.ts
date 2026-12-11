@@ -16,6 +16,7 @@ import { Server, ServersService } from '../../admin/servers/servers.service';
 import { fitCell } from '../../admin/servers/availability';
 import { BuilderType, LabBuilderStore, MAX_EXTENSIONS, MAX_LIMIT_MINUTES, limitValue } from './lab-builder.store';
 import { CatalogLab, CopyLifetimeLimits } from './lab-builder.service';
+import { LeavesEdits } from '../../play/labs/edit/leave-edit.guard';
 
 interface Step {
   label: string;
@@ -29,9 +30,9 @@ interface Step {
   providers: [LabBuilderStore],
   templateUrl: './lab-builder.page.html',
   styleUrl: './lab-builder.page.scss',
-  host: { '[class.content]': '!embedded()' },
+  host: { '[class.content]': '!embedded()', '(window:beforeunload)': 'beforeUnload($event)' },
 })
-export class LabBuilderPage {
+export class LabBuilderPage implements LeavesEdits {
   protected readonly store = inject(LabBuilderStore);
   private readonly theme = inject(ThemeStore);
   private readonly router = inject(Router);
@@ -43,6 +44,8 @@ export class LabBuilderPage {
   readonly labId = input<string>();
   /** Inside the New Lab flow: no breadcrumb or navigation; saving reports the environment instead. */
   readonly embedded = input(false);
+  /** Set once the edits were discarded on purpose, so leaving does not ask again. */
+  private leaving = false;
   readonly saved = output<CatalogLab>();
   readonly cancelled = output<void>();
 
@@ -288,6 +291,24 @@ export class LabBuilderPage {
     }
   }
 
+  /** Unsaved edits to this environment. */
+  unsaved(): boolean {
+    return this.store.dirty();
+  }
+
+  canLeave(): boolean | Promise<boolean> {
+    if (this.leaving || !this.unsaved()) return true;
+    return firstValueFrom(this.confirm.open({
+      title: 'Discard your changes?', message: 'Your edits to this environment are not saved and are lost if you leave.',
+      confirmLabel: 'Discard changes', cancelLabel: 'Keep editing',
+    })).then(answer => answer === 'confirm');
+  }
+
+  protected beforeUnload(event: BeforeUnloadEvent): void {
+    // Inside the lab editor, that page asks
+    if (!this.embedded() && !this.leaving && this.unsaved()) event.preventDefault();
+  }
+
   protected async discard(): Promise<void> {
     if (this.store.dirty()) {
       const answer = await firstValueFrom(this.confirm.open({
@@ -304,6 +325,7 @@ export class LabBuilderPage {
       this.cancelled.emit();
       return;
     }
+    this.leaving = true;
     this.router.navigate(['/build/environments']);
   }
 }
