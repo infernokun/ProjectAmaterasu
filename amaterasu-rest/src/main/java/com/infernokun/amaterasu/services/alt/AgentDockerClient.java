@@ -54,6 +54,8 @@ import java.util.*;
  * token and only goes to the pinned certificate.
  */
 @Service
+// Server calls only: no transaction of its own, which would hold a database connection for the whole call
+@jakarta.transaction.Transactional(jakarta.transaction.Transactional.TxType.SUPPORTS)
 public class AgentDockerClient extends BaseService implements DockerHostClient {
     public static final int DEFAULT_PORT = 8443;
 

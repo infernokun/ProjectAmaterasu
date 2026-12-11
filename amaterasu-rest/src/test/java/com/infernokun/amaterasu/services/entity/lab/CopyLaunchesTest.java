@@ -34,6 +34,32 @@ class CopyLaunchesTest {
     }
 
     @Test
+    void startsBeyondTheLimitWaitTheirTurn() throws Exception {
+        CopyLaunches launches = new CopyLaunches(true, 2);
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(7);
+        try {
+            for (int i = 0; i < 7; i++) {
+                launches.run(() -> {
+                    most.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    inFlight.decrementAndGet();
+                    done.countDown();
+                });
+            }
+            assertThat(done.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThat(most.get()).isEqualTo(2);
+        } finally {
+            launches.stop();
+        }
+    }
+
+    @Test
     void oneFailingItemDoesNotStopTheRest() {
         Set<Integer> done = ConcurrentHashMap.newKeySet();
         CopyLaunches.batch(List.of(1, 2, 3, 4), 2, item -> {

@@ -17,6 +17,7 @@ import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.alt.ProxmoxService;
@@ -52,6 +53,7 @@ class LabEnvironmentServiceTest {
     private final LabActionGuard guard = mock(LabActionGuard.class);
     private final RemoteServerService servers = mock(RemoteServerService.class);
     private final AuditService audit = mock(AuditService.class);
+    private final PlayerCopyLine line = mock(PlayerCopyLine.class);
     private LabEnvironmentService service;
 
     private RemoteServer mockNode;
@@ -63,8 +65,8 @@ class LabEnvironmentServiceTest {
     void setUp() {
         service = new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
-                availability, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
-                mock(SecurityOnionDatasets.class));
+                availability, audit, mock(ApplicationEventPublisher.class), line, new CopyLaunches(false), mock(LabSessionService.class),
+                mock(SecurityOnionDatasets.class), mock(RoomRepository.class), new LabRunJobs(false));
         mockNode = server("s1", "proxmox-mock", LabStatus.ACTIVE);
         proxmox2 = server("s2", "proxmox2", LabStatus.OFFLINE);
         Lab hunt = Lab.builder().name("Linux Box Hunt").labType(LabType.VIRTUAL_MACHINE).vmIds(List.of(9003, 9004))
@@ -76,6 +78,9 @@ class LabEnvironmentServiceTest {
         shared.setId("t1");
         when(trackers.findSharedCopy("r1", hunt)).thenReturn(Optional.of(shared));
         when(availability.placement(hunt)).thenReturn(Optional.of(mockNode));
+        // Staff starting the shared copy are admitted like the lab's own start of it
+        when(line.admit(eq(room), eq(PlayerCopyLine.Owner.shared()), any(), anyBoolean()))
+                .thenAnswer(call -> new PlayerCopyLine.Ticket(PlayerCopyLine.Outcome.ADMITTED, shared, 0, null, 0));
     }
 
     private static RemoteServer server(String id, String name, LabStatus status) {
@@ -224,7 +229,7 @@ class LabEnvironmentServiceTest {
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
                 real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
-                mock(SecurityOnionDatasets.class));
+                mock(SecurityOnionDatasets.class), mock(RoomRepository.class), new LabRunJobs(false));
     }
 
     private static final long GIB = 1024L * 1024 * 1024;
@@ -272,7 +277,7 @@ class LabEnvironmentServiceTest {
         return new LabEnvironmentService(trackers, labs, servers, mock(CurrentUser.class),
                 guard, mock(TeamRepository.class), mock(UserRepository.class), mock(TeamResolver.class),
                 real, audit, mock(ApplicationEventPublisher.class), mock(PlayerCopyLine.class), new CopyLaunches(false), mock(LabSessionService.class),
-                mock(SecurityOnionDatasets.class));
+                mock(SecurityOnionDatasets.class), mock(RoomRepository.class), new LabRunJobs(false));
     }
 
     /** 1.5 or 3 GB configured, half of it in use as the guest reports it, all of it held on the host. */

@@ -19,13 +19,17 @@ import com.infernokun.amaterasu.services.alt.DockerHostClient;
 import com.infernokun.amaterasu.services.alt.DockerHosts;
 import com.infernokun.amaterasu.services.entity.TeamService;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -39,6 +43,8 @@ public class LabTrackerService extends BaseService {
     private final LabTrackerRepository labTrackerRepository;
     private final DockerHosts dockerHosts;
     private final ApplicationEventPublisher events;
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public LabTrackerService(TeamService teamService, LabTrackerRepository labTrackerRepository,
                              DockerHosts dockerHosts, ApplicationEventPublisher events) {
@@ -181,6 +187,46 @@ public class LabTrackerService extends BaseService {
         copy.setUpdatedAt(labTracker.getUpdatedAt());
         copy.setVersioning(labTracker.getVersioning());
         return copy;
+    }
+
+    /**
+     * Records that a start or resume of the copy begins on {@code server}. Committed at once and without bumping the
+     * version, so the tracker the start holds still saves when it ends.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markStarting(String trackerId, RemoteServer server, Instant since) {
+        entityManager.createQuery("update LabTracker t set t.remoteServer = :server, t.startingSince = :since where t.id = :id")
+                .setParameter("server", server).setParameter("since", since).setParameter("id", trackerId)
+                .executeUpdate();
+    }
+
+    /**
+     * What a start has made so far (VMs, bridges, shared networks, the Docker host), committed at once and without
+     * bumping the version, so a restart mid-start leaves a record of what Stop has to remove. The caller keeps using
+     * the same tracker and saves it as usual when the start ends.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void saveProgress(LabTracker tracker) {
+        // Copies of the lists: the deploy keeps changing the tracker's own while this is written
+        entityManager.createQuery("update LabTracker t set t.vms = :vms, t.bridges = :bridges, t.segments = :segments,"
+                        + " t.peerServer = :peer where t.id = :id")
+                .setParameter("vms", copy(tracker.getVms())).setParameter("bridges", copy(tracker.getBridges()))
+                .setParameter("segments", copy(tracker.getSegments())).setParameter("peer", tracker.getPeerServer())
+                .setParameter("id", tracker.getId())
+                .executeUpdate();
+    }
+
+    private static <T> List<T> copy(List<T> list) {
+        return list == null ? new ArrayList<>() : new ArrayList<>(list);
+    }
+
+    /** A start whose result could not be saved: FAILED where it ran, so Stop still removes whatever it made. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markFailed(String trackerId) {
+        entityManager.createQuery("update LabTracker t set t.labStatus = :status, t.startingSince = null where t.id = :id")
+                .setParameter("status", LabStatus.FAILED).setParameter("id", trackerId)
+                .executeUpdate();
+        labTrackerRepository.findById(trackerId).ifPresent(tracker -> events.publishEvent(LabTrackerChangedEvent.updated(tracker)));
     }
 
     public LabTracker updateLabTracker(LabTracker labTracker) {

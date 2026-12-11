@@ -18,6 +18,7 @@ import com.infernokun.amaterasu.services.entity.lab.RemoteServerStatsService;
 import jakarta.annotation.PostConstruct;
 import jakarta.transaction.Transactional;
 import org.hibernate.StaleObjectStateException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -27,6 +28,8 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
 import java.util.Map;
 import java.util.Optional;
@@ -48,6 +51,11 @@ public class RemoteStatsService extends BaseService {
     private final SecurityOnionClient securityOnionClient;
     private String scriptContentBase64;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
+    /** Checks in a row a server did not answer. */
+    private final Map<String, Integer> misses = new ConcurrentHashMap<>();
+    /** An online server turns OFFLINE only after this many checks in a row without an answer; one slow answer is not enough. */
+    @Value("${amaterasu.stats.offline-after-misses:2}")
+    private int offlineAfterMisses = 2;
 
     public RemoteStatsService(
             RemoteServerService remoteServerService, RemoteServerStatsService remoteServerStatsService,
@@ -75,7 +83,8 @@ public class RemoteStatsService extends BaseService {
         }
     }
 
-    // No surrounding transaction: each save commits at once, so the per-server lock below covers it
+    // No surrounding transaction: each save commits at once, so the per-server lock below covers it, and no connection
+    // is held while servers answer
     @Scheduled(cron = "0 * * * * *")
     @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public void getRemoteServerStats() {
@@ -117,7 +126,39 @@ public class RemoteStatsService extends BaseService {
 
     /** Stores a check made before looking for the stats row, so a new server's first row holds a real answer. */
     private void applyFreshStats(RemoteServer server, RemoteServerStats fresh) {
+        if (fresh != null && fresh.getStatus() == LabStatus.OFFLINE ? stillOnline(server) : answered(server)) {
+            return;
+        }
         saveStats(server, fresh, stats -> updateFreshStats(stats, fresh, server));
+    }
+
+    private boolean answered(RemoteServer server) {
+        misses.remove(server.getId());
+        return false;
+    }
+
+    /**
+     * A server that was online and missed fewer checks in a row than amaterasu.stats.offline-after-misses stays online,
+     * with a warning; its numbers and their time are left as they were, so nothing takes them for a fresh read.
+     */
+    private boolean stillOnline(RemoteServer server) {
+        int missed = misses.merge(server.getId(), 1, Integer::sum);
+        RemoteServerStats stored = server.getRemoteServerStats();
+        if (missed >= offlineAfterMisses || stored == null || stored.getStatus() != LabStatus.ACTIVE) {
+            return false;
+        }
+        LOGGER.warn("Server {} did not answer its stats check ({} in a row); still online until it misses {}",
+                server.getName(), missed, offlineAfterMisses);
+        try {
+            remoteServerStatsRepository.findByRemoteServerId(server.getId()).ifPresent(stats -> {
+                stats.setWarning("Did not answer at " + LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+                        + "; shown offline if the next check fails too");
+                remoteServerStatsRepository.save(stats);
+            });
+        } catch (RuntimeException e) {
+            LOGGER.debug("Could not note the missed check on {}: {}", server.getName(), e.getMessage());
+        }
+        return true;
     }
 
     private void updateFreshStats(RemoteServerStats stats, RemoteServerStats fresh, RemoteServer server) {
@@ -194,6 +235,9 @@ public class RemoteStatsService extends BaseService {
     }
 
     private void updateServerStats(RemoteServer remoteServer, RemoteServerStats statsFromJson) {
+        if (statsFromJson == null ? stillOnline(remoteServer) : answered(remoteServer)) {
+            return;
+        }
         saveStats(remoteServer, statsFromJson, stats -> updateStats(stats, statsFromJson, remoteServer));
     }
 

@@ -146,17 +146,19 @@ public class PlayerCopyStarter {
             return;
         }
         while (line.waiting(room)) {
-            // With no server able to take a copy, starting would only fail; the line waits for the next try
-            if (availability.placement(room.getEnvironment()).isEmpty()) {
-                return;
-            }
+            // Each admitted copy has its slot and its memory held; with neither left the line waits for the next try
             PlayerCopyLine.Admitted admitted = line.admitNext(room, wait -> true, wait -> ownerOf(room, wait));
             if (admitted == null) {
                 return;
             }
             Runnable start = () -> start(room, admitted);
             if (executor != null) {
-                executor.execute(start);
+                try {
+                    executor.execute(start);
+                } catch (RuntimeException e) {
+                    line.abandon(admitted.ticket());
+                    throw e;
+                }
             } else {
                 start.run();
             }
@@ -173,7 +175,8 @@ public class PlayerCopyStarter {
             line.release(tracker.getId());
             result = new LabActionResult(false, tracker, e.getMessage());
         }
-        if (userId == null) {
+        // A lab paused or stopped meanwhile says so itself; nobody is told their turn came
+        if (userId == null || !roomRepository.findById(room.getId()).map(Room::isRunning).orElse(false)) {
             return;
         }
         LOGGER.info("Started {}'s copy of {} from the line: {}", userId, room.getName(), result.isSuccessful() ? "ok" : result.getOutput());

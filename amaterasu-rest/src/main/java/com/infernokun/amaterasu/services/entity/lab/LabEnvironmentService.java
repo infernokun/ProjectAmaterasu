@@ -28,6 +28,7 @@ import com.infernokun.amaterasu.models.entities.lab.PlayerCopyWait;
 import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
+import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import lombok.RequiredArgsConstructor;
@@ -59,8 +60,11 @@ public class LabEnvironmentService {
     static final String WAITING = "Waiting for your instructor to start this lab.";
     static final String LAB_PAUSED = "Your instructor paused this lab.";
     static final String COPY_FAILED = "Your copy could not start. Your instructor can start it again.";
+    static final String NO_ROOM = "The lab's servers have no room for your copy right now.";
     public static final String JOINED = "LAB_JOINED";
     private static final Set<LabStatus> NOT_DEPLOYED = Set.of(LabStatus.STOPPED, LabStatus.DELETED, LabStatus.NONE);
+    private static final Comparator<LabTracker> NEWEST = Comparator.comparing(LabTracker::getUpdatedAt,
+            Comparator.nullsFirst(Comparator.naturalOrder()));
 
     private final LabTrackerService labTrackerService;
     private final LabService labService;
@@ -77,6 +81,8 @@ public class LabEnvironmentService {
     private final CopyLaunches launches;
     private final LabSessionService sessions;
     private final SecurityOnionDatasets securityOnion;
+    private final RoomRepository roomRepository;
+    private final LabRunJobs jobs;
 
     /** One copy of a lab's environment: the shared one, a team's, the old solo copy, or a player's own. */
     record Copy(String target, Team team, boolean solo, User player, Optional<LabTracker> tracker) {
@@ -163,8 +169,10 @@ public class LabEnvironmentService {
         String cannotStart = null;
         List<ServerAvailability> servers = List.of();
         if (canRun && published && withCopies) {
-            startsOn = availability.placement(environment).map(RemoteServer::getName).orElse(null);
-            cannotStart = startsOn == null ? availability.whyNoServer(environment) : null;
+            // One look at placement gives both where a copy would start and why none can
+            Placement preview = availability.preview(environment);
+            startsOn = preview.server() != null ? preview.server().getName() : null;
+            cannotStart = startsOn == null ? preview.problem() : null;
             servers = availability.forEnvironment(environment);
         }
         List<EnvironmentCopy> copies = canRun && withCopies ? copies(room, startsOn) : List.of();
@@ -222,12 +230,14 @@ public class LabEnvironmentService {
 
     /** The lab's run for those who run it: state, schedule, what a pause does and the open session. */
     public LabRunView runView(Room room) {
+        String busy = jobs.current(room.getId()).map(Enum::name).orElse(null);
         LabRunView.Session session = sessions.current(room.getId())
                 .map(open -> new LabRunView.Session(open.getId(), open.getNumber() == null ? 0 : open.getNumber(),
                         open.getStartedAt(), open.getStartedBy(), sessions.joinedCount(open)))
                 .orElse(null);
         return new LabRunView(room.runState(), room.getLabStateAt(), room.getLabStateBy(), room.runsOnSchedule(),
-                room.getOpensAt(), room.getClosesAt(), room.pausesAnswers(), session, securityOnion.status(room));
+                room.getOpensAt(), room.getClosesAt(), room.pausesAnswers(), session, securityOnion.status(room),
+                busy, busy);
     }
 
     /** Every copy of the lab's environment: the shared one, or each team's in the lab and each player's own. */
@@ -270,12 +280,21 @@ public class LabEnvironmentService {
             return List.of(resolve(room, SHARED));
         }
         List<Copy> copies = new ArrayList<>();
-        for (Team team : teamResolver.teamsIn(room)) {
-            copies.add(new Copy(TEAM + team.getId(), team, false, labTrackerService.findTeamCopy(environment, team)));
+        // Every team's copy in one read, the newest per team as findTeamCopy picks it
+        Map<String, LabTracker> teamCopies = new java.util.HashMap<>();
+        for (LabTracker tracker : labTrackerService.findTeamCopies(environment)) {
+            teamCopies.merge(tracker.getLabOwner().getId(), tracker, (a, b) -> NEWEST.compare(a, b) >= 0 ? a : b);
         }
-        labTrackerService.findPlayerCopies(environment).stream()
+        for (Team team : teamResolver.teamsIn(room)) {
+            copies.add(new Copy(TEAM + team.getId(), team, false, Optional.ofNullable(teamCopies.get(team.getId()))));
+        }
+        List<LabTracker> playerCopies = labTrackerService.findPlayerCopies(environment);
+        Map<String, User> players = new java.util.HashMap<>();
+        userRepository.findAllById(playerCopies.stream().map(LabTracker::getOwnerUserId).distinct().toList())
+                .forEach(user -> players.put(user.getId(), user));
+        playerCopies.stream()
                 .map(tracker -> new Copy(PLAYER + tracker.getOwnerUserId(), null, false,
-                        userRepository.findById(tracker.getOwnerUserId()).orElse(null), Optional.of(tracker)))
+                        players.get(tracker.getOwnerUserId()), Optional.of(tracker)))
                 .sorted(Comparator.comparing(copy -> playerName(copy.player()), String.CASE_INSENSITIVE_ORDER))
                 .forEach(copies::add);
         labTrackerService.findSoloCopy(environment).filter(tracker -> deployedOn(tracker) != null)
@@ -357,7 +376,11 @@ public class LabEnvironmentService {
             return new LabActionResult(false, null, "This lab's environment cannot start now");
         }
         Team team = room.effectiveMode().ownsCopies() ? teamResolver.teamOf(room, user) : null;
-        if (sessions.record(room, user, team)) {
+        LabSessionService.Joined joined = sessions.joinOpen(room, user, team);
+        if (joined == LabSessionService.Joined.CLOSED) {
+            return new LabActionResult(false, null, WAITING);
+        }
+        if (joined == LabSessionService.Joined.ADDED) {
             auditService.record(JOINED, "ROOM", room.getId(), room.getName(), team != null ? team.getId() : null, null);
             events.publishEvent(new RoomActivityEvent(room.getId()));
         }
@@ -384,12 +407,18 @@ public class LabEnvironmentService {
             case BUSY -> new LabActionResult(true, ticket.tracker(), "Your copy is starting");
             case WAITING, FULL -> {
                 events.publishEvent(new RoomActivityEvent(room.getId()));
-                yield new LabActionResult(true, ticket.tracker(), "All " + ticket.limit() + " copies are in use. You are "
-                        + ordinal(ticket.position()) + " in line; your copy starts when one frees up.");
+                yield new LabActionResult(true, ticket.tracker(), ticket.noRoom()
+                        ? NO_ROOM + " You are " + ordinal(ticket.position()) + " in line; your copy starts when room frees up."
+                        : "All " + ticket.limit() + " copies are in use. You are " + ordinal(ticket.position())
+                        + " in line; your copy starts when one frees up.");
             }
             case ADMITTED -> {
-                Copy copy = copyOf(room, owner, ticket.tracker());
-                launches.run(() -> launchAdmitted(room, copy, ticket.tracker(), null, false, user.getId(), false));
+                try {
+                    launches.run(() -> launchAdmitted(room, owner, ticket, null, user.getId(), false));
+                } catch (RuntimeException e) {
+                    line.abandon(ticket);
+                    throw e;
+                }
                 yield new LabActionResult(true, ticket.tracker(), "Your copy is starting");
             }
         };
@@ -412,8 +441,7 @@ public class LabEnvironmentService {
             case BUSY -> new EnsureResult(Ensured.BUSY, null);
             case WAITING, FULL -> new EnsureResult(Ensured.WAITING, null);
             case ADMITTED -> {
-                LabActionResult result = launchAdmitted(room, copyOf(room, owner, ticket.tracker()), ticket.tracker(),
-                        null, false, actorId, false);
+                LabActionResult result = launchAdmitted(room, owner, ticket, null, actorId, false);
                 yield result.isSuccessful() ? new EnsureResult(Ensured.STARTED, null)
                         : new EnsureResult(Ensured.FAILED, label(copyOf(room, owner, ticket.tracker())) + ": " + outputOf(result));
             }
@@ -437,10 +465,27 @@ public class LabEnvironmentService {
         Copy copy = resolve(room, target);
         LabTracker tracker = copy.tracker().orElse(null);
         RemoteServer stranded = deployedOn(tracker);
-        if (copy.owned() && !fresh && (stranded == null || EnvironmentAvailabilityService.online(stranded))) {
-            return startOwned(room, copy, remoteServerId);
+        if (!fresh && (stranded == null || EnvironmentAvailabilityService.online(stranded))) {
+            if (copy.owned()) {
+                return startOwned(room, copy, remoteServerId);
+            }
+            if (SHARED.equals(copy.target())) {
+                return startSharedCopy(room, copy, remoteServerId);
+            }
         }
-        return run(room, environment, copy, tracker, remoteServerId, fresh, currentUser.id(), true, null);
+        return run(room, environment, copy, tracker, remoteServerId, fresh, currentUser.id(), true, null, null);
+    }
+
+    /** The shared copy is admitted like the lab's own start of it, so the two never make two shared copies. */
+    private LabActionResult startSharedCopy(Room room, Copy copy, String remoteServerId) {
+        Ticket ticket = line.admit(room, Owner.shared(), null, false);
+        String label = label(copy);
+        return switch (ticket.outcome()) {
+            case BUSY -> new LabActionResult(false, ticket.tracker(), label + " is already starting or busy with another action");
+            case RUNNING -> new LabActionResult(true, ticket.tracker(), label + " is already running");
+            case FULL, WAITING -> new LabActionResult(false, ticket.tracker(), label + " cannot start now");
+            case ADMITTED -> launchAdmitted(room, Owner.shared(), ticket, remoteServerId, currentUser.id(), true);
+        };
     }
 
     /** A team or player copy takes a slot first; with none free, a start by staff is refused. */
@@ -452,7 +497,7 @@ public class LabEnvironmentService {
             case RUNNING -> new LabActionResult(true, ticket.tracker(), label + " is already running");
             case FULL, WAITING -> new LabActionResult(false, ticket.tracker(), "All " + ticket.limit() + " copies of "
                     + room.getName() + " are in use. Pause one, or raise the lab's limit.");
-            case ADMITTED -> launchAdmitted(room, copy, ticket.tracker(), remoteServerId, false, currentUser.id(), true);
+            case ADMITTED -> launchAdmitted(room, copy.owner(), ticket, remoteServerId, currentUser.id(), true);
         };
     }
 
@@ -461,28 +506,66 @@ public class LabEnvironmentService {
      * queued it is recorded as who started it.
      */
     public LabActionResult startFromLine(Room room, PlayerCopyLine.Admitted admitted) {
-        LabTracker tracker = admitted.ticket().tracker();
-        return launchAdmitted(room, copyOf(room, admitted.owner(), tracker), tracker, null, false,
+        return launchAdmitted(room, admitted.owner(), admitted.ticket(), null,
                 admitted.queuedBy() != null ? admitted.queuedBy() : AuditService.SYSTEM, false);
     }
 
-    /** Runs an admitted start and gives the slot back after it, to the next in line when it failed. */
-    private LabActionResult launchAdmitted(Room room, Copy copy, LabTracker tracker, String remoteServerId, boolean fresh,
-                                           String actorId, boolean checked) {
+    /**
+     * Runs an admitted start and gives the slot, and any memory held for it, back after it; to the next in line when it
+     * failed. Starts the lab's run asked for ({@code checked} false: an arrival, the line, the shared copy at Start)
+     * only go ahead while the lab runs, and a copy that came up after the lab was paused or stopped goes the same way.
+     */
+    private LabActionResult launchAdmitted(Room room, Owner owner, Ticket ticket, String remoteServerId, String actorId,
+                                           boolean checked) {
+        LabTracker tracker = ticket.tracker();
+        Placement held = ticket.placement();
         LabActionResult result = null;
         try {
-            result = run(room, room.getEnvironment(), copy, tracker, remoteServerId, fresh, actorId, checked, null);
+            Copy copy = copyOf(room, owner, tracker);
+            LabRunState state = checked ? LabRunState.RUNNING : runState(room);
+            if (state != LabRunState.RUNNING) {
+                result = new LabActionResult(false, tracker, state == LabRunState.PAUSED ? LAB_PAUSED : WAITING);
+                return result;
+            }
+            line.startBegins(room, owner.target());
+            Placement placement = held;
+            held = null;
+            result = run(room, room.getEnvironment(), copy, tracker, remoteServerId, false, actorId, checked, null, placement);
+            if (!checked && result.isSuccessful()) {
+                result = settle(room, tracker, result);
+            }
             return result;
         } catch (RuntimeException e) {
             result = new LabActionResult(false, tracker, e.getMessage());
             return result;
         } finally {
+            availability.release(held, false, null);
             line.release(tracker.getId());
-            if (copy.owned() && !result.isSuccessful()) {
+            if (!owner.isShared() && (result == null || !result.isSuccessful())) {
                 events.publishEvent(new PlayerSlotFreedEvent(room.getEnvironment().getId()));
             }
             events.publishEvent(new RoomActivityEvent(room.getId()));
         }
+    }
+
+    /** The lab's state now, read again: it may have changed while a start waited or ran. */
+    private LabRunState runState(Room room) {
+        return roomRepository.findById(room.getId()).map(Room::runState).orElse(LabRunState.STOPPED);
+    }
+
+    /**
+     * A copy that came up after its lab was paused or stopped is paused or stopped too: Pause and Stop only reach the
+     * copies the database showed when they ran, which a start in progress had not reached yet.
+     */
+    private LabActionResult settle(Room room, LabTracker tracker, LabActionResult started) {
+        LabRunState state = runState(room);
+        if (state == LabRunState.RUNNING) {
+            return started;
+        }
+        LabTracker up = started.getLabTracker() != null ? started.getLabTracker() : tracker;
+        LabActionResult undone = state == LabRunState.PAUSED ? pauseCopy(up, AuditService.SYSTEM) : stopCopy(up, AuditService.SYSTEM);
+        return new LabActionResult(false, undone.getLabTracker() != null ? undone.getLabTracker() : up,
+                state == LabRunState.PAUSED ? LAB_PAUSED : WAITING);
     }
 
     /** Takes the caller's copy, or with a target and staff rights any copy, out of the lab's waiting line. */
@@ -517,15 +600,25 @@ public class LabEnvironmentService {
         return n + suffix;
     }
 
+    /** {@code reserved}: memory already held for the copy when it was admitted, which this start now owns. */
     private LabActionResult run(Room room, Lab environment, Copy copy, LabTracker tracker, String remoteServerId,
-                                boolean fresh, String actorId, boolean checked, Credit credit) {
+                                boolean fresh, String actorId, boolean checked, Credit credit, Placement reserved) {
         RemoteServer stranded = deployedOn(tracker);
         if (stranded != null && !EnvironmentAvailabilityService.online(stranded)) {
+            availability.release(reserved, false, null);
             return startElsewhere(environment, copy, tracker, stranded, remoteServerId, fresh);
         }
-        // A deployed copy resumes where it is; a new one gets a server with room, held until the start is done
+        // A deployed copy resumes where it is: a paused or failed one (whose VMs may be shut down, or which a VM node
+        // deploys again when it is incomplete) only with room there; a new one gets a server with room. Either holds the
+        // memory until the start is done
         RemoteServer deployed = deployedOn(tracker);
-        Placement placement = deployed != null ? null : availability.reserve(environment, requested(remoteServerId), credit);
+        Placement placement = reserved != null ? reserved
+                : deployed == null ? availability.reserve(environment, requested(remoteServerId), credit)
+                : needsRoomToResume(tracker) ? availability.reserveOn(environment, deployed, tracker) : null;
+        if (deployed != null && placement != null && placement.server() == null) {
+            return new LabActionResult(false, tracker, label(copy) + " cannot resume on " + deployed.getName()
+                    + " now: " + placement.problem());
+        }
         RemoteServer server = deployed != null ? deployed : placement.server();
         if (server == null) {
             String why = placement.problem();
@@ -646,7 +739,7 @@ public class LabEnvironmentService {
         availability.tornDown(credit);
         Copy again = resolve(room, copy.target());
         LabActionResult started = run(room, environment, again, again.tracker().orElse(null), server.getId(), false,
-                currentUser.id(), true, credit);
+                currentUser.id(), true, credit, null);
         if (started.isSuccessful()) {
             auditService.record("LAB_REBUILT", "LAB_TRACKER", tracker.getId(), environment.getName(),
                     copy.team() != null ? copy.team().getId() : null, label + " on " + server.getName());
@@ -768,6 +861,11 @@ public class LabEnvironmentService {
         return new LabActionResult(false, tracker, label + " is on " + offline.getName()
                 + ", which is offline, and no other " + serverKind(environment) + " can run " + environment.getName()
                 + ". Bring " + offline.getName() + " back, then start it again.");
+    }
+
+    /** A deployed copy whose start may claim memory again: paused (shut down), or failed (possibly deployed anew). */
+    static boolean needsRoomToResume(LabTracker tracker) {
+        return tracker != null && (tracker.getLabStatus() == LabStatus.PAUSED || tracker.getLabStatus() == LabStatus.FAILED);
     }
 
     /** The server a copy is deployed on: where it resumes. Null when it has nothing deployed. */

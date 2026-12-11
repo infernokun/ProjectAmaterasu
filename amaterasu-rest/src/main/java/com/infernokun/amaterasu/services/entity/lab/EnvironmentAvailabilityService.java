@@ -56,7 +56,9 @@ import java.util.stream.Collectors;
  * environment needs the configured memory of its templates (PVE's maxmem, in bytes); a copy of a Compose environment
  * the memory limits of its services (amaterasu.placement.docker-service-default-mb for one without). A node's free
  * memory is its available memory, less what its running lab VMs may still claim (maxmem - mem), less what starts in
- * progress hold; a Docker host's is its available memory less what starts in progress hold.
+ * progress hold; a Docker host's is the lower of its available memory and its total less the limits of the copies
+ * running there (containers grow toward their limits), less what starts in progress hold. A Docker host that already
+ * has a copy using a subnet the environment's compose file fixes is never picked: Docker refuses the second network.
  * Those holds live here, in memory: the app runs as one instance. A Docker host missing one of a Compose
  * environment's images is never picked or held, whatever its free memory.
  * <p>
@@ -135,13 +137,20 @@ public class EnvironmentAvailabilityService {
         final Set<Integer> vmIds;
         /** When the copy's own start hold ended: the stats count the copy once read after this. Null without one. */
         final Instant upSince;
+        /** The rebuilt copy, which never counts against itself. */
+        final String trackerId;
         Instant tornDownAt;
 
         Credit(String serverId, double statsGb, Set<Integer> vmIds, Instant upSince) {
+            this(serverId, statsGb, vmIds, upSince, null);
+        }
+
+        Credit(String serverId, double statsGb, Set<Integer> vmIds, Instant upSince, String trackerId) {
             this.serverId = serverId;
             this.statsGb = statsGb;
             this.vmIds = vmIds;
             this.upSince = upSince;
+            this.trackerId = trackerId;
         }
     }
 
@@ -244,12 +253,17 @@ public class EnvironmentAvailabilityService {
 
     /** Where a new copy would start now, counting copies still starting. Holds nothing. */
     public Optional<RemoteServer> placement(Lab environment) {
-        return Optional.ofNullable(place(environment, null, false, null).server());
+        return Optional.ofNullable(preview(environment).server());
     }
 
     /** Why no server can take a new copy, for the start button. Null when one can. */
     public String whyNoServer(Lab environment) {
-        return place(environment, null, false, null).problem();
+        return preview(environment).problem();
+    }
+
+    /** Where a new copy would start now, or why none can, in one look. Holds nothing. */
+    public Placement preview(Lab environment) {
+        return place(environment, null, false, null, null);
     }
 
     /**
@@ -257,12 +271,20 @@ public class EnvironmentAvailabilityService {
      * until {@link #release}. Two starts cannot both take the last room.
      */
     public Placement reserve(Lab environment, RemoteServer requested) {
-        return place(environment, requested, true, null);
+        return place(environment, requested, true, null, null);
     }
 
     /** As {@link #reserve(Lab, RemoteServer)}, counting what a rebuilt copy gave back on its server. */
     public Placement reserve(Lab environment, RemoteServer requested, Credit credit) {
-        return place(environment, requested, true, credit);
+        return place(environment, requested, true, credit, credit != null ? credit.trackerId : null);
+    }
+
+    /**
+     * Holds room on {@code server} for an existing copy that resumes there, such as a paused one whose VMs or containers
+     * were shut down and gave their memory back. Refused when the server no longer has room for it.
+     */
+    public Placement reserveOn(Lab environment, RemoteServer server, LabTracker tracker) {
+        return place(environment, server, true, null, tracker != null ? tracker.getId() : null);
     }
 
     /**
@@ -290,7 +312,7 @@ public class EnvironmentAvailabilityService {
                     .filter(reservation -> owns(vmIds, reservation) && reservation.finishedAt != null)
                     .map(reservation -> reservation.finishedAt).max(Comparator.naturalOrder()).orElse(null);
         }
-        return new Credit(server.getId(), statsGb, vmIds, upSince);
+        return new Credit(server.getId(), statsGb, vmIds, upSince, tracker != null ? tracker.getId() : null);
     }
 
     /** The copy is gone: the credit's stats part lasts until the server's stats are read after now. */
@@ -302,7 +324,7 @@ public class EnvironmentAvailabilityService {
 
     /** Why a rebuilt copy could not start again on its server once torn down, or null when it could. Holds nothing. */
     public String whyNoRoom(Lab environment, RemoteServer server, Credit credit) {
-        return place(environment, server, false, credit).problem();
+        return place(environment, server, false, credit, credit != null ? credit.trackerId : null).problem();
     }
 
     /** A start is over. A failed one gives its memory back now; a started one once its server is read again. */
@@ -327,9 +349,9 @@ public class EnvironmentAvailabilityService {
      * Among the servers of the right type that are online and take new labs: one known to fit with room for a
      * copy, most free memory first; else, when none is known to fit, one that could not be checked. Never one
      * missing a template or an image, and never one known to fit but short of memory. A server asked for by name
-     * is refused when it lacks an image or room.
+     * is refused when it lacks an image or room. {@code self}: the copy being placed, if it exists.
      */
-    private Placement place(Lab environment, RemoteServer requested, boolean hold, Credit credit) {
+    private Placement place(Lab environment, RemoteServer requested, boolean hold, Credit credit, String self) {
         ServerType wanted = serverTypeFor(environment);
         String kind = wanted == ServerType.PROXMOX ? "Proxmox node" : "Docker host";
         List<RemoteServer> open = requested != null ? List.of(requested) : remoteServerService.findAllServers().stream()
@@ -338,6 +360,28 @@ public class EnvironmentAvailabilityService {
         if (open.isEmpty()) {
             return Placement.refused("No " + kind + " is online and taking new labs for " + environment.getName()
                     + ". Check the servers.");
+        }
+        Map<String, List<LabTracker>> onHosts = wanted == ServerType.DOCKER_HOST ? containersByHost() : Map.of();
+        if (!FixedSubnets.of(environment.getComposeContent()).isEmpty()) {
+            Map<RemoteServer, String> clashes = new LinkedHashMap<>();
+            for (RemoteServer server : open) {
+                String clash = FixedSubnets.clash(environment, server, onHosts.getOrDefault(server.getId(), List.of()), self);
+                if (clash != null) {
+                    clashes.put(server, clash);
+                }
+            }
+            if (requested != null && clashes.containsKey(requested)) {
+                return Placement.refused(requested.getName() + " already runs a copy using subnet " + clashes.get(requested)
+                        + ", and " + environment.getName() + " fixes an overlapping one in its compose file. Docker"
+                        + " cannot run both on one host; pick another Docker host.");
+            }
+            if (!clashes.isEmpty() && clashes.size() == open.size()) {
+                Map.Entry<RemoteServer, String> first = clashes.entrySet().iterator().next();
+                return Placement.refused("Every Docker host taking new labs already runs a copy using a subnet "
+                        + environment.getName() + " fixes in its compose file (" + first.getKey().getName() + ": "
+                        + first.getValue() + "). Docker cannot run two on one host: stop a copy or add a Docker host.");
+            }
+            open = open.stream().filter(server -> !clashes.containsKey(server)).toList();
         }
         // Read outside the lock: this may call the nodes
         Map<RemoteServer, Templates> found = new HashMap<>();
@@ -356,12 +400,14 @@ public class EnvironmentAvailabilityService {
                     + (fits.get(requested).missingImages().size() == 1 ? "it" : "them") + " on the host; hosts never pull.");
         }
         Map<String, Set<Integer>> labVms = found.isEmpty() ? Map.of() : labVmsByServer();
+        List<RemoteServer> candidates = open;
 
         synchronized (reservations) {
-            prune(open);
+            prune(candidates);
             Map<RemoteServer, FreeMemory> rooms = new LinkedHashMap<>();
-            open.forEach(server -> rooms.put(server, room(environment, server, found.get(server),
-                    labVms.getOrDefault(server.getId(), Set.of()), credit)));
+            candidates.forEach(server -> rooms.put(server, room(environment, server, found.get(server),
+                    labVms.getOrDefault(server.getId(), Set.of()), credit,
+                    committedGb(onHosts.getOrDefault(server.getId(), List.of()), self))));
             if (requested != null) {
                 FreeMemory room = rooms.get(requested);
                 if (!fits(room)) {
@@ -371,7 +417,7 @@ public class EnvironmentAvailabilityService {
                 }
                 return held(requested, room, hold);
             }
-            List<RemoteServer> ready = open.stream().filter(server -> fits.get(server).fit() == EnvironmentFit.READY).toList();
+            List<RemoteServer> ready = candidates.stream().filter(server -> fits.get(server).fit() == EnvironmentFit.READY).toList();
             List<RemoteServer> roomy = ready.stream().filter(server -> fits(rooms.get(server))).toList();
             if (!roomy.isEmpty()) {
                 RemoteServer best = roomy.stream().min(order(roomy, rooms)).orElseThrow();
@@ -383,7 +429,7 @@ public class EnvironmentAvailabilityService {
                         + gb(rooms.get(most).need()) + ", the most free is " + gb(usable(rooms.get(most))) + " on "
                         + most.getName() + keptFree(" on each") + "." + starting(rooms));
             }
-            List<RemoteServer> unchecked = open.stream()
+            List<RemoteServer> unchecked = candidates.stream()
                     .filter(server -> fits.get(server).fit() == EnvironmentFit.UNKNOWN || fits.get(server).fit() == EnvironmentFit.NOT_READY)
                     .toList();
             if (!unchecked.isEmpty()) {
@@ -435,8 +481,18 @@ public class EnvironmentAvailabilityService {
 
     /** One environment's need on one server, and that server's free memory after starts in progress. */
     FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms, Credit credit) {
+        return room(environment, server, found, labVms, credit, 0);
+    }
+
+    /** {@code committedGb}: the memory limits of the copies whose containers run on a Docker host. */
+    FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms, Credit credit,
+                    double committedGb) {
         RemoteServerStats stats = server.getRemoteServerStats();
         double free = stats != null ? stats.getAvailableRam() : 0;
+        if (server.getServerType() == ServerType.DOCKER_HOST && stats != null && stats.getTotalRam() > 0 && committedGb > 0) {
+            // Running containers grow toward their limits; available memory only shows what they use now
+            free = Math.min(free, stats.getTotalRam() - committedGb);
+        }
         Double need = null;
         if (found != null && found.problem() == null) {
             free -= labVms.stream().mapToLong(vmid -> found.unclaimed().getOrDefault(vmid, 0L)).sum() / GIB;
@@ -482,10 +538,7 @@ public class EnvironmentAvailabilityService {
         return gb;
     }
 
-    /**
-     * A Compose copy's memory: its services' limits, a service without one at the configured default. Null without
-     * a stored file. Running copies are not counted again: the host's available memory shows what they use.
-     */
+    /** A Compose copy's memory: its services' limits, a service without one at the configured default. Null without a stored file. */
     Double composeNeed(Lab environment) {
         String compose = environment.getComposeContent();
         if (compose == null || compose.isBlank()) {
@@ -503,6 +556,30 @@ public class EnvironmentAvailabilityService {
         }
         // Their unclaimed memory counts as lab VMs now; what they use shows in the stats at the next read
         return reservation.vmIds.stream().mapToLong(vmid -> found.used().getOrDefault(vmid, 0L)).sum() / GIB;
+    }
+
+    /** Copies whose containers are deployed on each Docker host: a compose copy's server, a mixed copy's Docker host. */
+    private Map<String, List<LabTracker>> containersByHost() {
+        Map<String, List<LabTracker>> byHost = new HashMap<>();
+        for (LabTracker tracker : labTrackerService.findAllLabTrackers()) {
+            RemoteServer host = FixedSubnets.containersOn(tracker);
+            if (host != null) {
+                byHost.computeIfAbsent(host.getId(), id -> new ArrayList<>()).add(tracker);
+            }
+        }
+        return byHost;
+    }
+
+    /** GiB the running copies' memory limits add up to; a paused copy's containers are stopped and count nothing. */
+    private double committedGb(List<LabTracker> copies, String self) {
+        double total = 0;
+        for (LabTracker copy : copies) {
+            if (EnvironmentStatuses.isUp(copy) && !java.util.Objects.equals(copy.getId(), self)) {
+                Double need = composeNeed(copy.getLabStarted());
+                total += need != null ? need : 0;
+            }
+        }
+        return total;
     }
 
     /** The VMIDs of lab copies on each server: only their unclaimed memory counts against a node. */

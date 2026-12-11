@@ -1,6 +1,7 @@
 package com.infernokun.amaterasu.services.entity.lab;
 
 import com.infernokun.amaterasu.components.CurrentUser;
+import com.infernokun.amaterasu.components.LabActionGuard;
 import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
@@ -22,19 +23,25 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Staff start, pause and stop a whole lab. Start lab begins a session players join, each bringing up the copy they
  * work in; a shared copy starts with the lab. Pause lab pauses every copy (and, when the lab says so, its questions);
- * Resume lets players back in, and each copy resumes when one of its players returns. Stop lab stops every copy,
- * empties the waiting line and ends the session, so everyone joins the next one afresh. Scores are never touched.
+ * Resume lets players back in, and each copy resumes when one of its players returns; copies the lab paused keep their
+ * slots for amaterasu.lab-run.resume-grace-minutes first. Stop lab stops every copy, empties the waiting line and ends
+ * the session, so everyone joins the next one afresh. Scores are never touched. Pause and Stop change the lab at once
+ * and pause or stop its copies in the background ({@link LabRunJobs}); a copy busy with another action is waited for.
  * With autoRun, a lab starts itself at opensAt and stops itself at closesAt; each time acts once, stored on the lab, so
  * a restart neither repeats nor misses it. Every action is audited, automatic ones as the system.
  */
@@ -56,15 +63,24 @@ public class LabRunService {
     private final CopyLaunches launches;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    private final LabRunJobs jobs;
+    private final LabActionGuard labActionGuard;
+    private final LabTrackerService labTrackerService;
     private final int vmBatch;
     private final int containerBatch;
+    private final Duration resumeGrace;
+    /** How long a lab-wide job waits for a copy busy with another action. */
+    private final Duration busyWait;
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
     public LabRunService(RoomRepository roomRepository, CurrentUser currentUser, LabEnvironmentService environments,
                          LabSessionService sessions, PlayerCopyLine line, CopyLaunches launches, AuditService auditService,
-                         ApplicationEventPublisher events,
+                         ApplicationEventPublisher events, LabRunJobs jobs, LabActionGuard labActionGuard,
+                         LabTrackerService labTrackerService,
                          @Value("${amaterasu.lab-run.vm-batch:2}") int vmBatch,
-                         @Value("${amaterasu.lab-run.container-batch:6}") int containerBatch) {
+                         @Value("${amaterasu.lab-run.container-batch:6}") int containerBatch,
+                         @Value("${amaterasu.lab-run.resume-grace-minutes:10}") int resumeGraceMinutes,
+                         @Value("${amaterasu.lab-run.busy-wait-minutes:30}") int busyWaitMinutes) {
         this.roomRepository = roomRepository;
         this.currentUser = currentUser;
         this.environments = environments;
@@ -73,8 +89,13 @@ public class LabRunService {
         this.launches = launches;
         this.auditService = auditService;
         this.events = events;
+        this.jobs = jobs;
+        this.labActionGuard = labActionGuard;
+        this.labTrackerService = labTrackerService;
         this.vmBatch = Math.max(1, vmBatch);
         this.containerBatch = Math.max(1, containerBatch);
+        this.resumeGrace = Duration.ofMinutes(Math.max(0, resumeGraceMinutes));
+        this.busyWait = Duration.ofMinutes(Math.max(0, busyWaitMinutes));
     }
 
     /** Who acts: a staff member from a request, or the schedule. */
@@ -130,36 +151,48 @@ public class LabRunService {
     LabActionResult start(String roomId, Actor actor, String action) {
         Room room;
         LabRunState before;
-        synchronized (lock(roomId)) {
-            room = fresh(roomId);
-            before = room.runState();
-            if (before == LabRunState.RUNNING) {
-                return new LabActionResult(true, null, room.getName() + " is already running");
+        // Marked busy (STARTING or RESUMING) while the lab changes; cleared however this ends
+        Object busy = null;
+        try {
+            synchronized (lock(roomId)) {
+                room = fresh(roomId);
+                before = room.runState();
+                if (before == LabRunState.RUNNING) {
+                    return new LabActionResult(true, null, room.getName() + " is already running");
+                }
+                if (jobs.current(roomId).orElse(null) == LabRunJobs.Kind.STOPPING) {
+                    return new LabActionResult(false, null, room.getName() + " is still stopping its copies. Start it again once they are down.");
+                }
+                Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+                busy = jobs.begin(roomId, before == LabRunState.PAUSED ? LabRunJobs.Kind.RESUMING : LabRunJobs.Kind.STARTING, now);
+                room.setLabState(LabRunState.RUNNING);
+                room.setLabStateAt(now);
+                room.setLabStateBy(actor.username());
+                room.setLabStartedAt(now);
+                roomRepository.save(room);
+                if (before == LabRunState.PAUSED) {
+                    sessions.resumed(room, now);
+                    // Copies the lab paused keep their slots a while, so their players get back in before the line
+                    line.resumed(room.getEnvironment(), now.plus(resumeGrace));
+                } else {
+                    sessions.begin(room, actor.username(), now);
+                }
             }
-            Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-            room.setLabState(LabRunState.RUNNING);
-            room.setLabStateAt(now);
-            room.setLabStateBy(actor.username());
-            room.setLabStartedAt(now);
-            roomRepository.save(room);
-            if (before == LabRunState.PAUSED) {
-                sessions.resumed(room, now);
-            } else {
-                sessions.begin(room, actor.username(), now);
+            boolean resumed = before == LabRunState.PAUSED;
+            auditService.recordAs(auditId(actor), actor.username(), action, "ROOM", roomId, room.getName(), null,
+                    resumed ? "Resumed" : "Started");
+            events.publishEvent(new RoomActivityEvent(roomId));
+            // The line moves again
+            events.publishEvent(new LabEnvironmentService.PlayerSlotFreedEvent(room.getEnvironmentId()));
+            if (!resumed && room.effectiveMode() == EnvironmentMode.SHARED) {
+                Room started = room;
+                launches.submit(() -> startShared(started, actor));
             }
+            return new LabActionResult(true, null, room.getName() + (resumed
+                    ? " resumed. Each copy resumes when one of its players comes back." : " started"));
+        } finally {
+            jobs.end(roomId, busy);
         }
-        boolean resumed = before == LabRunState.PAUSED;
-        auditService.recordAs(auditId(actor), actor.username(), action, "ROOM", roomId, room.getName(), null,
-                resumed ? "Resumed" : "Started");
-        events.publishEvent(new RoomActivityEvent(roomId));
-        // The line moves again
-        events.publishEvent(new LabEnvironmentService.PlayerSlotFreedEvent(room.getEnvironmentId()));
-        if (!resumed && room.effectiveMode() == EnvironmentMode.SHARED) {
-            Room started = room;
-            launches.submit(() -> startShared(started, actor));
-        }
-        return new LabActionResult(true, null, room.getName() + (resumed
-                ? " resumed. Each copy resumes when one of its players comes back." : " started"));
     }
 
     /** The shared copy comes up with the lab, so players who join find it running. */
@@ -178,45 +211,106 @@ public class LabRunService {
 
     LabActionResult pause(String roomId, Actor actor) {
         Room room;
+        Instant now;
         synchronized (lock(roomId)) {
             room = fresh(roomId);
             if (room.runState() != LabRunState.RUNNING) {
                 return new LabActionResult(false, null, room.getName() + " is not running");
             }
-            Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+            now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
             room.setLabState(LabRunState.PAUSED);
             room.setLabStateAt(now);
             room.setLabStateBy(actor.username());
             roomRepository.save(room);
             sessions.paused(room, now);
         }
-        List<LabTracker> up = environments.trackers(room).stream().filter(tracker -> UP.contains(tracker.getLabStatus())).toList();
-        Outcomes outcomes = Outcomes.of(up, batchSize(room), tracker -> environments.pauseCopy(tracker, actorId(actor)));
-        auditService.recordAs(auditId(actor), actor.username(), PAUSED, "ROOM", roomId, room.getName(), null,
-                outcomes.describe("paused"));
         events.publishEvent(new RoomActivityEvent(roomId));
-        return new LabActionResult(true, null, room.getName() + " paused. " + outcomes.describe("paused"));
+        List<LabTracker> up = environments.trackers(room).stream().filter(tracker -> UP.contains(tracker.getLabStatus())).toList();
+        line.claim(room.getEnvironment(), up);
+        return everyCopy(room, actor, now, LabRunJobs.Kind.PAUSING, up, tracker -> UP.contains(tracker.getLabStatus()),
+                tracker -> environments.pauseCopy(tracker, actorId(actor)), PAUSED, "paused", "pause");
     }
 
     LabActionResult stop(String roomId, Actor actor, String action, LabSessionEnd reason) {
         Room room;
+        Instant now;
         synchronized (lock(roomId)) {
             room = fresh(roomId);
-            Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+            if (room.runState() == LabRunState.STOPPED && jobs.current(roomId).orElse(null) == LabRunJobs.Kind.STOPPING) {
+                return new LabActionResult(true, null, room.getName() + " is already stopping its copies");
+            }
+            now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
             room.setLabState(LabRunState.STOPPED);
             room.setLabStateAt(now);
             room.setLabStateBy(actor.username());
             roomRepository.save(room);
             sessions.end(room, actor.username(), reason, now);
         }
+        events.publishEvent(new RoomActivityEvent(roomId));
         line.clear(roomId);
+        line.dropClaims(room.getEnvironment());
         List<LabTracker> deployed = environments.trackers(room).stream()
                 .filter(tracker -> LabEnvironmentService.deployedOn(tracker) != null).toList();
-        Outcomes outcomes = Outcomes.of(deployed, batchSize(room), tracker -> environments.stopCopy(tracker, actorId(actor)));
-        auditService.recordAs(auditId(actor), actor.username(), action, "ROOM", roomId, room.getName(), null,
-                outcomes.describe("stopped"));
-        events.publishEvent(new RoomActivityEvent(roomId));
-        return new LabActionResult(true, null, room.getName() + " stopped. " + outcomes.describe("stopped"));
+        return everyCopy(room, actor, now, LabRunJobs.Kind.STOPPING, deployed,
+                tracker -> LabEnvironmentService.deployedOn(tracker) != null,
+                tracker -> environments.stopCopy(tracker, actorId(actor)), action, "stopped", "stop");
+    }
+
+    /**
+     * Pauses or stops each copy as a job for the lab. A copy busy with another action is waited for and acted on once
+     * free if it still needs it; copies still starting see the lab's state when their start ends and follow it. The job
+     * stops where it is when the lab changes again. The answer says how it went when the job ran before returning.
+     */
+    private LabActionResult everyCopy(Room room, Actor actor, Instant stateAt, LabRunJobs.Kind kind, List<LabTracker> copies,
+                                      Predicate<LabTracker> needs, Function<LabTracker, LabActionResult> act,
+                                      String action, String verb, String infinitive) {
+        String roomId = room.getId();
+        Outcomes[] finished = new Outcomes[1];
+        jobs.run(roomId, kind, stateAt, () -> {
+            Outcomes outcomes = Outcomes.of(copies, batchSize(room), tracker -> {
+                LabTracker current = whenFree(roomId, stateAt, tracker);
+                if (current == null) {
+                    return null;
+                }
+                return needs.test(current) ? act.apply(current) : new LabActionResult(true, current, "Nothing to " + infinitive);
+            });
+            finished[0] = outcomes;
+            auditService.recordAs(auditId(actor), actor.username(), action, "ROOM", roomId, room.getName(), null,
+                    outcomes.describe(verb));
+            events.publishEvent(new RoomActivityEvent(roomId));
+        });
+        String done = room.getName() + " " + verb + ". ";
+        if (finished[0] != null) {
+            return new LabActionResult(true, null, done + finished[0].describe(verb));
+        }
+        return new LabActionResult(true, null, done + (copies.isEmpty() ? "No copy had to " + infinitive + "."
+                : copies.size() + (copies.size() == 1 ? " copy is " : " copies are ") + (kind == LabRunJobs.Kind.PAUSING
+                ? "pausing" : "stopping") + " in the background."));
+    }
+
+    /**
+     * The copy as stored once no other action runs on it; null when the lab changed since {@code stateAt}, so the job
+     * leaves it, or when it stayed busy longer than the job waits.
+     */
+    private LabTracker whenFree(String roomId, Instant stateAt, LabTracker tracker) {
+        Instant giveUp = Instant.now().plus(busyWait);
+        while (true) {
+            if (!roomRepository.findById(roomId).map(room -> Objects.equals(room.getLabStateAt(), stateAt)).orElse(false)) {
+                return null;
+            }
+            if (!labActionGuard.isBusy(tracker.getId())) {
+                return labTrackerService.findLabTrackerById(tracker.getId()).orElse(null);
+            }
+            if (Instant.now().isAfter(giveUp)) {
+                throw new IllegalStateException("Still busy with another action after " + busyWait.toMinutes() + " minutes");
+            }
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
     }
 
     private static String actorId(Actor actor) {
@@ -227,11 +321,13 @@ public class LabRunService {
         return AuditService.SYSTEM.equals(actor.id()) ? null : actor.id();
     }
 
-    /** How a lab-wide pause or stop went, copy by copy. */
-    private record Outcomes(int done, List<String> failed) {
-        static Outcomes of(List<LabTracker> trackers, int batch, java.util.function.Function<LabTracker, LabActionResult> act) {
+    /** How a lab-wide pause or stop went, copy by copy; {@code left}: copies left as they were when the lab changed. */
+    private record Outcomes(int done, List<String> failed, int left) {
+        /** {@code act} returns null for a copy it leaves. */
+        static Outcomes of(List<LabTracker> trackers, int batch, Function<LabTracker, LabActionResult> act) {
             List<String> failed = java.util.Collections.synchronizedList(new ArrayList<>());
             java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger left = new java.util.concurrent.atomic.AtomicInteger();
             CopyLaunches.batch(trackers, batch, tracker -> {
                 LabActionResult result;
                 try {
@@ -239,18 +335,24 @@ public class LabRunService {
                 } catch (RuntimeException e) {
                     result = new LabActionResult(false, tracker, e.getMessage());
                 }
-                if (result.isSuccessful()) {
+                if (result == null) {
+                    left.incrementAndGet();
+                } else if (result.isSuccessful()) {
                     done.incrementAndGet();
                 } else {
                     failed.add(tracker.getId() + ": " + (result.getOutput() == null ? "no reason given" : result.getOutput().trim()));
                 }
             });
-            return new Outcomes(done.get(), List.copyOf(failed));
+            return new Outcomes(done.get(), List.copyOf(failed), left.get());
         }
 
         String describe(String verb) {
             String text = done + (done == 1 ? " copy " : " copies ") + verb;
-            return failed.isEmpty() ? text : text + "; " + failed.size() + " did not: " + String.join("; ", failed);
+            if (!failed.isEmpty()) {
+                text += "; " + failed.size() + " did not: " + String.join("; ", failed);
+            }
+            return left == 0 ? text : text + "; " + left + (left == 1 ? " was" : " were") + " left as "
+                    + (left == 1 ? "it was" : "they were") + " because the lab changed again";
         }
     }
 
@@ -301,7 +403,9 @@ public class LabRunService {
                     stop = room.runState() != LabRunState.STOPPED;
                     roomRepository.save(room);
                 }
-            } else if (opens != null && !now.isBefore(opens) && !opens.equals(room.getAutoStartedFor())) {
+            } else if (opens != null && !now.isBefore(opens) && !opens.equals(room.getAutoStartedFor())
+                    // Copies still stopping: the next tick starts it
+                    && jobs.current(roomId).orElse(null) != LabRunJobs.Kind.STOPPING) {
                 room.setAutoStartedFor(opens);
                 start = room.runState() != LabRunState.RUNNING;
                 roomRepository.save(room);

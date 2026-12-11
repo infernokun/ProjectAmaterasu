@@ -105,6 +105,22 @@ public class LabSessionService {
     public boolean record(Room room, User user, Team team) {
         LabSession session = current(room.getId())
                 .orElseGet(() -> begin(room, room.getLabStateBy(), Instant.now().truncatedTo(ChronoUnit.MILLIS)));
+        return add(session, user, team);
+    }
+
+    /** How joining went: added now, already in, or no session is open (the lab stopped meanwhile). */
+    public enum Joined { ADDED, ALREADY, CLOSED }
+
+    /** Adds the user to the open session; never begins one, so a join racing Stop opens no stray session. */
+    public Joined joinOpen(Room room, User user, Team team) {
+        Optional<LabSession> open = current(room.getId());
+        if (open.isEmpty()) {
+            return Joined.CLOSED;
+        }
+        return add(open.get(), user, team) ? Joined.ADDED : Joined.ALREADY;
+    }
+
+    private boolean add(LabSession session, User user, Team team) {
         if (players.existsBySessionIdAndUserId(session.getId(), user.getId())) {
             return false;
         }
