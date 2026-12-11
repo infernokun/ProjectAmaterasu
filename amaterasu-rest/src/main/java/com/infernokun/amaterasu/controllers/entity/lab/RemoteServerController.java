@@ -5,6 +5,7 @@ import com.infernokun.amaterasu.models.ApiResponse;
 import com.infernokun.amaterasu.models.ServerCheck;
 import com.infernokun.amaterasu.models.entities.lab.dto.RemoteServerRequest;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.entities.lab.dto.ResourceView;
 import com.infernokun.amaterasu.models.entities.lab.dto.ServerAvailability;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.ServerType;
@@ -14,6 +15,7 @@ import com.infernokun.amaterasu.services.cron.RemoteStatsService;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService;
 import com.infernokun.amaterasu.services.entity.lab.RemoteServerService;
+import com.infernokun.amaterasu.services.entity.lab.ResourceUsageService;
 import lombok.RequiredArgsConstructor;
 import org.modelmapper.ModelMapper;
 import org.springframework.http.HttpStatus;
@@ -33,6 +35,7 @@ public class RemoteServerController extends BaseController {
     private final AuditService auditService;
     private final EnvironmentAvailabilityService availability;
     private final DockerHosts dockerHosts;
+    private final ResourceUsageService resourceUsage;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<RemoteServer>>> getAllRemoteServers(@RequestParam(required = false) HashMap<String, String> params) {
@@ -169,6 +172,13 @@ public class RemoteServerController extends BaseController {
         }
         List<DockerHostClient.DockerImage> images = dockerHosts.client(server).images(server);
         return createSuccessResponse(images, images.size() + (images.size() == 1 ? " image" : " images") + " on " + server.getName() + ".");
+    }
+
+    /** The lab copies on a server with what they use now, and what runs there that no copy owns. Admins only. */
+    @GetMapping("/{id}/resources")
+    public ResponseEntity<ApiResponse<ResourceView.ServerResources>> getResources(@PathVariable String id) {
+        ResourceView.ServerResources resources = resourceUsage.forServer(id);
+        return createSuccessResponse(resources, "Resources on " + resources.serverName() + ".");
     }
 
     @DeleteMapping("{id}")

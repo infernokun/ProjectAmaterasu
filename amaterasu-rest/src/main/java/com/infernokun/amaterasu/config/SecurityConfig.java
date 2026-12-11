@@ -78,7 +78,7 @@ public class SecurityConfig {
                         // Kept ahead of the broader rules below.
                         .requestMatchers(HttpMethod.POST, "/api/user/import").hasRole(admin)
                         .requestMatchers(HttpMethod.PUT, "/api/user/team/bulk").hasRole(admin)
-                        .requestMatchers(HttpMethod.GET, "/api/remote-server/*/settings").hasRole(admin)
+                        .requestMatchers(HttpMethod.GET, "/api/remote-server/*/settings", "/api/remote-server/*/resources").hasRole(admin)
                         .requestMatchers(HttpMethod.POST, "/api/remote-server/*/validate").hasRole(admin)
                         .requestMatchers(HttpMethod.PUT, "/api/remote-server/*", "/api/remote-server/*/new-labs").hasRole(admin)
                         .requestMatchers(HttpMethod.POST, "/api/lab-tracker/*/move").hasRole(admin)

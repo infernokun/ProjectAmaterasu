@@ -89,6 +89,31 @@ and the Proxmox node check report), plus exact byte counts:
   disk is the filesystem holding `AGENT_DATA_DIR` (set it to a path on the disk Docker uses).
 - `cpu` is the host's CPU count; `cpuUsagePercent` is measured over one second; `uptime` is seconds.
 
+### `GET /v1/stats/containers`
+
+Since 0.2.0. Every container on the host, the agent's or not, with what it uses now: `docker inspect` for
+all of them and `docker stats --no-stream` for the running ones. Cheap enough to call every few seconds
+(about two seconds, the time `docker stats` samples).
+
+```json
+{"containers": [
+  {"id": "9d2e…", "name": "3f6c…-web-1", "project": "3f6c…", "service": "web", "managed": true, "tracker": "3f6c…",
+   "image": "nginx:1.27-alpine", "state": "running", "health": null, "startedAt": "2026-12-07T19:00:01Z",
+   "ipAddresses": ["10.200.3.2"], "networks": ["3f6c…_default"],
+   "limits": {"memory": 536870912, "memorySwap": 536870912, "pids": 256, "cpus": 1.0},
+   "usage": {"cpuPercent": 12.5, "memoryBytes": 67108864, "memoryLimitBytes": 536870912, "memoryPercent": 12.5,
+             "netRxBytes": 1200, "netTxBytes": 3000000, "blockReadBytes": 0, "blockWriteBytes": 4096, "pids": 3}}
+]}
+```
+
+- `project` is the Compose project label, `tracker` the copy (`amaterasu.tracker`) and `managed` whether the
+  agent made it; a container that is not a lab copy's has `managed: false` and usually no `tracker`.
+- `usage` is `null` unless `state` is `running`. `cpuPercent` is of one CPU, as `docker stats` gives it
+  (200 is two CPUs busy). Memory is what the container uses without page cache; `memoryLimitBytes` is its
+  limit, or the host's memory when it has none. Network and block I/O are totals since it started. Sizes
+  are bytes, read back from `docker stats`' rounded figures.
+- `limits` as in [the copy's status](#get-v1labsproject).
+
 ## Images
 
 ### `GET /v1/images`
@@ -242,6 +267,11 @@ Status. `404` when the agent knows nothing of the project.
   (`memory`/`memorySwap` in bytes, `pids`, `cpus`; `null` for unlimited).
 - `state`: `created` (files only, never started), `running` (all running), `partial` (some running),
   `stopped` (containers exist, none running), `missing` (files but no containers after a start).
+
+### `GET /v1/labs/{project}/stats`
+
+Since 0.2.0. The copy's containers as in [`GET /v1/stats/containers`](#get-v1statscontainers):
+`{"project": "3f6c…", "containers": [...]}`. `404` when the agent knows nothing of the project.
 
 ### `GET /v1/labs/{project}/logs?service=web&tail=200`
 

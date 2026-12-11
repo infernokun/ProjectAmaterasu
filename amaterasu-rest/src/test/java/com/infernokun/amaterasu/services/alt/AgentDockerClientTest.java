@@ -533,4 +533,39 @@ class AgentDockerClientTest {
         assertThat(client.check(server).reason()).contains("No API token is stored for lab-1");
         assertThat(client.inspect(tracker, server)).isEqualTo(Optional.empty());
     }
+
+    @Test
+    void containerStatsInOneCallAndAnOlderAgentSaysNotFound() {
+        agent.expect(requestTo(BASE + "/v1/stats/containers")).andExpect(header("Authorization", "Bearer agent-token"))
+                .andRespond(withSuccess("""
+                        {"containers": [{"id": "c1", "name": "t1-web-1", "project": "t1", "service": "web", "managed": true,
+                          "tracker": "t1", "state": "running", "limits": {"memory": 536870912, "cpus": 1.0},
+                          "usage": {"cpuPercent": 50.0, "memoryBytes": 1048576}}]}""", MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/stats/containers")).andRespond(withStatus(HttpStatus.NOT_FOUND)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\": {\"code\": \"not_found\", \"message\": \"Not Found\", \"details\": []}}"));
+
+        var containers = client.containerStats(server);
+        assertThat(containers).hasSize(1);
+        assertThat(containers.get(0).cpuCores()).isEqualTo(0.5);
+        assertThat(containers.get(0).tracker()).isEqualTo("t1");
+        assertThatThrownBy(() -> client.containerStats(server))
+                .isInstanceOfSatisfying(AgentDockerClient.AgentException.class, e -> assertThat(e.code()).isEqualTo("not_found"));
+        agent.verify();
+    }
+
+    @Test
+    void anOlderAgentIsReadCopyByCopy() {
+        agent.expect(requestTo(BASE + "/v1/labs")).andRespond(withSuccess(
+                "{\"labs\": [{\"project\": \"t1\", \"state\": \"running\"}]}", MediaType.APPLICATION_JSON));
+        agent.expect(requestTo(BASE + "/v1/labs/t1")).andRespond(withSuccess(STATUS, MediaType.APPLICATION_JSON));
+
+        assertThat(client.projects(server)).containsExactly("t1");
+        var containers = client.copyContainers(server, "t1");
+        assertThat(containers).hasSize(1);
+        assertThat(containers.get(0).service()).isEqualTo("web");
+        assertThat(containers.get(0).tracker()).isEqualTo("t1");
+        assertThat(containers.get(0).cpuCores()).isNull();
+        agent.verify();
+    }
 }

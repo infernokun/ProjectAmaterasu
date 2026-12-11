@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 import { ApiResponse } from '../../../../models/api-response.model';
 import { EnvironmentService } from '../../../../services/environment.service';
+import { LabResources } from '../../../resources/resources.models';
 import {
   Accepted, ActivityItem, AttemptsGiven, Credited, LabControls, LabSession, LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail,
   QuestionStats, ResetAllResult, ResetResult,
@@ -143,6 +144,11 @@ export class LabManageApi {
   /** Every session of the lab, newest first. */
   sessions(labId: string): Observable<LabSession[]> {
     return this.data(this.http.get<ApiResponse<LabSession[]>>(this.url(labId, '/manage/sessions'))).pipe(map(list => list ?? []));
+  }
+
+  /** What each copy of the lab uses now, read live from its servers. */
+  resources(labId: string): Observable<LabResources> {
+    return this.data(this.http.get<ApiResponse<LabResources>>(this.url(labId, '/manage/resources')));
   }
 
   /** Clears everyone's answers, points, hints and team awards in the lab; seats and sessions stay. */

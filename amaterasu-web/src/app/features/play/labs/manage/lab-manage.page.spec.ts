@@ -127,7 +127,7 @@ describe('LabManagePage', () => {
     await create();
     expect(el().textContent).toContain('Winter Range');
     expect([...el().querySelectorAll('[role=tab]')].map(t => t.textContent!.trim()))
-      .toEqual(['Overview', 'Submissions', 'Players', 'Questions', 'Sessions', 'Activity']);
+      .toEqual(['Overview', 'Submissions', 'Players', 'Questions', 'Sessions', 'Activity', 'Resources']);
     expect(el().textContent).toContain('3 / 4');
     expect(el().textContent).toContain('Find the admin');
     expect(el().querySelector('app-points-chart')).not.toBeNull();

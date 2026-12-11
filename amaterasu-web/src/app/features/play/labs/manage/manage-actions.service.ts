@@ -15,7 +15,7 @@ import {
   StartOverDialogComponent, StartOverDialogData, StartOverResult,
 } from './manage-dialogs';
 
-export type ManageTab = 'overview' | 'submissions' | 'players' | 'questions' | 'sessions' | 'activity';
+export type ManageTab = 'overview' | 'submissions' | 'players' | 'questions' | 'sessions' | 'activity' | 'resources';
 
 /**
  * The lab management page's shared state and actions, provided by the page: the lab, the open tab,

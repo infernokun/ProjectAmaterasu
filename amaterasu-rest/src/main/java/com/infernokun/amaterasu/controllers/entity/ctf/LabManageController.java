@@ -12,9 +12,11 @@ import com.infernokun.amaterasu.models.entities.ctf.TeamPointsAward;
 import com.infernokun.amaterasu.models.entities.ctf.dto.CTFEntityAnswerRequest;
 import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabManage;
 import com.infernokun.amaterasu.models.entities.ctf.dto.manage.LabSessionView;
+import com.infernokun.amaterasu.models.entities.lab.dto.ResourceView;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.services.entity.lab.LabSessionService;
+import com.infernokun.amaterasu.services.entity.lab.ResourceUsageService;
 import com.infernokun.amaterasu.repositories.ctf.CTFAnswerRepository;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.services.entity.ctf.LabManageService;
@@ -62,6 +64,7 @@ public class LabManageController {
     private final CurrentUser currentUser;
     private final AuditService auditService;
     private final LabSessionService labSessionService;
+    private final ResourceUsageService resourceUsage;
     private final ApplicationEventPublisher events;
 
     /**
@@ -281,6 +284,12 @@ public class LabManageController {
         RoomPointsService.Reset reset = roomPointsService.reset(room, user, question, reason);
         return buildSuccessResponse("Reset " + (question != null ? question.getQuestion() : "the whole lab") + " for "
                 + user.getUsername(), reset, HttpStatus.OK);
+    }
+
+    /** What each copy of the lab uses now: its containers and VMs, read live from their servers. */
+    @GetMapping("/resources")
+    public ResponseEntity<ApiResponse<ResourceView.LabResources>> resources(@PathVariable String roomId) {
+        return buildSuccessResponse("Resources", resourceUsage.forLab(runnable(roomId)), HttpStatus.OK);
     }
 
     /** Every session of the lab, newest first, with who joined each and how they stood when it ended. */

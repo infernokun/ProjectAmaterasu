@@ -128,6 +128,16 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
         again = await self.call("POST", base + "/up")
         self.assertEqual("running", again["state"])
 
+        usage = await self.call("GET", base + "/stats")
+        self.assertEqual({"web", "entry"}, {c["service"] for c in usage["containers"]})
+        for found in usage["containers"]:
+            self.assertEqual((self.project, True), (found["tracker"], found["managed"]))
+            self.assertEqual(512 * 1024 * 1024, found["limits"]["memory"])
+            self.assertGreater(found["usage"]["memoryBytes"], 0)
+            self.assertIsNotNone(found["usage"]["cpuPercent"])
+        host = await self.call("GET", "/v1/stats/containers")
+        self.assertTrue({c["id"] for c in usage["containers"]} <= {c["id"] for c in host["containers"]})
+
         inspected = json.loads(subprocess.run(["docker", "network", "inspect", f"{self.project}_back",
                                                f"{self.project}_amaterasu_access"],
                                               capture_output=True, check=True).stdout)
@@ -161,6 +171,8 @@ class AgentIntegrationTest(unittest.IsolatedAsyncioTestCase):
 
         stopped = await self.call("POST", base + "/stop")
         self.assertEqual("stopped", stopped["state"])
+        paused = await self.call("GET", base + "/stats")
+        self.assertTrue(all(c["state"] != "running" and c["usage"] is None for c in paused["containers"]))
         resumed = await self.call("POST", base + "/start")
         self.assertEqual("running", resumed["state"])
         self.assertEqual(port, resumed["bastion"]["port"])

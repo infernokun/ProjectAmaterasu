@@ -15,6 +15,7 @@ import { ManageControlsComponent } from './manage-controls.component';
 import { ManageOverviewComponent } from './manage-overview.component';
 import { ManagePlayersComponent } from './manage-players.component';
 import { ManageQuestionsComponent } from './manage-questions.component';
+import { ManageResourcesComponent } from './manage-resources.component';
 import { ManageSessionsComponent } from './manage-sessions.component';
 import { ManageSubmissionsComponent } from './manage-submissions.component';
 
@@ -25,18 +26,20 @@ const TABS: { value: ManageTab; label: string }[] = [
   { value: 'questions', label: 'Questions' },
   { value: 'sessions', label: 'Sessions' },
   { value: 'activity', label: 'Activity' },
+  { value: 'resources', label: 'Resources' },
 ];
 
 /**
  * Managing one lab, for admins and its facilitators: the overview, every submission with near misses,
- * players and teams, question health, the lab's sessions and its activity, with credit, accepted answers, awards and
+ * players and teams, question health, the lab's sessions, its activity and what its copies use, with credit, accepted answers, awards and
  * resets. Scores update live over the websocket. Fits a narrow side pane and a full page.
  */
 @Component({
   selector: 'app-lab-manage-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [EmptyStateComponent, IconComponent, AnnouncementComposeComponent, ManageOverviewComponent, ManageSubmissionsComponent,
-    ManagePlayersComponent, ManageQuestionsComponent, ManageSessionsComponent, ManageActivityComponent, ManageControlsComponent],
+    ManagePlayersComponent, ManageQuestionsComponent, ManageSessionsComponent, ManageActivityComponent, ManageControlsComponent,
+    ManageResourcesComponent],
   providers: [ManageActions],
   template: `
     @if (denied() || lab?.overview()?.room?.canRun === false) {
@@ -70,6 +73,7 @@ const TABS: { value: ManageTab; label: string }[] = [
             @case ('questions') { <app-manage-questions /> }
             @case ('sessions') { <app-manage-sessions /> }
             @case ('activity') { <app-manage-activity /> }
+            @case ('resources') { <app-manage-resources /> }
           }
         </div>
       </div>
@@ -91,7 +95,7 @@ export class LabManagePage {
 
   /** The lab (room) id, from the route. */
   readonly labId = input.required<string>();
-  /** ?tab= opens a tab: overview, submissions, players, questions, sessions or activity. */
+  /** ?tab= opens a tab: overview, submissions, players, questions, sessions, activity or resources. */
   readonly tab = input<string>();
 
   protected readonly tabs = TABS;

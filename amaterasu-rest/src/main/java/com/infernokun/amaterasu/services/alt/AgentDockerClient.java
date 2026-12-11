@@ -12,6 +12,7 @@ import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
+import com.infernokun.amaterasu.models.entities.lab.dto.ResourceView;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.utils.AESUtil;
@@ -316,6 +317,33 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
                     image.path("size").isNumber() ? image.path("size").asLong() : null, image.path("created").asText(null)));
         });
         return images;
+    }
+
+    /**
+     * Every container on the host with what it uses now (agent 0.2.0+, API.md). Throws AgentException; an older agent
+     * answers not_found.
+     */
+    public List<ResourceView.Container> containerStats(RemoteServer server) {
+        List<ResourceView.Container> containers = new ArrayList<>();
+        call(server, HttpMethod.GET, "/v1/stats/containers", null, false).path("containers")
+                .forEach(container -> containers.add(ContainerUsage.fromAgent(container)));
+        return containers;
+    }
+
+    /** The copies the agent manages (GET /v1/labs). */
+    public List<String> projects(RemoteServer server) {
+        List<String> projects = new ArrayList<>();
+        call(server, HttpMethod.GET, "/v1/labs", null, false).path("labs")
+                .forEach(lab -> projects.add(lab.path("project").asText()));
+        return projects;
+    }
+
+    /** One copy's containers with their state and limits but no usage, as any agent version tells. */
+    public List<ResourceView.Container> copyContainers(RemoteServer server, String project) {
+        List<ResourceView.Container> containers = new ArrayList<>();
+        call(server, HttpMethod.GET, "/v1/labs/" + project, null, false).path("services")
+                .forEach(service -> containers.add(ContainerUsage.fromStatus(service, project)));
+        return containers;
     }
 
     @Override
