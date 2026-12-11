@@ -5,6 +5,8 @@ import { isSocketResync } from '../services/websocket.service';
 export interface RoomActivityMessage {
   type: 'roomActivity';
   roomId: string;
+  /** Who answered; absent for changes to the lab itself (start, pause, stop, joins, teams). */
+  userId?: string;
 }
 
 export function isRoomActivity(message: unknown): message is RoomActivityMessage {

@@ -1,15 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { filter, firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
-import { roomActivity } from '../../../core/room-activity';
+import { isRoomActivity } from '../../../core/room-activity';
 import { isLabTrackerMessage } from '../../../core/stores/lab-trackers.store';
 import { PreferencesStore } from '../../../core/theme/preferences.store';
 import { RoomsStore } from '../../../core/stores/rooms.store';
 import { SessionStore } from '../../../core/stores/session.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
-import { WebsocketService } from '../../../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../../../services/websocket.service';
 import { points } from '../../../shared/format';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
@@ -27,6 +28,10 @@ import { ENVIRONMENT_STATUS_META, canJoin, viewerStatus, withTrackerChange } fro
  * Every lab: its scenario in a line, whether its environment runs, and how far you got. Anyone can open
  * any lab; admins and facilitators also start and stop shared environments from here.
  */
+/** How long others' activity waits before the list is read again, plus up to the jitter so open pages spread out. */
+export const STALE_REFRESH_MS = 30_000;
+const STALE_JITTER_MS = 10_000;
+
 @Component({
   selector: 'app-labs-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -246,13 +251,34 @@ export class LabsPage {
   constructor() {
     this.load();
     const socket = inject(WebsocketService);
-    // Only the lab that changed, and only its environment: the whole list is costly to build
-    roomActivity(socket.getMessage(), roomId => this.cards().some(card => card.id === roomId))
+    // The whole list is costly to build: only the lab that changed, and others' answers only now and then
+    socket.getMessage()
       .pipe(takeUntilDestroyed())
-      .subscribe(roomId => {
-        this.changed.add(roomId);
-        void this.refreshChanged();
+      .subscribe(message => {
+        if (isSocketResync(message)) {
+          void this.load();
+          return;
+        }
+        if (!isRoomActivity(message) || !this.cards().some(card => card.id === message.roomId)) return;
+        if (!message.userId) {
+          this.changed.add(message.roomId);
+          void this.refreshChanged();
+          this.markStale();
+        } else if (message.userId === this.session.userId()) {
+          this.mine.add(message.roomId);
+          void this.refreshChanged();
+        } else {
+          this.markStale();
+        }
       });
+    const onVisible = () => {
+      if (this.pageShown() && this.stale) this.markStale();
+    };
+    this.document.addEventListener('visibilitychange', onVisible);
+    inject(DestroyRef).onDestroy(() => {
+      this.document.removeEventListener('visibilitychange', onVisible);
+      if (this.staleTimer) clearTimeout(this.staleTimer);
+    });
     socket.getMessage()
       .pipe(filter(isLabTrackerMessage), takeUntilDestroyed())
       .subscribe(message => {
@@ -282,6 +308,7 @@ export class LabsPage {
   }
 
   protected readonly load = coalesced(async () => {
+    this.stale = false;
     try {
       this.cards.set(await firstValueFrom(this.api.cards()));
       this.error.set('');
@@ -292,20 +319,53 @@ export class LabsPage {
     }
   });
 
-  /** Labs with activity since their environment was last read. */
+  /** Labs whose run state changed since their environment was last read. */
   private readonly changed = new Set<string>();
+  /** Labs where the viewer answered since their numbers were last read. */
+  private readonly mine = new Set<string>();
   private readonly refreshChanged = coalesced(async () => {
-    const ids = [...this.changed];
+    const own = [...this.mine];
+    const ids = [...this.changed].filter(id => !own.includes(id));
     this.changed.clear();
-    await Promise.all(ids.map(async id => {
-      try {
-        const environment = await firstValueFrom(this.api.labEnvironment(id));
-        if (environment) this.setEnvironment(id, { ...environment, copies: [], servers: [] });
-      } catch {
-        // The card keeps what it showed; the next change reads it again
-      }
-    }));
+    this.mine.clear();
+    await Promise.all([
+      ...ids.map(async id => {
+        try {
+          const environment = await firstValueFrom(this.api.labEnvironment(id));
+          if (environment) this.setEnvironment(id, { ...environment, copies: [], servers: [] });
+        } catch {
+          // The card keeps what it showed; the next change reads it again
+        }
+      }),
+      ...own.map(async id => {
+        try {
+          const overview = await firstValueFrom(this.api.overview(id));
+          this.cards.update(cards => cards.map(card => (card.id !== id ? card : {
+            ...card, points: overview.me.points, solved: overview.me.solved, playerCount: overview.playerCount,
+            environment: overview.environment ? { ...overview.environment, copies: [], servers: [] } : card.environment,
+          })));
+        } catch {
+          // As above
+        }
+      }),
+    ]);
   });
+
+  /** Others' answers and joins change counts on the cards: read the whole list again, at most every half minute or so. */
+  private stale = false;
+  private staleTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly document = inject(DOCUMENT);
+  private readonly pageShown = () => this.document.visibilityState !== 'hidden';
+
+  private markStale(): void {
+    this.stale = true;
+    if (this.staleTimer) return;
+    this.staleTimer = setTimeout(() => {
+      this.staleTimer = null;
+      // A hidden page waits until it is shown again
+      if (this.stale && this.pageShown()) void this.load();
+    }, STALE_REFRESH_MS + Math.random() * STALE_JITTER_MS);
+  }
 
   protected modeTag(mode: EnvironmentMode): string {
     return mode === 'SHARED' ? 'Shared environment' : 'Copy per team or player';
