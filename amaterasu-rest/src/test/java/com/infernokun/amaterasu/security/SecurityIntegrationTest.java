@@ -286,6 +286,22 @@ class SecurityIntegrationTest {
     }
 
     @Test
+    void failedLoginsFromOneAddressDoNotLockTheAccountOutElsewhere() throws Exception {
+        User staff = createUser(Role.FACILITATOR, null);
+        for (int i = 0; i < 5; i++) {
+            postJson("/api/auth/login", Map.of("username", staff.getUsername(), "password", "wrong-password"), null)
+                    .andExpect(status().isUnauthorized());
+        }
+        mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("username", staff.getUsername(), "password", "password123")))
+                        .with(request -> {
+                            request.setRemoteAddr("10.20.30.40");
+                            return request;
+                        }))
+                .andExpect(status().isOk());
+    }
+
+    @Test
     void unknownUserAndWrongPasswordLookTheSame() throws Exception {
         String unknown = postJson("/api/auth/login", Map.of("username", unique("nobody"), "password", "password123"), null)
                 .andExpect(status().isUnauthorized()).andReturn().getResponse().getContentAsString();

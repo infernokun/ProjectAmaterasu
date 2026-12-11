@@ -26,6 +26,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -74,12 +75,12 @@ public class AuthenticationService extends BaseService {
 
     public RefreshTokenService.Tokens login(String username, String password, HttpServletRequest request) {
         String address = request.getRemoteAddr();
-        loginAttemptService.checkAllowed(username, address);
+        pause(loginAttemptService.checkAllowed(username, address));
         try {
             Authentication auth = authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(username, password));
             User user = (User) auth.getPrincipal();
-            loginAttemptService.recordSuccess(username);
+            loginAttemptService.recordSuccess(username, address);
             user.setLastSignIn(Instant.now());
             userRepository.markSignedIn(user.getId(), user.getLastSignIn());
             auditService.recordAs(user.getId(), user.getUsername(), "SIGN_IN", "USER", user.getId(),
@@ -97,6 +98,18 @@ public class AuthenticationService extends BaseService {
                     known != null ? known.getId() : null, username, known != null ? teamIdOf(known) : null,
                     "From " + address);
             throw new WrongPasswordException("Invalid username or password");
+        }
+    }
+
+    // Many failures against one account from anywhere slow its sign ins without refusing them
+    private static void pause(Duration wait) {
+        if (wait == null || wait.isZero()) {
+            return;
+        }
+        try {
+            Thread.sleep(wait);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
