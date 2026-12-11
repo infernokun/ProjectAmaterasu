@@ -24,6 +24,8 @@ export class ResourcePoller {
   private clock: ReturnType<typeof setInterval> | null = null;
   private lastRun = 0;
   private running = false;
+  /** A refresh asked for while a load ran; it runs as soon as that one ends. */
+  private again = false;
   private stopped = false;
 
   constructor(private readonly load: () => Promise<unknown>, private readonly active: Signal<boolean>,
@@ -35,10 +37,11 @@ export class ResourcePoller {
     return !this.stopped && this.active() && this.doc.visibilityState !== 'hidden';
   }
 
-  /** Loads now, whatever the timer says. */
+  /** Loads now, whatever the timer says; during a load, right after it. */
   refresh(): void {
     this.clearTimer();
-    void this.tick();
+    if (this.running) this.again = true;
+    else void this.tick();
   }
 
   sync(): void {
@@ -81,6 +84,11 @@ export class ResourcePoller {
     } finally {
       this.running = false;
       this.loading.set(false);
+    }
+    if (this.again && !this.stopped) {
+      this.again = false;
+      void this.tick();
+      return;
     }
     this.sync();
   }

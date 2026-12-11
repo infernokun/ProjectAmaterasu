@@ -1,6 +1,6 @@
 import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
 import { ServerType } from '../../../enums/server-type.enum';
 import { SERVER, container } from '../../resources/resources.fixtures';
 import { ServerResources } from '../../resources/resources.models';
@@ -82,5 +82,32 @@ describe('ServerResourcesComponent', () => {
     expect(text(sections()[1].querySelector('summary .nav-count'))).toBe('?');
     expect(text(sections()[1])).toContain('Listing them needs agent 0.2.0+.');
     expect(text(el().querySelector('.reach'))).toBe('Usage needs agent 0.2.0+');
+  });
+
+  it('keeps its data and open sections when the page reloads the same server', async () => {
+    await render();
+    const lab = () => sections()[0].querySelector<HTMLDetailsElement>('details.lab')!;
+    lab().querySelector('summary')!.click();
+    expect(lab().open).toBeTrue();
+    fixture.componentInstance.server.set({ ...NODE, stats: null });
+    fixture.detectChanges();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    fixture.detectChanges();
+    expect(api.resources).toHaveBeenCalledTimes(1);
+    expect(el().querySelector('app-skeleton')).toBeNull();
+    expect(lab().open).toBeTrue();
+  });
+
+  it('reads another server when one is picked, and shows the last answer at once when coming back', async () => {
+    await render();
+    fixture.componentInstance.server.set({ ...NODE, id: 's2', name: 'pve-b' });
+    fixture.detectChanges();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(api.resources.calls.allArgs()).toEqual([['s1'], ['s2']]);
+    api.resources.and.returnValue(new Subject<ServerResources>());
+    fixture.componentInstance.server.set(NODE);
+    fixture.detectChanges();
+    expect(el().querySelector('app-skeleton')).toBeNull();
+    expect(text(el().querySelector('.strip'))).toContain('1 lab');
   });
 });

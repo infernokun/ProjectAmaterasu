@@ -48,6 +48,24 @@ describe('ResourcePoller', () => {
     poller.stop();
   });
 
+  it('runs a refresh asked for during a slow load as soon as that load ends', async () => {
+    let finish!: () => void;
+    load.and.returnValue(new Promise<void>(resolve => (finish = resolve)));
+    const poller = new ResourcePoller(load, signal(true), doc as unknown as Document);
+    poller.sync();
+    await advance(0);
+    expect(load).toHaveBeenCalledTimes(1);
+    load.and.resolveTo(undefined);
+    poller.refresh();
+    expect(load).toHaveBeenCalledTimes(1);
+    finish();
+    await settle();
+    expect(load).toHaveBeenCalledTimes(2);
+    await settle();
+    expect(poller.loading()).toBeFalse();
+    poller.stop();
+  });
+
   it('keeps going after a failed load and shows why', async () => {
     load.and.rejectWith(new Error('down'));
     const poller = new ResourcePoller(load, signal(true), doc as unknown as Document);
