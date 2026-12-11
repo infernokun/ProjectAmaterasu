@@ -19,6 +19,7 @@ import { Deployment, DockerImage, ServerSettings } from './servers.service';
 import { address, agentLine, imageSize, osLine, sentence, serverHealth, serverKindLabel } from './server-health';
 import { ServerCard, ServersStore } from './servers.store';
 import { EnvironmentFitView, ServerAvailability, capacityLine, fitCell } from './availability';
+import { ServerResourcesComponent } from './server-resources.component';
 import { PreferencesStore } from '../../../core/theme/preferences.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { ENVIRONMENT_STATUS_META, environmentStatus } from '../../play/labs/environment-status';
@@ -30,7 +31,7 @@ const REFRESH_MS = 60_000;
 @Component({
   selector: 'app-admin-servers',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent],
+  imports: [RouterLink, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent, ServerResourcesComponent],
   providers: [ServersStore],
   templateUrl: './admin-servers.page.html',
   styles: `
@@ -53,7 +54,14 @@ const REFRESH_MS = 60_000;
     .fold:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
     .chev { margin-top: 4px; color: var(--text-3); transition: transform .15s; flex: none; }
     .chev.open { transform: rotate(90deg); }
-    .detail-tabs { padding: 0 18px; border-bottom: 1px solid var(--border); }
+    .sec { border-top: 1px solid var(--border); }
+    .sec > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 12px 18px; cursor: pointer; font-weight: 600; }
+    .sec > summary::-webkit-details-marker { display: none; }
+    .sec > summary:hover { background: var(--surface-2); }
+    .sec > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+    .sec > summary .chev { margin-top: 0; }
+    .sec[open] > summary .chev { transform: rotate(90deg); }
+    .sec .nav-count { margin-left: 0; }
     .images-bar { gap: 10px; align-items: center; padding: 12px 18px; }
     .images-bar .search { flex: 1 1 240px; max-width: 340px; margin: 0; }
     .grow { flex: 1; }
@@ -122,7 +130,6 @@ export class AdminServersPage {
     effect(() => {
       this.store.selected()?.server?.id;
       untracked(() => {
-        this.detailTab.set('running');
         this.imageQuery.set('');
         this.imageIndex.set(0);
       });
@@ -155,8 +162,6 @@ export class AdminServersPage {
   }
 
   protected readonly preferences = inject(PreferencesStore);
-  /** What the selected server's details show; back to Running here when another server is picked. */
-  protected readonly detailTab = signal<'running' | 'images'>('running');
   protected readonly imageQuery = signal('');
   private readonly imageIndex = signal(0);
 

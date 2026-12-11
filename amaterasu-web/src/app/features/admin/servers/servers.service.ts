@@ -9,6 +9,7 @@ import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { EnvironmentStatus } from '../../play/data/play.models';
 import { environmentStatus } from '../../play/labs/environment-status';
 import { ServerAvailability } from './availability';
+import { ServerResources } from '../../resources/resources.models';
 
 export interface ServerStats {
   status: LabStatus | null;
@@ -178,6 +179,11 @@ export class ServersService {
   /** The images loaded on a Docker host. */
   images(serverId: string): Observable<DockerImage[]> {
     return this.http.get<ApiResponse<DockerImage[]>>(this.url(`/remote-server/${serverId}/images`)).pipe(map(r => r.data ?? []));
+  }
+
+  /** The lab copies on a server with what they use now, and what runs there that no copy owns. */
+  resources(serverId: string): Observable<ServerResources> {
+    return this.http.get<ApiResponse<ServerResources>>(this.url(`/remote-server/${serverId}/resources`)).pipe(map(r => r.data));
   }
 
   check(serverId: string): Observable<Server> {
