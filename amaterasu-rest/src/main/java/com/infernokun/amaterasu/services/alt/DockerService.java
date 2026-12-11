@@ -243,7 +243,23 @@ public class DockerService extends BaseService implements DockerHostClient {
                 + shellQuote(trackerFilePath(labTracker)) + " " + args;
     }
 
+    /**
+     * Deploys a fresh copy, or resumes one the host still has as it is: its compose file is not rewritten,
+     * nothing is recreated, and a failed resume removes nothing.
+     */
     public LabActionResult startDockerCompose(LabTracker labTracker, RemoteServer remoteServer, String compose) {
+        if (AgentDockerClient.deployed(labTracker)) {
+            Boolean present = composeFilePresent(labTracker, remoteServer);
+            if (present == null) {
+                return LabActionResult.builder().labTracker(labTracker).isSuccessful(false)
+                        .output("Resume failure: could not reach " + remoteServer.getName()
+                                + ". The copy was left as it was; resume it again, or stop it to start over")
+                        .build();
+            }
+            if (present) {
+                return resumeDockerCompose(labTracker, remoteServer);
+            }
+        }
         try {
             ComposeRewrite rewrite = rewriteCompose(compose, labTracker);
             LOGGER.debug("Modified Docker Compose YAML for LabTracker {}: {}", labTracker.getId(), rewrite.yaml());
@@ -287,6 +303,37 @@ public class DockerService extends BaseService implements DockerHostClient {
             return stopDockerComposeOnFail(labTracker, remoteServer,
                     "An error occurred while starting the Docker Compose: " + e.getMessage());
         }
+    }
+
+    /** Whether the copy's compose file is on the host; null when that could not be told. */
+    private Boolean composeFilePresent(LabTracker labTracker, RemoteServer remoteServer) {
+        try {
+            RemoteCommandResponse response = remoteCommandService.handleRemoteCommand("if [ -f "
+                    + shellQuote(trackerFilePath(labTracker)) + " ]; then echo present; else echo absent; fi", remoteServer);
+            String answer = response.isSuccess() && response.getOutput() != null ? response.getOutput().trim() : "";
+            return "present".equals(answer) ? Boolean.TRUE : "absent".equals(answer) ? Boolean.FALSE : null;
+        } catch (Exception e) {
+            LOGGER.warn("Could not look for the compose file of {}: {}", labTracker.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    private LabActionResult resumeDockerCompose(LabTracker labTracker, RemoteServer remoteServer) {
+        RemoteCommandResponse up;
+        try {
+            up = remoteCommandService.handleRemoteCommand(compose(labTracker, "up -d --no-recreate"), remoteServer);
+        } catch (Exception e) {
+            up = new RemoteCommandResponse("", String.valueOf(e.getMessage()), 1);
+        }
+        inspectServices(labTracker, remoteServer).ifPresent(labTracker::setServices);
+        if (!up.isSuccess()) {
+            return LabActionResult.builder().labTracker(labTracker).isSuccessful(false)
+                    .output("Resume failure: " + up.getError()
+                            + ". The copy was left as it was; resume it again, or stop it to start over")
+                    .build();
+        }
+        return LabActionResult.builder().labTracker(labTracker).isSuccessful(true)
+                .output(String.valueOf(labTracker.getServices())).build();
     }
 
     /** Stops the containers but keeps them, so the next start picks up where the lab left off. */
