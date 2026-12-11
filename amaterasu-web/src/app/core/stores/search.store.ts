@@ -90,8 +90,11 @@ export const SearchStore = signalStore(
   withHooks({
     // Results belong to whoever searched: the next person signed in on this tab starts empty
     onInit(store, session = inject(SessionStore)) {
+      let previous = untracked(() => session.userId());
       effect(() => {
-        session.userId();
+        const userId = session.userId();
+        if (userId === previous) return;
+        previous = userId;
         untracked(() => patchState(store, { query: '', hits: [], answered: null, ...initialRequestState }));
       });
     },
