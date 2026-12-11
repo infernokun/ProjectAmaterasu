@@ -1,11 +1,12 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Subject, of } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { PlayApiService } from '../data/play-api.service';
-import { EnvironmentCopy, EnvironmentView } from '../data/play.models';
+import { EnvironmentActionResult, EnvironmentCopy, EnvironmentView } from '../data/play.models';
 import { EnvironmentBarComponent, FAILED_NOTE, PAUSED_NOTE, WAITING_NOTE, ordinal } from './environment-bar.component';
 
 describe('EnvironmentBarComponent', () => {
@@ -472,6 +473,110 @@ describe('EnvironmentBarComponent', () => {
       el().querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click();
       fixture.detectChanges();
       expect(el().querySelectorAll('.bulk .btn').length).toBe(1);
+    });
+
+    describe('bulk actions', () => {
+      const fleet = (n: number) => view({ mode: 'PER_PLAYER', ownedCopies: true, copyLabel: null, labState: 'RUNNING',
+        copies: Array.from({ length: n }, (_, i) => copy({ target: `player:p${i}`, label: `p${i}`, userId: `p${i}`, members: 1,
+          trackerId: `tp${i}`, tracker: { ...red, id: `tp${i}` }, status: 'RUNNING', server: 'dockerbox1', serverOnline: true })) });
+      const selectAll = () => {
+        el().querySelector<HTMLInputElement>('thead input[type="checkbox"]')!.click();
+        fixture.detectChanges();
+      };
+      const bulkButton = (label: string) => [...el().querySelectorAll<HTMLButtonElement>('.bulk .btn')].find(b => b.textContent!.includes(label))!;
+      const flush = async () => {
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        fixture.detectChanges();
+      };
+
+      afterEach(() => sessionStorage.removeItem('amaterasu.bulk.lab1'));
+
+      it('runs four at a time, shows how far it got and the queued rows, and goes on past a failure', async () => {
+        render(fleet(6));
+        const replies = new Map<string, Subject<EnvironmentActionResult>>();
+        api.environmentAction.and.callFake(((_lab: string, _action: string, target: string) => {
+          const reply = new Subject<EnvironmentActionResult>();
+          replies.set(target, reply);
+          return reply;
+        }) as never);
+        selectAll();
+        bulkButton('Pause').click();
+        await flush();
+        expect(replies.size).toBe(4);
+        expect(el().querySelector('.bulk')!.textContent).toContain('Pausing · 0 of 6 done');
+        expect(copyLabels('player:p5')).toEqual(['Queued']);
+        const fail = replies.get('player:p0')!;
+        fail.error(new HttpErrorResponse({ status: 409, error: { message: 'Another action is already running' } }));
+        await flush();
+        expect(replies.size).toBe(5);
+        expect(el().querySelector('.bulk')!.textContent).toContain('1 of 6 done');
+        expect(el().querySelector('[data-target="player:p0"] .bulk-failed')!.textContent).toContain('Another action is already running');
+        for (const target of ['player:p1', 'player:p2', 'player:p3', 'player:p4']) {
+          replies.get(target)!.next({ successful: true, message: 'Paused', environment: null });
+          replies.get(target)!.complete();
+          await flush();
+        }
+        expect(replies.size).toBe(6);
+        replies.get('player:p5')!.next({ successful: true, message: 'Paused', environment: null });
+        replies.get('player:p5')!.complete();
+        await flush();
+        expect(el().querySelector('.bulk')).toBeNull();
+        const toast = TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>;
+        expect(toast.show).toHaveBeenCalledWith('Paused 5 of 6 copies. Did not work: p0.', 'bad', 10000);
+        expect(toast.show).toHaveBeenCalledTimes(1);
+      });
+
+      it('asks the browser before a reload drops copies not sent yet, and says which after one', async () => {
+        render(fleet(6));
+        api.environmentAction.and.returnValue(new Subject<EnvironmentActionResult>());
+        selectAll();
+        bulkButton('Pause').click();
+        await flush();
+        const unload = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+        (fixture.componentInstance as unknown as { beforeUnload(event: BeforeUnloadEvent): void }).beforeUnload(unload);
+        expect(unload.defaultPrevented).toBeTrue();
+        expect(JSON.parse(sessionStorage.getItem('amaterasu.bulk.lab1')!)).toEqual({ action: 'pause', labels: ['p4', 'p5'] });
+
+        TestBed.resetTestingModule();
+        render(fleet(6));
+        expect(el().querySelector('.interrupted')!.textContent).toContain('Not paused: p4, p5.');
+        [...el().querySelectorAll<HTMLButtonElement>('.interrupted .btn')][0].click();
+        fixture.detectChanges();
+        expect(el().querySelector('.interrupted')).toBeNull();
+        expect(sessionStorage.getItem('amaterasu.bulk.lab1')).toBeNull();
+      });
+
+      it('drops the selection when the search or the teams and players switch changes', () => {
+        const env = many();
+        env.copies = [...env.copies!, ...Array.from({ length: 6 }, (_, i) =>
+          copy({ target: `player:x${i}`, label: `extra${i}`, userId: `x${i}`, members: 1 }))];
+        render(env);
+        selectAll();
+        expect(el().querySelector('.bulk strong')!.textContent).toContain('2 selected');
+        const search = el().querySelector<HTMLInputElement>('input[type="search"]')!;
+        search.value = 'ana';
+        search.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        expect(el().querySelector('.bulk')).toBeNull();
+        search.value = '';
+        search.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        selectAll();
+        [...el().querySelectorAll<HTMLButtonElement>('.filters button')].find(b => b.textContent!.trim() === 'Teams')!.click();
+        fixture.detectChanges();
+        expect(el().querySelector('.bulk')).toBeNull();
+      });
+
+      it('asks for the lab name before rebuilding several copies', async () => {
+        render(many());
+        selectAll();
+        confirm.open.and.returnValue(of('cancel'));
+        bulkButton('Rebuild').click();
+        await fixture.whenStable();
+        expect(confirm.open.calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ title: 'Rebuild 2 copies of Hunt?',
+          typeToConfirm: 'Hunt', confirmLabel: 'Rebuild 2 copies' }));
+        expect(api.environmentAction).not.toHaveBeenCalled();
+      });
     });
 
     it('finds a team or player by name once the list is long', () => {
