@@ -27,6 +27,7 @@ import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.apache.hc.core5.util.Timeout;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
@@ -87,6 +88,33 @@ public class ProxmoxService extends BaseService {
     public ProxmoxService(AESUtil aesUtil, RestTemplate restTemplate) {
         this.aesUtil = aesUtil;
         this.restTemplate = restTemplate;
+    }
+
+    /**
+     * Hears the tracker each time a deploy records a VM id or bridge on it, so what exists can be saved before the
+     * deploy ends; a restart mid-deploy then leaves nothing no copy knows about.
+     */
+    @FunctionalInterface
+    public interface DeployProgress {
+        void recorded(LabTracker labTracker);
+    }
+
+    private ObjectProvider<DeployProgress> deployProgress;
+
+    @Autowired
+    public void setDeployProgress(ObjectProvider<DeployProgress> deployProgress) {
+        this.deployProgress = deployProgress;
+    }
+
+    private void recorded(LabTracker labTracker) {
+        if (deployProgress == null) {
+            return;
+        }
+        try {
+            deployProgress.ifAvailable(progress -> progress.recorded(labTracker));
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not save the progress of lab tracker {}: {}", labTracker.getId(), e.getMessage());
+        }
     }
 
     /** For tests: how long a deploy waits for guest agents, and how often it asks. */
@@ -736,12 +764,14 @@ public class ProxmoxService extends BaseService {
                 copy.setConfigured(false);
                 copy.setDeploymentSize(templateIds.size());
                 clones.add(copy);
+                recorded(labTracker);
 
                 Boolean cloned = taskResult(remoteServer, upid(clone), CLONE_TIMEOUT);
                 if (!Boolean.TRUE.equals(cloned)) {
                     if (Boolean.FALSE.equals(cloned)) {
                         // PVE removed the failed clone, so its id is free for the next one
                         clones.remove(copy);
+                        recorded(labTracker);
                         responses.add("Clone of " + template.getName() + " failed");
                     } else {
                         responses.add("Clone of " + template.getName() + " did not finish");
@@ -774,6 +804,7 @@ public class ProxmoxService extends BaseService {
                 }
 
                 copy.setConfigured(true);
+                recorded(labTracker);
                 if (copy.isBastion()) {
                     readMacs(remoteServer, copy, responses);
                 }
@@ -1133,22 +1164,24 @@ public class ProxmoxService extends BaseService {
         }
         synchronized (bridgeLock(remoteServer)) {
             NodeNetwork network = readNetwork(remoteServer);
-            requireNoOtherNetworkChanges(remoteServer, network.changes(), labTracker.getBridges());
-            int next = network.interfaces().stream()
-                    .map(ProxmoxNetwork::getIface)
-                    .filter(Objects::nonNull)
-                    .map(LAB_BRIDGE::matcher)
-                    .filter(Matcher::matches)
-                    .mapToInt(m -> Integer.parseInt(m.group(1)))
-                    .max()
-                    .orElse(-1) + 1;
+            // Numbers past any leftover, so a copy that still lists one never shares its number
+            int next = labBridgeNumbers(network.interfaces()).max().orElse(-1) + 1;
+            LeftoverBridges leftovers = leftoverBridges(network, labTracker.getBridges());
+            if (!leftovers.added().isEmpty()) {
+                takeBack(remoteServer, leftovers.added(), responses);
+                network = readNetwork(remoteServer);
+            }
+            List<String> allowed = new ArrayList<>(labTracker.getBridges());
+            allowed.addAll(leftovers.removed());
+            requireNoOtherNetworkChanges(remoteServer, network.changes(), allowed);
 
             List<String> created = new ArrayList<>(labTracker.getBridges());
+            labTracker.setBridges(created);
             for (String source : sourceBridges) {
                 String bridge = "abr" + next++;
                 // No address and no ports: an isolated segment that only this lab's VMs join
                 Map<String, Object> payload = Map.of("iface", bridge, "type", "bridge", "autostart", 1,
-                        "comments", "amaterasu lab " + labTracker.getId());
+                        "comments", BRIDGE_COMMENT + labTracker.getId());
                 ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(
                         nodeApi(remoteServer, "/network"), payload, HttpMethod.POST, remoteServer);
                 responses.add("Create bridge " + bridge + " for " + source + ": " + describe(response));
@@ -1157,11 +1190,13 @@ public class ProxmoxService extends BaseService {
                 }
                 bridgeMap.put(source, bridge);
                 created.add(bridge);
+                recorded(labTracker);
             }
-            labTracker.setBridges(created);
 
             // Someone may have edited the node's network since the check above
-            String problem = otherNetworkChanges(remoteServer, readNetwork(remoteServer).changes(), created);
+            List<String> ours = new ArrayList<>(created);
+            ours.addAll(leftovers.removed());
+            String problem = otherNetworkChanges(remoteServer, readNetwork(remoteServer).changes(), ours);
             if (problem != null) {
                 responses.add(problem);
                 for (String bridge : bridgeMap.values()) {
@@ -1173,12 +1208,61 @@ public class ProxmoxService extends BaseService {
                     }
                 }
                 labTracker.setBridges(created);
+                recorded(labTracker);
                 bridgeMap.clear();
             } else if (!applyNetworkChanges(remoteServer, responses)) {
                 bridgeMap.clear();
             }
         }
         return bridgeMap;
+    }
+
+    static final String BRIDGE_COMMENT = "amaterasu lab ";
+
+    private static java.util.stream.IntStream labBridgeNumbers(List<ProxmoxNetwork> interfaces) {
+        return interfaces.stream()
+                .map(ProxmoxNetwork::getIface)
+                .filter(Objects::nonNull)
+                .map(LAB_BRIDGE::matcher)
+                .filter(Matcher::matches)
+                .mapToInt(m -> Integer.parseInt(m.group(1)));
+    }
+
+    /** Unapplied lab bridge edits no copy is working on: bridges only in interfaces.new, and removals. */
+    record LeftoverBridges(List<String> added, List<String> removed) { }
+
+    /**
+     * With the node's bridge lock held, a pending edit to a lab bridge that is not {@code own} was left by a start or
+     * stop that never got to reload the network (REST restarted, the reload failed). Unapplied, it would block every
+     * start on the node. A bridge only in interfaces.new (not up, with a copy's comment) is unused and can be taken
+     * back; a pending removal is finished by the next reload.
+     */
+    static LeftoverBridges leftoverBridges(NodeNetwork network, Collection<String> own) {
+        Map<String, ProxmoxNetwork> listed = new HashMap<>();
+        network.interfaces().forEach(iface -> listed.put(iface.getIface(), iface));
+        List<String> added = new ArrayList<>();
+        List<String> removed = new ArrayList<>();
+        for (String iface : touchedInterfaces(network.changes())) {
+            if (own.contains(iface) || !LAB_BRIDGE.matcher(iface).matches()) {
+                continue;
+            }
+            ProxmoxNetwork entry = listed.get(iface);
+            if (entry == null) {
+                removed.add(iface);
+            } else if (!Integer.valueOf(1).equals(entry.getActive()) && entry.getComments() != null
+                    && entry.getComments().trim().startsWith(BRIDGE_COMMENT)) {
+                added.add(iface);
+            }
+        }
+        return new LeftoverBridges(added, removed);
+    }
+
+    private void takeBack(RemoteServer remoteServer, List<String> bridges, List<String> responses) {
+        for (String bridge : bridges) {
+            ResponseEntity<ProxmoxActionResponse> undo = sendProxmoxRequest(
+                    nodeApi(remoteServer, "/network/" + bridge), null, HttpMethod.DELETE, remoteServer);
+            responses.add("Take back unapplied bridge " + bridge + " left by an earlier start: " + describe(undo));
+        }
     }
 
     private boolean removeLabBridges(RemoteServer remoteServer, LabTracker labTracker, List<String> responses) {
@@ -1190,7 +1274,10 @@ public class ProxmoxService extends BaseService {
         }
         synchronized (bridgeLock(remoteServer)) {
             NodeNetwork network = readNetwork(remoteServer);
+            // A bridge whose comment names another copy got this number after ours was gone
             Set<String> existing = network.interfaces().stream()
+                    .filter(iface -> iface.getComments() == null || !iface.getComments().trim().startsWith(BRIDGE_COMMENT)
+                            || iface.getComments().trim().equals(BRIDGE_COMMENT + labTracker.getId()))
                     .map(ProxmoxNetwork::getIface)
                     .collect(Collectors.toSet());
             List<String> present = bridges.stream().filter(existing::contains).toList();
