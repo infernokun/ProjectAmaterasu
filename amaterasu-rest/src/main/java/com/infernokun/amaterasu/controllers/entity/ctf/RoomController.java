@@ -178,7 +178,7 @@ public class RoomController {
 
     @GetMapping("/scoreboard/{roomId}/users")
     public ResponseEntity<ApiResponse<List<RoomUserResponse>>> getScoreboardUsersInfo(@PathVariable String roomId) {
-        currentUser.requireCanSee(roomService.findByRoomId(roomId));
+        Room room = currentUser.requireCanSee(roomService.findByRoomId(roomId));
         // Removed and banned players are off the public boards
         List<RoomUser> roomUsers = roomUserService.findByRoomIdOrderByPointsDesc(roomId).stream()
                 .filter(roomUser -> roomUser.getRoomUserStatus() == null || !roomUser.getRoomUserStatus().isOut())
@@ -188,13 +188,17 @@ public class RoomController {
             return buildSuccessResponse("No users found in this room", Collections.emptyList(), HttpStatus.OK);
         }
 
-        // Convert to response DTOs using streams for better performance and readability
+        // Staff and authors see live points and every change with its reason; everyone else points as of the
+        // scoreboard freeze, without the changes
+        boolean staff = currentUser.canSeeAdminScenario(room);
+        java.time.Instant frozenAt = staff ? null : room.frozenAt(java.time.Instant.now());
         List<RoomUserResponse> roomUserResponses = roomUsers.stream()
                 .map(roomUser -> new RoomUserResponse(
                         roomUser.getUser().getUsername(),
-                        roomUser.getPoints(),
-                        roomUser.getPointsHistory()
+                        frozenAt == null ? roomUser.getPoints() : pointsAt(roomUser, frozenAt),
+                        staff ? roomUser.getPointsHistory() : null
                 ))
+                .sorted(Comparator.comparing(RoomUserResponse::getPoints, Comparator.nullsLast(Comparator.reverseOrder())))
                 .collect(Collectors.toList());
 
         return buildSuccessResponse(
@@ -202,6 +206,19 @@ public class RoomController {
                 roomUserResponses,
                 HttpStatus.OK
         );
+    }
+
+    /** The player's total as of {@code cutoff}, from their points history. */
+    static int pointsAt(RoomUser roomUser, java.time.Instant cutoff) {
+        int total = 0;
+        for (com.infernokun.amaterasu.models.PointsHistoryEntry entry : Optional.ofNullable(roomUser.getPointsHistory()).orElse(List.of())) {
+            if (entry == null || entry.getTimestamp() == null
+                    || entry.getTimestamp().atZone(java.time.ZoneId.systemDefault()).toInstant().isAfter(cutoff)) {
+                continue;
+            }
+            total = entry.getTotalPoints() == null ? 0 : entry.getTotalPoints();
+        }
+        return total;
     }
 
     /** Creates a lab. It needs a name and a scenario; the environment is optional. */
