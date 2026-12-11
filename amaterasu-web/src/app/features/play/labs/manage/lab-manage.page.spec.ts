@@ -15,6 +15,7 @@ import { EnvironmentView } from '../../data/play.models';
 import { LabManageApi } from './lab-manage-api.service';
 import { LabTeamsView, ManageOverview, ManagePlayers, PlayerDetail, QuestionStats, Submission, SubmissionPage } from './lab-manage.models';
 import { LabManagePage } from './lab-manage.page';
+import { ManageActions } from './manage-actions.service';
 import { ConfirmService } from '../../../../shared/services/confirm.service';
 import {
   AcceptAnswerDialogComponent, CreditDialogComponent, GiveAttemptsDialogComponent, PlayerStatusDialogComponent, ResetDialogComponent,
@@ -223,6 +224,27 @@ describe('LabManagePage', () => {
     button('All players').click();
     await settle();
     expect(el().textContent).toContain('Award points');
+  });
+
+  it('keeps the open player through a failed reload and goes back to the list only when they are gone', async () => {
+    await create();
+    await tab('Players');
+    (el().querySelector('tbody tr.click') as HTMLElement).click();
+    await settle();
+    const actions = fixture.debugElement.injector.get(ManageActions);
+    api.player.and.returnValue(throwError(() => new HttpErrorResponse({ status: 502 })));
+    actions.changed();
+    await settle();
+    expect(el().textContent).toContain('Points history');
+    expect(el().textContent).toContain('Could not refresh');
+    api.player.and.returnValue(of(detail));
+    actions.changed();
+    await settle();
+    expect(el().textContent).not.toContain('Could not refresh');
+    api.player.and.returnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    actions.changed();
+    await settle();
+    expect(el().textContent).not.toContain('Points history');
   });
 
   it('gives a locked-out player another try and still resets one question', async () => {
