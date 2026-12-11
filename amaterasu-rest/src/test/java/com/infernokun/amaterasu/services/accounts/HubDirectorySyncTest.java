@@ -12,6 +12,8 @@ import com.infernokun.amaterasu.services.alt.HubLdapClient.HubLdapException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -388,7 +390,46 @@ class HubDirectorySyncTest {
 
         directory.down = false;
         signIn(ana, "correct-horse");
+        sync.retryDue(Instant.now().plus(Duration.ofMinutes(1)));
         assertThat(directory.passwords).containsEntry("ana", "correct-horse");
+    }
+
+    @Test
+    void aPasswordSyncThatFailsIsTriedAgainLater() {
+        User ana = account("ana", Role.MEMBER, null);
+        directory.down = true;
+        signIn(ana, "correct-horse");
+        assertThat(sync.retriesWaiting()).isEqualTo(1);
+        // Not before it is due, and not while the directory is still down
+        sync.retryDue(Instant.now());
+        sync.retryDue(Instant.now().plus(Duration.ofMinutes(1)));
+        assertThat(directory.entries).doesNotContainKey("ana");
+        assertThat(sync.retriesWaiting()).isEqualTo(1);
+
+        directory.down = false;
+        sync.retryDue(Instant.now().plus(Duration.ofMinutes(10)));
+        assertThat(directory.passwords).containsEntry("ana", "correct-horse");
+        assertThat(sync.retriesWaiting()).isZero();
+    }
+
+    @Test
+    void retriesGiveUpAndKeepOnlyTheNewestPassword() {
+        User ana = account("ana", Role.MEMBER, null);
+        directory.down = true;
+        signIn(ana, "old-password");
+        signIn(ana, "new-password");
+        Instant later = Instant.now();
+        for (int i = 0; i < HubDirectorySync.RETRIES + 2; i++) {
+            later = later.plus(Duration.ofHours(1));
+            sync.retryDue(later);
+        }
+        assertThat(sync.retriesWaiting()).isZero();
+
+        signIn(ana, "old-password");
+        signIn(ana, "new-password");
+        directory.down = false;
+        sync.retryDue(later.plus(Duration.ofHours(1)));
+        assertThat(directory.passwords).containsEntry("ana", "new-password");
     }
 
     @Test
