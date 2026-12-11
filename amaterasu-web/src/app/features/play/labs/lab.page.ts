@@ -140,7 +140,7 @@ export class LabPage {
     // The viewer's copy, wherever they are in the lab: a warning before it pauses on its own, and when it did
     effect(() => {
       const tracker = trackerOf(this.environment());
-      const now = this.clock();
+      const now = this.clock() + this.store.clockOffset();
       untracked(() => this.lifetimeWarnings.check(tracker, now).forEach(message => this.toast.show(message, 'info', 10_000)));
     });
     this.sub.set(this.readSub());
