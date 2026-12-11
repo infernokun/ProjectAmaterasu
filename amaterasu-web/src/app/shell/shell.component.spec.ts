@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { By } from '@angular/platform-browser';
@@ -22,8 +22,10 @@ class Blank {}
 describe('ShellComponent', () => {
   let auth: FakeAuthService;
   let fixture: ComponentFixture<ShellComponent>;
+  const socket = { getMessage: () => EMPTY, status: signal<string>('open') };
 
   beforeEach(() => {
+    socket.status.set('open');
     auth = new FakeAuthService();
     TestBed.configureTestingModule({
       imports: [ShellComponent],
@@ -33,7 +35,7 @@ describe('ShellComponent', () => {
         { provide: AuthService, useValue: auth },
         { provide: LabTrackerService, useValue: { getMyLabTrackers: () => of([]), getMyTeamIds: () => of([]) } },
         { provide: RoomService, useValue: { getAllRooms: () => of({ data: [] }), getProgress: () => of({ data: [] }) } },
-        { provide: WebsocketService, useValue: { getMessage: () => EMPTY } },
+        { provide: WebsocketService, useValue: socket },
         { provide: SearchService, useValue: { search: () => of({ query: '', hits: [] }) } },
         { provide: NotificationsService, useValue: { list: () => of({ content: [], last: true }), unreadCount: () => of(0) } },
       ],
@@ -131,5 +133,13 @@ describe('ShellComponent', () => {
       expect(links.map(a => a.getAttribute('href'))).toEqual(['/labs', '/labs/r1', '/labs/r1/details?copy=t1']);
       expect(el.querySelector('.crumbs [aria-current="page"]')!.textContent).toBe('Console');
     });
+  });
+
+  it('says so while the live connection is being retried', () => {
+    const el = render('MEMBER');
+    expect(el.querySelector('.live-down')).toBeNull();
+    socket.status.set('down');
+    fixture.detectChanges();
+    expect(el.querySelector('.live-down')?.textContent).toContain('Reconnecting');
   });
 });

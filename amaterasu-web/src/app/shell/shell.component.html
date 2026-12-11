@@ -65,6 +65,11 @@
           }
         }
       </nav>
+      @if (reconnecting()) {
+        <span class="chip s-warn live-down" role="status" title="Live updates are paused. Pages catch up once the connection is back.">
+          <span class="dot pulse" aria-hidden="true"></span>Reconnecting…
+        </span>
+      }
       <app-global-search [narrow]="narrow()" />
       <app-notification-bell />
       <a class="me" routerLink="/account" [attr.aria-label]="'Account for ' + session.username()">

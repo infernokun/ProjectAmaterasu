@@ -104,4 +104,16 @@ describe('SearchStore', () => {
     expect(store.query()).toBe('');
     expect(store.flat()).toEqual([]);
   });
+
+  it('starts empty for the next person signed in on the tab', async () => {
+    const store = storeFor('ADMIN');
+    store.setQuery('web');
+    await settle();
+    auth.signOutNow();
+    await settle();
+    auth.signIn({ id: 'u2', username: 'hwalsh' }, 'MEMBER');
+    await settle();
+    expect(store.query()).toBe('');
+    expect(store.flat()).toEqual([]);
+  });
 });

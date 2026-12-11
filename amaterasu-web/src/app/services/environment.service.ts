@@ -24,14 +24,23 @@ export class EnvironmentService {
     return this.configSettings;
   }
 
-  public load(): Promise<any> {
-    return new Promise((resolve, reject) => {
-      this.http.get<EnvironmentSettings>(this.configUrl).subscribe((response: EnvironmentSettings) => {
-        this.configSettings = response;
-        resolve(true);
-      });
-    }).catch((err: any) => {
-      console.error('Could not load the environment settings', err);
+  /** Retries until the settings arrive (a flaky network right after index.html), so the app never hangs. */
+  public load(retryMs = [1000, 2000, 5000, 10000]): Promise<any> {
+    return new Promise(resolve => {
+      let attempt = 0;
+      const fetch = () => {
+        this.http.get<EnvironmentSettings>(this.configUrl).subscribe({
+          next: (response: EnvironmentSettings) => {
+            this.configSettings = response;
+            resolve(true);
+          },
+          error: (err: unknown) => {
+            console.error('Could not load the environment settings', err);
+            setTimeout(fetch, retryMs[Math.min(attempt++, retryMs.length - 1)]);
+          },
+        });
+      };
+      fetch();
     });
   }
 }

@@ -30,7 +30,10 @@ public class AmaterasuLogger implements Filter {
         HttpServletRequest httpRequest = (HttpServletRequest) servletRequest;
         HttpServletResponse httpResponse = (HttpServletResponse) servletResponse;
 
-        String requestUri = httpRequest.getRequestURI();
+        // Relative to the context path, so "/health" matches /amaterasu-rest/health
+        String fullUri = httpRequest.getRequestURI();
+        String contextPath = httpRequest.getContextPath();
+        String requestUri = fullUri.startsWith(contextPath) ? fullUri.substring(contextPath.length()) : fullUri;
         String requestId = UUID.randomUUID().toString().substring(0, 8);
         long startTime = System.currentTimeMillis();
 
@@ -69,7 +72,11 @@ public class AmaterasuLogger implements Filter {
         String userAgent = getUserAgentShort(request.getHeader("User-Agent"));
         String referer = request.getHeader("Referer");
 
-        log.info("{} [{}]{}{}{}{}{}{}{}{}",
+        // One line per request at INFO (the response); the request line only when debugging
+        if (!log.isDebugEnabled()) {
+            return;
+        }
+        log.debug("{} [{}]{}{}{}{}{}{}{}{}",
                 REQUEST_PREFIX,
                 requestId,
                 SEPARATOR,
@@ -206,19 +213,8 @@ public class AmaterasuLogger implements Filter {
         return userAgent.length() > 20 ? userAgent.substring(0, 20) + "..." : userAgent;
     }
 
+    // Tomcat's RemoteIpValve has already taken the client from X-Forwarded-For, and only from the proxy
     private String getClientIpAddress(HttpServletRequest request) {
-        // Check for common proxy headers
-        String xForwardedFor = request.getHeader("X-Forwarded-For");
-        if (xForwardedFor != null && !xForwardedFor.isEmpty() && !"unknown".equalsIgnoreCase(xForwardedFor)) {
-            // X-Forwarded-For can contain multiple IPs, take the first one
-            return xForwardedFor.split(",")[0].trim();
-        }
-
-        String xRealIp = request.getHeader("X-Real-IP");
-        if (xRealIp != null && !xRealIp.isEmpty() && !"unknown".equalsIgnoreCase(xRealIp)) {
-            return xRealIp;
-        }
-
         return request.getRemoteAddr();
     }
 

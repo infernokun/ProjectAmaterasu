@@ -63,6 +63,10 @@ button.nav-item {
   min-width: 0;
 }
 
+.live-down {
+  flex: none;
+}
+
 .me {
   text-decoration: none;
   color: inherit;
@@ -124,5 +128,11 @@ button.nav-item {
 
   .me-text {
     display: none;
+  }
+
+  .live-down {
+    font-size: 0;
+    gap: 0;
+    padding: 0 8px;
   }
 }

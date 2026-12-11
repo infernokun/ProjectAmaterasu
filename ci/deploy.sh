@@ -65,6 +65,9 @@ psql() { docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -XAtq -v O
 # Lab actions (start, resume, pause, stop, move) run inside one @Transactional call that holds
 # a DB transaction while it talks to Proxmox or Docker; a copy whose VMs' guest agents have not
 # answered yet is what the app shows as STARTING (EnvironmentStatuses.of)
+# A running or paused lab (players on consoles and terminals, which a REST restart cuts), an open
+# session, or a stopped lab whose copies are still being torn down (a lab-wide stop runs as many
+# short steps) also counts as busy. SKIP_LAB_CHECK=true deploys anyway.
 busy() {
   psql "select 'a transaction open for ' || date_trunc('second', now() - xact_start)
           from pg_stat_activity
@@ -75,7 +78,22 @@ busy() {
           from lab_tracker t
          cross join json_array_elements(coalesce(nullif(t.vms, ''), '[]')::json) vm
          where t.lab_status in ('ACTIVE', 'DEGRADED', 'ACTIVE_FAILED', 'FAILED_ACTIVE')
-           and vm->>'status' = 'running' and vm->>'guestAgent' = 'true' and vm->>'ready' = 'false'"
+           and vm->>'status' = 'running' and vm->>'guestAgent' = 'true' and vm->>'ready' = 'false'" || return 1
+  # Labs' run state; skipped on a database from before lab sessions, which has no such columns
+  psql "select 'lab \"' || r.name || '\" is ' || lower(r.lab_state)
+          from room r
+         where r.lab_state in ('RUNNING', 'PAUSED')
+        union all
+        select 'lab \"' || coalesce(r.name, s.room_id) || '\" has an open session'
+          from lab_session s
+          left join room r on r.id = s.room_id
+         where s.ended_at is null
+        union all
+        select 'lab \"' || r.name || '\" is still stopping its copies'
+          from room r
+         where r.lab_state = 'STOPPED'
+           and exists (select 1 from lab_tracker t
+                        where t.room_id = r.id and t.lab_status in ('ACTIVE', 'DEGRADED', 'PAUSED'))" 2>/dev/null || true
 }
 
 if [ "$SKIP_LAB_CHECK" = true ]; then
@@ -92,10 +110,10 @@ elif in_list amaterasu-rest "${ROLL[@]}" || in_list amaterasu-proxmox-mock "${RO
       clean=0
       echo "waiting, a lab is busy: $found"
     fi
-    [ $SECONDS -lt $deadline ] || { echo "a lab was still busy after ${LAB_WAIT_SECONDS}s; not deploying"; exit 1; }
+    [ $SECONDS -lt $deadline ] || { echo "a lab was still busy after ${LAB_WAIT_SECONDS}s; not deploying (SKIP_LAB_CHECK=true to deploy anyway)"; exit 1; }
     sleep 15
   done
-  echo "no lab is starting"
+  echo "no lab is busy"
 fi
 
 # Rollback past 647d304 needs the dump, so no dump, no deploy

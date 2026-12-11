@@ -10,7 +10,7 @@ import { ApiResponse } from '../../models/api-response.model';
 import { LabActionResult } from '../../models/lab/lab-action-result.model';
 import { LabService } from '../../services/lab/lab.service';
 import { LabTrackerService } from '../../services/lab/lab-tracker.service';
-import { WebsocketService } from '../../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../../services/websocket.service';
 import { LabDisplayState, LabTransition } from '../../shared/lab-status';
 import { errorMessage } from '../http-error';
 import { RequestState, initialRequestState } from './request-status';
@@ -230,6 +230,11 @@ export const LabTrackersStore = signalStore(
       socket.getMessage()
         .pipe(filter(isLabTrackerMessage), takeUntilDestroyed())
         .subscribe(message => store.applySocketMessage(message));
+      socket.getMessage()
+        .pipe(filter(isSocketResync), takeUntilDestroyed())
+        .subscribe(() => {
+          if (session.signedIn()) store.load();
+        });
     },
   }),
 );
