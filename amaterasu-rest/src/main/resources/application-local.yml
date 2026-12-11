@@ -43,7 +43,8 @@ server:
     contextPath: /amaterasu-rest
   shutdown: graceful
   # The client address comes from X-Forwarded-For only when the request arrives from a private
-  # address (the nginx container), so callers cannot spoof it
+  # address (the nginx container). nginx replaces the header with the address it saw (or the one the
+  # host's TLS proxy named), so callers cannot spoof it
   tomcat:
     remoteip:
       remote-ip-header: x-forwarded-for
