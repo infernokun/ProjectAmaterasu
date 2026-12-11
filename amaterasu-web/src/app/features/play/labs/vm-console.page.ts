@@ -16,6 +16,7 @@ import { ConsoleService } from './console.service';
 import { ConsoleState, disconnectReason, unavailableReason } from './console-state';
 import { LabAccessComponent } from './lab-access.component';
 import { hasVms, labTypeLabel } from './lab-view';
+import { followFetched, trackerInLab } from './live-tracker';
 import { RFB_LOADER, RfbClient } from './novnc';
 
 const STATE_LOOK: Record<ConsoleState, { tone: StatusTone; label: string }> = {
@@ -64,7 +65,7 @@ export class VmConsolePage {
     const id = this.id();
     if (!id) return null;
     const fetched = this.fetched();
-    return this.trackers.byId().get(id) ?? (fetched?.id === id ? fetched : null);
+    return this.trackers.byId().get(id) ?? trackerInLab(this.lab, id) ?? (fetched?.id === id ? fetched : null);
   });
   /** Back to the copy's services and VMs. */
   protected readonly detailsLink = computed<LabLink>(() => {
@@ -74,6 +75,7 @@ export class VmConsolePage {
   });
   protected readonly vms = computed(() => this.tracker()?.vms ?? []);
   protected readonly vm = computed(() => this.vms().find(machine => String(machine.vmid) === String(this.vmid())));
+  private readonly vmRunning = computed(() => this.vm()?.status === 'running');
   protected readonly vmName = computed(() => this.vm()?.name ?? `VM ${this.vmid()}`);
   protected readonly typeLabel = computed(() => (!this.session.canRun() ? 'Virtual machine'
     : this.tracker() ? labTypeLabel(this.tracker()!.labStarted) : 'Proxmox VM'));
@@ -82,6 +84,7 @@ export class VmConsolePage {
   protected readonly state = signal<ConsoleState>('connecting');
   protected readonly reason = signal('');
   protected readonly desktopName = signal('');
+
   protected readonly look = computed(() => STATE_LOOK[this.state()]);
 
   private readonly screen = viewChild<ElementRef<HTMLDivElement>>('screen');
@@ -90,6 +93,7 @@ export class VmConsolePage {
   private attempt = 0;
 
   constructor() {
+    followFetched(this.fetched);
     effect(() => {
       const trackerId = this.id();
       const vmid = this.vmid();
@@ -97,6 +101,11 @@ export class VmConsolePage {
       untracked(() => (trackerId ? this.connect(trackerId, vmid)
         : this.unavailable(this.session.canRun() ? 'Your copy of this environment is not running. Start it from the environment bar first.'
           : "Your lab isn't running yet.")));
+    });
+    // A machine that was not running gets its console once it is
+    effect(() => {
+      const id = untracked(() => this.id());
+      if (id && this.vmRunning() && untracked(() => this.state()) === 'unavailable') untracked(() => this.connect(id, this.vmid()));
     });
     // Inside a lab, the lab page sets the breadcrumb
     effect(() => {
@@ -119,7 +128,7 @@ export class VmConsolePage {
 
   protected reconnect(): void {
     const id = this.id();
-    if (id) this.connect(id, this.vmid());
+    if (id) this.connect(id, this.vmid(), true);
   }
 
   protected vmLink(vmid: number | string | undefined): LabLink {
@@ -145,7 +154,8 @@ export class VmConsolePage {
     this.rfb?.focus({ preventScroll: true });
   }
 
-  private async connect(trackerId: string, vmid: string): Promise<void> {
+  /** `recheck` reads a copy fetched on its own again, in case an update was missed. */
+  private async connect(trackerId: string, vmid: string, recheck = false): Promise<void> {
     const attempt = ++this.attempt;
     const current = () => attempt === this.attempt;
     this.close();
@@ -153,7 +163,7 @@ export class VmConsolePage {
     this.reason.set('');
     this.desktopName.set('');
 
-    const tracker = await this.ensureTracker(trackerId);
+    const tracker = await this.ensureTracker(trackerId, recheck);
     if (!current()) return;
     if (!tracker) {
       return this.unavailable(this.loadError() || 'This lab could not be loaded.');
@@ -236,9 +246,10 @@ export class VmConsolePage {
     }
   }
 
-  private async ensureTracker(id: string): Promise<LabTracker | null> {
-    const known = this.trackers.byId().get(id) ?? (this.fetched()?.id === id ? this.fetched() : null);
-    if (known) return known;
+  private async ensureTracker(id: string, recheck: boolean): Promise<LabTracker | null> {
+    const live = this.trackers.byId().get(id) ?? trackerInLab(this.lab, id);
+    if (live) return live;
+    if (!recheck && this.fetched()?.id === id) return this.fetched();
     try {
       const tracker = await firstValueFrom(this.api.tracker(id));
       this.fetched.set(tracker);

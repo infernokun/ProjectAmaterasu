@@ -29,6 +29,7 @@ import { LabAccessComponent } from './lab-access.component';
 import { LabActionsService } from './lab-actions.service';
 import { LabFilesComponent } from './lab-files.component';
 import { LabLogsComponent } from './lab-logs.component';
+import { followFetched, trackerInLab, updateInLab } from './live-tracker';
 import { ServiceTerminalComponent } from './service-terminal.component';
 import {
   allowedActions, bastionOf, changedAgo, hasContainers, hasVms, isRunningState, labActions, labTypeLabel, loginUser, pauseHelp, plainTypeLabel, serviceName, stopWarning, vmLook,
@@ -71,14 +72,14 @@ export class LabConsolePage {
   /** Inside a lab whose environment has no copy for the viewer yet. */
   protected readonly noCopy = computed(() => !!this.lab?.overview() && !this.id());
 
-  /** Loaded directly when the tracker is not one of the team's (an admin looking at another team). */
+  /** Loaded directly when neither the user's copies nor the lab hold it; kept live from the socket. */
   private readonly fetched = signal<LabTracker | null>(null);
   protected readonly loadError = signal('');
   protected readonly tracker = computed(() => {
     const id = this.id();
     if (!id) return null;
     const fetched = this.fetched();
-    return this.store.byId().get(id) ?? (fetched?.id === id ? fetched : null);
+    return this.store.byId().get(id) ?? trackerInLab(this.lab, id) ?? (fetched?.id === id ? fetched : null);
   });
 
   protected readonly tab = signal<Tab>('units');
@@ -144,6 +145,7 @@ export class LabConsolePage {
   protected readonly ago = ago;
 
   constructor() {
+    followFetched(this.fetched);
     effect(() => {
       const id = this.id();
       if (id) untracked(() => this.load(id));
@@ -171,7 +173,7 @@ export class LabConsolePage {
 
   private async load(id: string): Promise<void> {
     this.loadError.set('');
-    if (this.store.byId().has(id) || this.fetched()?.id === id) {
+    if (this.tracker()) {
       return;
     }
     try {
@@ -272,7 +274,7 @@ export class LabConsolePage {
   protected applyExtended(updated: LabTracker): void {
     if (updated.id && this.store.byId().has(updated.id)) {
       this.store.upsert(updated);
-    } else {
+    } else if (!updateInLab(this.lab, updated)) {
       this.fetched.set(updated);
     }
   }
@@ -282,12 +284,7 @@ export class LabConsolePage {
     if (!tracker?.id) return;
     this.refreshing.set(true);
     try {
-      const updated = await firstValueFrom(this.api.refreshTracker(tracker.id));
-      if (this.store.byId().has(tracker.id)) {
-        this.store.upsert(updated);
-      } else {
-        this.fetched.set(updated);
-      }
+      this.applyExtended(await firstValueFrom(this.api.refreshTracker(tracker.id)));
     } catch (error) {
       this.toast.error('Status could not be refreshed', error);
     } finally {
