@@ -27,6 +27,9 @@ public class ApplicationInfo extends StoredObject {
     /** The banner marking, from AMATERASU_CLASSIFICATION; never stored. */
     @Transient
     private String classification;
+    /** Whether people may create their own accounts, from REGISTRATION_OPEN; never stored. */
+    @Transient
+    private Boolean registrationOpen;
 
     public void setSettings(Object settingsObj) {
         ObjectMapper objectMapper = new ObjectMapper();

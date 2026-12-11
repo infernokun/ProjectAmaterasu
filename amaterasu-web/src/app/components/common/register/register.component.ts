@@ -5,6 +5,7 @@ import { MatDialogRef } from '@angular/material/dialog';
 import { finalize } from 'rxjs/operators';
 import { errorMessage } from '../../../core/http-error';
 import { LoginService } from '../../../services/login.service';
+import { registrationOpen } from '../login/registration-open';
 import { IconComponent } from '../../../shared/ui/icon.component';
 
 /** Closes with the new username once the account exists, or 'login' to switch to signing in. */
@@ -48,13 +49,14 @@ export class RegisterComponent {
 
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  protected readonly registrationOpen = registrationOpen();
 
   private readonly password = toSignal(this.form.controls.password.valueChanges, { initialValue: '' });
   protected readonly rules = computed(() => PASSWORD_RULES.map(rule => ({ text: rule.text, met: rule.test(this.password()) })));
 
   protected submit(): void {
     this.form.markAllAsTouched();
-    if (this.form.invalid || this.busy()) {
+    if (this.form.invalid || this.busy() || !this.registrationOpen()) {
       return;
     }
     const { username, password } = this.form.getRawValue();

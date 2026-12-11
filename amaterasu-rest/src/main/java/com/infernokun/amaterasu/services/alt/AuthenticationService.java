@@ -12,7 +12,9 @@ import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.accounts.HubSyncEvent;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.security.access.AccessDeniedException;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.RefreshTokenService;
 import com.infernokun.amaterasu.services.entity.UserService;
@@ -49,8 +51,13 @@ public class AuthenticationService extends BaseService {
     private final LoginAttemptService loginAttemptService;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    @Value("${amaterasu.registration-open:true}")
+    private boolean registrationOpen = true;
 
     public boolean registerUser(RegistrationRequest request) {
+        if (!registrationOpen) {
+            throw new AccessDeniedException("Accounts here are made by staff");
+        }
         if (request == null || request.getUsername() == null || request.getPassword() == null) {
             throw new IllegalArgumentException("Username and password required");
         }

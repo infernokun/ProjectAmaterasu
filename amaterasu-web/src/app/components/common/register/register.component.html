@@ -5,6 +5,10 @@
   </div>
   <p class="dim intro">An admin adds you to a team once your account exists.</p>
 
+  @if (!registrationOpen()) {
+  <div class="banner info" role="status"><app-icon name="alert" /><div>Accounts here are made by your instructor. Ask them for yours.</div></div>
+  } @else {
+
   <label class="field">
     <span class="label">Username</span>
     <input class="input" formControlName="username" autocomplete="username" autocapitalize="none" spellcheck="false"
@@ -51,6 +55,7 @@
       Create account
     }
   </button>
+  }
 
   <p class="small muted switch">Already have an account? <button type="button" class="linkbtn" (click)="signIn()">Sign in</button></p>
 </form>
