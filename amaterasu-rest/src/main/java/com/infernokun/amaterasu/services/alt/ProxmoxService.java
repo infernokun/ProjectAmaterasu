@@ -1080,11 +1080,7 @@ public class ProxmoxService extends BaseService {
                         new ParameterizedTypeReference<>() { });
                 Map<String, Object> data = response.getBody() != null ? response.getBody().get("data") : null;
                 if (data != null && "stopped".equals(data.get("status"))) {
-                    boolean ok = "OK".equals(data.get("exitstatus"));
-                    if (!ok) {
-                        LOGGER.warn("Proxmox task {} ended with {}", upid, data.get("exitstatus"));
-                    }
-                    return ok;
+                    return taskSucceeded(upid, data.get("exitstatus"));
                 }
             } catch (RestClientException e) {
                 LOGGER.warn("Could not read Proxmox task {}: {}", upid, e.getMessage());
@@ -1094,6 +1090,20 @@ public class ProxmoxService extends BaseService {
             }
         }
         LOGGER.warn("Timed out waiting for Proxmox task {}", upid);
+        return false;
+    }
+
+    /** PVE ends a task with "OK", "WARNINGS: n" when it worked but logged warnings, or the error. */
+    boolean taskSucceeded(String upid, Object exitstatus) {
+        String status = exitstatus != null ? exitstatus.toString().trim() : "";
+        if ("OK".equals(status)) {
+            return true;
+        }
+        if (status.startsWith("WARNINGS")) {
+            LOGGER.warn("Proxmox task {} worked with {}", upid, status);
+            return true;
+        }
+        LOGGER.warn("Proxmox task {} ended with {}", upid, status);
         return false;
     }
 

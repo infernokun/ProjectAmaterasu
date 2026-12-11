@@ -196,6 +196,49 @@ async def over_vnc(s: aiohttp.ClientSession) -> None:
     await ws.close()
 
 
+async def faults(s: aiohttp.ClientSession) -> None:
+    async def call(method: str, path: str, body: dict | None = None):
+        async with s.request(method, NODE + path, json=body) as r:
+            data = await r.json()
+            assert r.status == 200, (method, path, r.status, data)
+            return data["data"]
+
+    async def finished(upid: str) -> dict:
+        for _ in range(100):
+            task = await call("GET", f"/tasks/{upid}/status")
+            if task["status"] == "stopped":
+                return task
+            await asyncio.sleep(0.1)
+        raise AssertionError(f"task {upid} did not finish")
+
+    async def set_faults(**values) -> None:
+        async with s.post(f"https://127.0.0.1:{PORT}/mock/faults", json=values) as r:
+            assert r.status == 200, await r.text()
+
+    async with s.get(f"{API}/cluster/nextid") as r:
+        free = int((await r.json())["data"])
+    await set_faults(clone_failures=1)
+    task = await finished(await call("POST", "/qemu/9001/clone", {"newid": free, "name": "Doomed-target",
+                                                                    "description": "amaterasu-copy: lost"}))
+    check(task["exitstatus"].startswith("clone failed"), "a failed clone task reports its error")
+    async with s.get(f"{NODE}/qemu/{free}/status/current") as r:
+        check(r.status == 500 and "does not exist" in (await r.json())["message"], "a failed clone leaves no VM behind")
+    async with s.get(f"{API}/cluster/nextid") as r:
+        check(int((await r.json())["data"]) == free, "the failed clone's id is handed out again")
+    task = await finished(await call("POST", "/qemu/9001/clone", {"newid": free, "name": "Other-target",
+                                                                    "description": "amaterasu-copy: other"}))
+    config = await call("GET", f"/qemu/{free}/config")
+    check(task["exitstatus"] == "OK" and config["description"] == "amaterasu-copy: other",
+          "the reused id now holds another copy's VM")
+
+    await set_faults(start_warnings=1)
+    await call("PUT", f"/qemu/{free}/config", {"net0": "virtio,bridge=abr0"})
+    task = await finished(await call("POST", f"/qemu/{free}/status/start", {}))
+    vm = await call("GET", f"/qemu/{free}/status/current")
+    check(task["exitstatus"] == "WARNINGS: 1" and vm["status"] == "running", "a start that logged warnings still runs")
+    await set_faults(start_warnings=0)
+
+
 async def main() -> None:
     env = {k: v for k, v in os.environ.items() if k != "MOCK_HUNT_FLAGS"}
     env = {**env, "MOCK_PORT": str(PORT), "MOCK_TASK_MS": "100", "MOCK_AGENT_MS": "200",
@@ -218,6 +261,7 @@ async def main() -> None:
             await over_ssh()
             await over_hunt()
             await over_vnc(s)
+            await faults(s)
     finally:
         mock.terminate()
         mock.wait()
