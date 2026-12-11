@@ -11,6 +11,7 @@ import { LabTrackersStore } from '../core/stores/lab-trackers.store';
 import { RoomsStore } from '../core/stores/rooms.store';
 import { SessionStore } from '../core/stores/session.store';
 import { ThemeStore } from '../core/theme/theme.store';
+import { WebsocketService } from '../services/websocket.service';
 import { IconComponent } from '../shared/ui/icon.component';
 import { GlobalSearchComponent } from './global-search.component';
 import { NavCountKey, navFor } from './nav';
@@ -35,6 +36,9 @@ export class ShellComponent {
   protected readonly theme = inject(ThemeStore);
   protected readonly rooms = inject(RoomsStore);
   private readonly trackers = inject(LabTrackersStore);
+  /** True while the live connection is lost and being retried. */
+  private readonly socket = inject(WebsocketService);
+  protected readonly reconnecting = computed(() => this.socket.status() === 'down');
 
   private readonly content = viewChild(MatSidenavContent);
 

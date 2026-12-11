@@ -4,7 +4,7 @@ import { patchState, signalStore, withComputed, withHooks, withMethods, withStat
 import { filter, firstValueFrom, forkJoin } from 'rxjs';
 import { announcementLink, isAnnouncementMessage } from '../../models/announcement.model';
 import { AppNotification } from '../../models/notification.model';
-import { WebsocketService } from '../../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../../services/websocket.service';
 import { errorMessage } from '../http-error';
 import { NotificationsService } from '../services/notifications.service';
 import { RequestState, initialRequestState } from './request-status';
@@ -131,6 +131,11 @@ export const NotificationsStore = signalStore(
       socket.getMessage()
         .pipe(filter(isAnnouncementMessage), filter(message => message.action === 'removed'), takeUntilDestroyed())
         .subscribe(message => store.withdraw(announcementLink(message.announcement.id)));
+      socket.getMessage()
+        .pipe(filter(isSocketResync), takeUntilDestroyed())
+        .subscribe(() => {
+          if (session.userId()) store.load();
+        });
     },
   }),
 );

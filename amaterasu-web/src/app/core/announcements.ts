@@ -2,7 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { filter, firstValueFrom } from 'rxjs';
 import { Announcement, AnnouncementSocketMessage, isAnnouncementMessage } from '../models/announcement.model';
-import { WebsocketService } from '../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../services/websocket.service';
 import { ConfirmService } from '../shared/services/confirm.service';
 import { ToastService } from '../shared/services/toast.service';
 import { AnnouncementsService } from './services/announcements.service';
@@ -92,9 +92,15 @@ export class AnnouncementList {
   readonly loaded = signal(false);
 
   constructor() {
-    inject(WebsocketService).getMessage()
-      .pipe(filter(isAnnouncementMessage), takeUntilDestroyed(inject(DestroyRef)))
+    const socket = inject(WebsocketService).getMessage();
+    const destroyRef = inject(DestroyRef);
+    socket
+      .pipe(filter(isAnnouncementMessage), takeUntilDestroyed(destroyRef))
       .subscribe(message => this.apply(message));
+    // Posts and deletions sent while the socket was down were missed
+    socket
+      .pipe(filter(isSocketResync), takeUntilDestroyed(destroyRef))
+      .subscribe(() => void this.refresh());
   }
 
   async load(roomId: string | null): Promise<void> {
@@ -108,6 +114,18 @@ export class AnnouncementList {
       if (this.roomId() === roomId) this.items.set([]);
     } finally {
       if (this.roomId() === roomId) this.loaded.set(true);
+    }
+  }
+
+  // Quietly: the list stays as it is if the reload fails
+  private async refresh(): Promise<void> {
+    const roomId = this.roomId();
+    if (roomId === undefined || !this.loaded()) return;
+    try {
+      const items = await firstValueFrom(this.api.list(roomId));
+      if (this.roomId() === roomId) this.items.set(newestFirst(items));
+    } catch {
+      // Kept until the next change arrives
     }
   }
 
