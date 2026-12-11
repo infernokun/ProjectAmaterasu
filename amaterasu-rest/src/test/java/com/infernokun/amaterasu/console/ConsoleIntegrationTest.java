@@ -78,6 +78,7 @@ class ConsoleIntegrationTest extends ApiTestSupport {
         composeLab = labTrackerRepository.save(LabTracker.builder().labStarted(web).labOwner(red).labStatus(LabStatus.ACTIVE)
                 .remoteServer(dock).build());
         when(proxmoxService.createVncProxy(any(), anyInt())).thenReturn(ticket);
+        when(proxmoxService.isOwnVm(any(), any(), anyInt())).thenReturn(true);
     }
 
     private static ProxmoxVM vm(int vmid, String name, String status) {
@@ -138,6 +139,15 @@ class ConsoleIntegrationTest extends ApiTestSupport {
         composeLab.setVms(new ArrayList<>(List.of(vm(101, "web", "running"))));
         labTrackerRepository.save(composeLab);
         postAs(url(composeLab, 101), token(redMember), Map.of()).andExpect(status().isConflict());
+        verify(proxmoxService, never()).createVncProxy(any(), anyInt());
+    }
+
+    @Test
+    void anIdProxmoxGaveToAnotherVmOpensNoConsole() throws Exception {
+        when(proxmoxService.isOwnVm(any(), any(), eq(101))).thenReturn(false);
+        JsonNode body = objectMapper.readTree(postAs(url(vmLab, 101), token(redMember), Map.of())
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString());
+        assertThat(body.get("message").asText()).isEqualTo("kali is no longer part of this lab. Ask staff to rebuild it.");
         verify(proxmoxService, never()).createVncProxy(any(), anyInt());
     }
 

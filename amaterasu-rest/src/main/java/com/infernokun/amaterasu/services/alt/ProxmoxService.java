@@ -379,6 +379,100 @@ public class ProxmoxService extends BaseService {
         return found;
     }
 
+    /** The line in a clone's description that names the copy it was made for. */
+    static final String COPY_MARK = "amaterasu-copy:";
+
+    /** "Pivot for Red Fox", then the copy's mark. */
+    static String cloneDescription(LabTracker labTracker) {
+        String description = labTracker.getLabStarted().getName() + " for " + ownerLabel(labTracker);
+        return labTracker.getId() != null ? description + "\n" + COPY_MARK + " " + labTracker.getId() : description;
+    }
+
+    /** The copy id a description is marked with; null when it has no mark. */
+    static String copyMarkOf(String description) {
+        if (description == null) {
+            return null;
+        }
+        for (String line : description.split("\\R")) {
+            String text = line.trim();
+            if (text.startsWith(COPY_MARK)) {
+                return text.substring(COPY_MARK.length()).trim();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The copy's VMs as they are now. PVE hands a free id to the next clone, so a tracked id counts only while its VM
+     * is still the copy's (see {@link #owns}); ids that are gone or now hold another VM are dropped from the tracker.
+     * A VM that cannot be read throws, as in {@link #getVMsByIds}.
+     */
+    public List<ProxmoxVM> ownVMs(RemoteServer remoteServer, LabTracker labTracker) {
+        List<ProxmoxVM> own = checkedVMs(remoteServer, labTracker, true);
+        Set<Integer> kept = own.stream().map(ProxmoxVM::getVmid).collect(Collectors.toSet());
+        if (kept.size() != labTracker.getVms().size()) {
+            labTracker.setVms(new ArrayList<>(labTracker.getVms().stream().filter(vm -> kept.contains(vm.getVmid())).toList()));
+        }
+        return own;
+    }
+
+    /**
+     * The tracked VMs that still exist and are the copy's, as Proxmox reports them now; the tracker is left as it is.
+     * Without {@code always}, only a VM whose name changed is checked further, for the minute poll.
+     */
+    public List<ProxmoxVM> checkedVMs(RemoteServer remoteServer, LabTracker labTracker, boolean always) {
+        Map<Integer, ProxmoxVM> tracked = new HashMap<>();
+        labTracker.getVms().forEach(vm -> tracked.put(vm.getVmid(), vm));
+        List<ProxmoxVM> own = new ArrayList<>();
+        for (ProxmoxVM vm : getVMsByIds(remoteServer, vmIds(labTracker))) {
+            ProxmoxVM before = tracked.get(vm.getVmid());
+            boolean renamed = before != null && before.getName() != null && !before.getName().equals(vm.getName());
+            Boolean owned = vm.isTemplate() ? Boolean.FALSE
+                    : always || renamed ? owns(remoteServer, labTracker, before, vm.getVmid()) : Boolean.TRUE;
+            if (Boolean.TRUE.equals(owned)) {
+                own.add(vm);
+            } else if (Boolean.FALSE.equals(owned)) {
+                LOGGER.warn("VM {} on {} is no longer part of lab tracker {}", vm.getVmid(), remoteServer.getName(),
+                        labTracker.getId());
+            }
+        }
+        return own;
+    }
+
+    /** Whether VM {@code vmid} is one the copy tracks and still the VM it cloned. Unreadable throws. */
+    public boolean isOwnVm(RemoteServer remoteServer, LabTracker labTracker, int vmid) {
+        ProxmoxVM tracked = labTracker.getVms().stream().filter(vm -> vm.getVmid() == vmid).findFirst().orElse(null);
+        return tracked != null && Boolean.TRUE.equals(owns(remoteServer, labTracker, tracked, vmid));
+    }
+
+    /**
+     * Whether a VM is the one the copy cloned: its description carries the copy's mark. VMs cloned before clones were
+     * marked count while they keep the name the copy knows them by (or it knows none). null when the VM is gone.
+     */
+    private Boolean owns(RemoteServer remoteServer, LabTracker labTracker, ProxmoxVM tracked, int vmid) {
+        ProxmoxVMConfig config;
+        try {
+            config = getVmConfigById(remoteServer, vmid);
+        } catch (RestClientResponseException e) {
+            if (vmDoesNotExist(e)) {
+                return null;
+            }
+            throw new IllegalStateException("Could not read VM " + vmid + " on " + remoteServer.getName()
+                    + ": " + e.getStatusCode().value() + " " + proxmoxMessage(e));
+        } catch (RestClientException e) {
+            throw new IllegalStateException("Could not read VM " + vmid + " on " + remoteServer.getName()
+                    + ": no answer from " + remoteServer.getIpAddress() + " (" + e.getMessage() + ")");
+        }
+        if (config == null) {
+            throw new IllegalStateException("Could not read VM " + vmid + " on " + remoteServer.getName());
+        }
+        String mark = copyMarkOf(config.getDescription());
+        if (mark != null) {
+            return mark.equals(labTracker.getId());
+        }
+        return tracked == null || tracked.getName() == null || tracked.getName().equals(config.getName());
+    }
+
     /** PVE answers 500 "Configuration file '…/123.conf' does not exist" for a missing VM. 595 and the rest are not "gone". */
     static boolean vmDoesNotExist(RestClientResponseException e) {
         int code = e.getStatusCode().value();
@@ -613,8 +707,7 @@ public class ProxmoxService extends BaseService {
 
                 ResponseEntity<ProxmoxActionResponse> clone = sendProxmoxRequest(
                         nodeApi(remoteServer, "/qemu/" + templateId + "/clone"),
-                        Map.of("newid", newVmid, "name", name,
-                                "description", labTracker.getLabStarted().getName() + " for " + ownerLabel(labTracker)),
+                        Map.of("newid", newVmid, "name", name, "description", cloneDescription(labTracker)),
                         HttpMethod.POST, remoteServer);
                 responses.add("Clone " + template.getName() + " -> " + newVmid + ": " + describe(clone));
                 if (!clone.getStatusCode().is2xxSuccessful()) {
@@ -625,8 +718,15 @@ public class ProxmoxService extends BaseService {
                 ProxmoxVM copy = labCopy(newVmid, template, source);
                 clones.add(copy);
 
-                if (!waitForTask(remoteServer, upid(clone), CLONE_TIMEOUT)) {
-                    responses.add("Clone of " + template.getName() + " did not finish");
+                Boolean cloned = taskResult(remoteServer, upid(clone), CLONE_TIMEOUT);
+                if (!Boolean.TRUE.equals(cloned)) {
+                    if (Boolean.FALSE.equals(cloned)) {
+                        // PVE removed the failed clone, so its id is free for the next one
+                        clones.remove(copy);
+                        responses.add("Clone of " + template.getName() + " failed");
+                    } else {
+                        responses.add("Clone of " + template.getName() + " did not finish");
+                    }
                     failures++;
                     continue;
                 }
@@ -686,8 +786,9 @@ public class ProxmoxService extends BaseService {
         requireProxmox(remoteServer);
         List<String> responses = new ArrayList<>();
         try {
-            List<ProxmoxVM> current = getVMsByIds(remoteServer, vmIds(labTracker));
-            if (current.size() != labTracker.getVms().size()) {
+            int tracked = labTracker.getVms().size();
+            List<ProxmoxVM> current = ownVMs(remoteServer, labTracker);
+            if (current.size() != tracked) {
                 return failed(labTracker, "Some lab VMs no longer exist; stop the lab to redeploy it");
             }
             List<ProxmoxVM> notRunning = current.stream().filter(vm -> !"running".equals(vm.getStatus())).toList();
@@ -713,7 +814,7 @@ public class ProxmoxService extends BaseService {
         List<String> responses = new ArrayList<>();
         int failures = 0;
         try {
-            for (ProxmoxVM vm : getVMsByIds(remoteServer, vmIds(labTracker))) {
+            for (ProxmoxVM vm : ownVMs(remoteServer, labTracker)) {
                 if (!"running".equals(vm.getStatus())) {
                     continue;
                 }
@@ -743,7 +844,7 @@ public class ProxmoxService extends BaseService {
         List<String> responses = new ArrayList<>();
         int failures = 0;
         try {
-            for (ProxmoxVM vm : getVMsByIds(remoteServer, vmIds(labTracker))) {
+            for (ProxmoxVM vm : ownVMs(remoteServer, labTracker)) {
                 if (!"stopped".equals(vm.getStatus())) {
                     ResponseEntity<ProxmoxActionResponse> stop = sendProxmoxRequest(
                             nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/stop"), Map.of(),
@@ -1068,6 +1169,11 @@ public class ProxmoxService extends BaseService {
 
     /** Waits for an asynchronous Proxmox task. Calls that return no task id finished synchronously. */
     private boolean waitForTask(RemoteServer remoteServer, String upid, Duration timeout) {
+        return Boolean.TRUE.equals(taskResult(remoteServer, upid, timeout));
+    }
+
+    /** Whether the task worked; null when it did not end in time or could not be read, so its outcome is unknown. */
+    private Boolean taskResult(RemoteServer remoteServer, String upid, Duration timeout) {
         if (upid == null || !upid.startsWith("UPID:")) {
             return true;
         }
@@ -1086,11 +1192,11 @@ public class ProxmoxService extends BaseService {
                 LOGGER.warn("Could not read Proxmox task {}: {}", upid, e.getMessage());
             }
             if (!sleep(2000)) {
-                return false;
+                return null;
             }
         }
         LOGGER.warn("Timed out waiting for Proxmox task {}", upid);
-        return false;
+        return null;
     }
 
     /** PVE ends a task with "OK", "WARNINGS: n" when it worked but logged warnings, or the error. */
@@ -1127,10 +1233,9 @@ public class ProxmoxService extends BaseService {
 
     private void refreshVMs(LabTracker labTracker, RemoteServer remoteServer) {
         try {
+            // Ids Proxmox says are gone are dropped: PVE gives them to the next clone
             List<ProxmoxVM> current = getVMsByIds(remoteServer, vmIds(labTracker));
-            if (current.size() == labTracker.getVms().size()) {
-                labTracker.setVms(new ArrayList<>(keepLabDetails(labTracker.getVms(), current)));
-            }
+            labTracker.setVms(new ArrayList<>(keepLabDetails(labTracker.getVms(), current)));
         } catch (Exception e) {
             LOGGER.warn("Could not refresh VMs for lab tracker {}: {}", labTracker.getId(), e.getMessage());
         }

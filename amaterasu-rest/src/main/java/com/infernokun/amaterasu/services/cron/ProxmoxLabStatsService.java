@@ -17,7 +17,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 public class ProxmoxLabStatsService extends BaseService {
@@ -60,17 +59,15 @@ public class ProxmoxLabStatsService extends BaseService {
                     || labTracker.getRemoteServer().getServerType() != ServerType.PROXMOX) return;
             if (labActionGuard.isBusy(labTracker.getId())) return;
             try {
-                List<ProxmoxVM> vms = proxmoxService.getVMsByIds(
-                        labTracker.getRemoteServer(),
-                        labTracker.getVms().stream().map(ProxmoxVM::getVmid).collect(Collectors.toList()));
+                // Gone ids, and ids PVE gave to another VM since, are dropped: a later stop must not touch them
+                List<ProxmoxVM> vms = proxmoxService.checkedVMs(labTracker.getRemoteServer(), labTracker, false);
                 boolean missing = vms.size() != labTracker.getVms().size();
                 if (missing) {
                     LOGGER.warn("Lab tracker {} is missing {} VM(s)", labTracker.getId(), labTracker.getVms().size() - vms.size());
                 }
                 // Present VMs also get their guest agent readiness and a bastion's address
                 boolean wasReady = accountVmsReady(labTracker.getVms());
-                List<ProxmoxVM> refreshed = missing ? labTracker.getVms()
-                        : proxmoxService.refreshLabVMs(labTracker.getRemoteServer(), labTracker.getVms(), vms);
+                List<ProxmoxVM> refreshed = proxmoxService.refreshLabVMs(labTracker.getRemoteServer(), labTracker.getVms(), vms);
                 boolean saved = labTrackerService.updateVmsIfStatus(labTracker, refreshed,
                         missing ? LabStatus.DEGRADED : LabStatus.ACTIVE, LabStatus.ACTIVE);
                 // VMs that booted after the start: player logins that waited for them are made now

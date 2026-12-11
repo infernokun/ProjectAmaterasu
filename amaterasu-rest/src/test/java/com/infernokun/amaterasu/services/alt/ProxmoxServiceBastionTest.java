@@ -337,6 +337,7 @@ class ProxmoxServiceBastionTest {
         tracker.setBridges(new ArrayList<>());
         tracker.setAccessPassword(aes.encrypt("abcd-efgh-ijkm-npqr"));
         ok(NODE + "/qemu/105/status/current", HttpMethod.GET, "{\"data\":" + vm(105, "b", "stopped", 0) + "}");
+        ok(NODE + "/qemu/105/config", HttpMethod.GET, "{\"data\":{\"name\":\"b\",\"description\":\"Pivot for Red Fox\\namaterasu-copy: lt1\"}}");
         ok(NODE + "/qemu/105?purge=1&destroy-unreferenced-disks=1", HttpMethod.DELETE, "{\"data\":\"" + UPID + "\"}");
         task();
 

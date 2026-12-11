@@ -64,6 +64,10 @@ public class ConsoleController extends BaseController {
 
         ProxmoxVncTicket ticket;
         try {
+            // PVE reuses a removed VM's id, so the id alone could open another copy's VM
+            if (!proxmoxService.isOwnVm(server, tracker, vmid)) {
+                return unavailable(HttpStatus.CONFLICT, vm.getName() + " is no longer part of this lab. Ask staff to rebuild it.");
+            }
             ticket = proxmoxService.createVncProxy(server, vmid);
         } catch (HttpStatusCodeException e) {
             LOGGER.warn("Proxmox refused a console for VM {} on {}: {} {}", vmid, server.getName(), e.getStatusCode(),
