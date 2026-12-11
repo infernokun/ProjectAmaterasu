@@ -247,17 +247,38 @@ class SecurityIntegrationTest {
                 .get("data").get("accessToken").asText()).isNotBlank();
         assertThat(isValid(second)).isTrue();
 
-        // Outside the grace window a replay means the token leaked: every session is revoked
-        refreshTokenRepository.findAll().stream()
-                .filter(token -> token.getUser().getId().equals(user.getId()) && token.isRevoked())
-                .forEach(token -> {
-                    token.setRevokedAt(Instant.now().minusSeconds(120));
-                    refreshTokenRepository.save(token);
-                });
+        // Once the session moved on past the old cookie, a replay outside the grace window means it leaked:
+        // every session is revoked
+        String third = refreshCookie(withRefreshCookie("/api/auth/refresh", second).andExpect(status().isOk()).andReturn());
+        agePastGrace(user);
         MvcResult replay = withRefreshCookie("/api/auth/refresh", first)
                 .andExpect(status().isUnauthorized()).andReturn();
         assertThat(refreshCookie(replay)).isEmpty();
-        assertThat(isValid(second)).isFalse();
+        assertThat(isValid(third)).isFalse();
+    }
+
+    @Test
+    void aRefreshWhoseResponseWasLostCanBeRepeatedLater() throws Exception {
+        User user = createUser(Role.MEMBER, null);
+        String first = session(user.getUsername(), "password123").refreshCookie();
+        // Rotated, but the browser never got the new cookie
+        String lost = refreshCookie(withRefreshCookie("/api/auth/refresh", first).andExpect(status().isOk()).andReturn());
+        agePastGrace(user);
+
+        String recovered = refreshCookie(withRefreshCookie("/api/auth/refresh", first).andExpect(status().isOk()).andReturn());
+        assertThat(recovered).isNotBlank().isNotEqualTo(lost);
+        assertThat(isValid(lost)).isFalse();
+        assertThat(refreshCookie(withRefreshCookie("/api/auth/refresh", recovered).andExpect(status().isOk()).andReturn()))
+                .isNotBlank();
+    }
+
+    private void agePastGrace(User user) {
+        refreshTokenRepository.findAll().stream()
+                .filter(token -> token.getUser().getId().equals(user.getId()) && token.isRevoked())
+                .forEach(token -> {
+                    token.setRevokedAt(token.getRevokedAt().minusSeconds(120));
+                    refreshTokenRepository.save(token);
+                });
     }
 
     @Test
