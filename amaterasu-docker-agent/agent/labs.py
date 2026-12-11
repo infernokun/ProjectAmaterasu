@@ -15,7 +15,15 @@ import stat
 
 from . import compose, docker, host, limits
 from . import segments as shared
-from .errors import BadRequest, Conflict, DiskLow, DockerError, ImagesMissing, NotFound, SubnetInUse
+from .errors import (
+    BadRequest,
+    Conflict,
+    DiskLow,
+    DockerError,
+    ImagesMissing,
+    NotFound,
+    SubnetInUse,
+)
 from .firewall import HostFirewall
 
 LOGGER = logging.getLogger(__name__)
