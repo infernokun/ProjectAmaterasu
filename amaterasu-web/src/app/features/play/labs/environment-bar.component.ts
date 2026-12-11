@@ -568,6 +568,8 @@ export class EnvironmentBarComponent {
   protected readonly extraNote = computed(() => {
     const environment = this.environment();
     if (!environment.note) return null;
+    // A stopped or paused lab already says so on its own line
+    if (environment.note === WAITING_NOTE || environment.note === PAUSED_NOTE) return null;
     return this.labState() === 'RUNNING' && !environment.linePosition && this.status() === 'FAILED' ? null : environment.note;
   });
 

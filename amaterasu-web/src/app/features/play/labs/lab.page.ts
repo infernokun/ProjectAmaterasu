@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, NgZone, afterNextRender, computed, effect, inject, input, signal, untracked } from '@angular/core';
-import { TitleCasePipe } from '@angular/common';
+import { LowerCasePipe, TitleCasePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, NavigationEnd, NavigationStart, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { MatDialog, MatDialogRef } from '@angular/material/dialog';
@@ -33,7 +33,7 @@ import { ScenarioCardComponent } from './scenario-card.component';
 
 type Section = 'challenges' | 'scenario' | 'files' | 'leaderboard';
 
-const DIFFICULTY_DOTS: Record<string, number> = { BEGINNER: 1, EASY: 2, MEDIUM: 3, HARD: 4, EXPERT: 5 };
+const DIFFICULTIES = ['BEGINNER', 'EASY', 'MEDIUM', 'HARD', 'EXPERT'];
 
 /**
  * A lab: its environment, its questions as a board of tiles by category, its scenario, files and
@@ -43,7 +43,7 @@ const DIFFICULTY_DOTS: Record<string, number> = { BEGINNER: 1, EASY: 2, MEDIUM: 
 @Component({
   selector: 'app-lab-page',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, RouterOutlet, TitleCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
+  imports: [RouterLink, RouterOutlet, TitleCasePipe, LowerCasePipe, IconComponent, EmptyStateComponent, SkeletonComponent, StatusBadgeComponent,
     EnvironmentBarComponent, ScenarioCardComponent, LabLeaderboardComponent, LabMarkdownComponent, LabClockComponent,
     AnnouncementsStripComponent],
   providers: [RoomPlayStore, { provide: ACCESS_VERSION, useFactory: () => inject(RoomPlayStore).accessVersion }],
@@ -224,8 +224,15 @@ export class LabPage {
     this.section.set(section);
   }
 
-  protected dotsOf(difficulty: string | null): number[] {
-    return Array.from({ length: DIFFICULTY_DOTS[difficulty ?? ''] ?? 0 });
+  /** The difficulties on this board, easiest first, for the legend. */
+  protected get difficulties(): { value: string; label: string }[] {
+    const used = new Set(this.store.challenges().map(item => item.difficulty));
+    return DIFFICULTIES.filter(value => used.has(value)).map(value => ({ value, label: value.charAt(0) + value.slice(1).toLowerCase() }));
+  }
+
+  /** The tile's difficulty colour, a stripe down its left edge. */
+  protected diffClass(difficulty: string | null): string {
+    return difficulty && DIFFICULTIES.includes(difficulty) ? 'tile diff d-' + difficulty.toLowerCase() : 'tile';
   }
 
   /** Opens the question's popup; the address keeps it, so Back closes it again. */

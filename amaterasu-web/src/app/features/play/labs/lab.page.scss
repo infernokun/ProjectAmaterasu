@@ -247,15 +247,17 @@
   color: var(--accent);
 }
 
-.dots {
-  display: inline-flex;
-  gap: 3px;
-  flex: none;
+// Difficulty: a stripe down the tile's left edge (and the legend's swatch)
+.d-beginner { --diff: var(--info); }
+.d-easy { --diff: var(--ok); }
+.d-medium { --diff: var(--warn); }
+.d-hard { --diff: var(--bad); }
+.d-expert { --diff: var(--violet); }
 
-  i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
-}
+.tile.diff { box-shadow: inset 4px 0 0 var(--diff); padding-left: 18px; }
+.tile.diff.locked, .tile.diff.closed { box-shadow: inset 4px 0 0 color-mix(in srgb, var(--diff) 35%, transparent); }
 
-.locked .dots i, .closed .dots i { background: var(--border-2); }
+.key.diff { width: 4px; border-radius: 2px; background: var(--diff); }
 
 // Long titles from labs without a short one stay three lines
 .tile-title {

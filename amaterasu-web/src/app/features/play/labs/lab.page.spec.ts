@@ -208,9 +208,11 @@ describe('LabPage', () => {
       await showChallenges();
       expect([...el().querySelectorAll('.group-head h2')].map(h => h.textContent!.trim())).toEqual(['Postgres', 'MySQL']);
       expect(tiles()[0].querySelector('.tile-sub')!.textContent).toContain('joins');
-      expect(tiles()[0].querySelectorAll('.dots i').length).toBe(2);
+      expect(tiles()[0].classList).toContain('d-easy');
+      expect(tiles()[0].getAttribute('title')).toBe('Easy');
+      expect(tiles()[1].querySelector('.tile-note')!.textContent!.trim()).toBe('');
       expect(tiles()[0].classList).toContain('solved');
-      expect(tiles()[0].getAttribute('aria-label')).toBe('Cheapest GPU, 100 points, solved');
+      expect(tiles()[0].getAttribute('aria-label')).toBe('Cheapest GPU, easy, 100 points, solved');
       expect(tiles()[2].classList).toContain('locked');
       expect(el().querySelector('.group-head')!.textContent).toContain('1 of 1 solved');
     });

@@ -125,6 +125,9 @@
                   <span><i class="key solved"></i>Solved</span>
                   @if (o.me.teamId) {<span><i class="key mate"></i>By a teammate</span>}
                   <span><i class="key locked"></i>Not open yet</span>
+                  @for (level of difficulties; track level.value) {
+                    <span><i class="key diff" [class]="'d-' + level.value.toLowerCase()"></i>{{ level.label }}</span>
+                  }
                 </span>
               </div>
 
@@ -140,26 +143,22 @@
                       @let mate = !item.done && item.solvedByTeammates.length > 0;
                       @let locked = item.state === 'LOCKED';
                       @let after = item.requires?.length ? 'After ' + item.requires![0].title + (item.requires!.length > 1 ? ' +' + (item.requires!.length - 1) : '') : null;
-                      <button type="button" class="tile" [class.solved]="item.done" [class.mate]="mate" [class.locked]="locked" [class.after]="!!after"
+                      <button type="button" class="tile" [class]="diffClass(item.difficulty)" [class.solved]="item.done" [class.mate]="mate" [class.locked]="locked" [class.after]="!!after"
                               [class.closed]="item.state === 'EXPIRED'" (click)="pick(item.id)"
-                              [attr.aria-label]="item.title + (item.kind === 'CODE' ? ', code question' : '') + ', ' + item.points + ' points' + (item.done ? ', solved' : after ? ', ' + after : locked ? ', not open yet' : '')">
+                              [attr.title]="item.difficulty ? (item.difficulty | titlecase) : null"
+                              [attr.aria-label]="item.title + (item.kind === 'CODE' ? ', code question' : '') + (item.difficulty ? ', ' + (item.difficulty | lowercase) : '') + ', ' + item.points + ' points' + (item.done ? ', solved' : after ? ', ' + after : locked ? ', not open yet' : '')">
                         <span class="tile-top">
                           <span class="tile-sub">{{ parts.sub ?? (item.difficulty | titlecase) }}</span>
                           <span class="tile-marks">
                             @if (item.kind === 'CODE') {
                               <span class="tile-code" title="Code question">&lt;/&gt;</span>
                             }
-                            @if (item.difficulty) {
-                              <span class="dots" [title]="item.difficulty | titlecase">
-                                @for (dot of dotsOf(item.difficulty); track $index) {<i></i>}
-                              </span>
-                            }
                           </span>
                         </span>
                         <strong class="tile-title">{{ item.title }}</strong>
                         <span class="tile-foot">
                           <span class="num tile-pts">{{ item.points }}</span>
-                          <span class="muted tile-note">{{ after ? after : locked ? 'Not open yet' : item.state === 'EXPIRED' ? 'Closed' : mate ? 'by ' + item.solvedByTeammates[0] : item.solves + (item.solves === 1 ? ' solve' : ' solves') }}</span>
+                          <span class="muted tile-note">{{ after ? after : locked ? 'Not open yet' : item.state === 'EXPIRED' ? 'Closed' : mate ? 'by ' + item.solvedByTeammates[0] : '' }}</span>
                         </span>
                         @if (item.done) {
                           <span class="tile-check" aria-hidden="true"><app-icon name="check" size="sm" /></span>

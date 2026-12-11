@@ -174,6 +174,12 @@ describe('EnvironmentBarComponent', () => {
     expect(el().textContent).toContain("Red's copy");
   });
 
+  it('says the lab is waiting only once when the server sends the same note', () => {
+    render(view({ mode: 'SHARED', canControl: false, copies: [], labState: 'STOPPED', note: WAITING_NOTE }));
+    expect(el().textContent!.split(WAITING_NOTE).length - 1).toBe(1);
+    expect(el().querySelector('.server-note')).toBeNull();
+  });
+
   it("shows a player their running copy's access, still without lifecycle buttons", () => {
     render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
     expect(labels()).toEqual(['Open console', 'Details']);
