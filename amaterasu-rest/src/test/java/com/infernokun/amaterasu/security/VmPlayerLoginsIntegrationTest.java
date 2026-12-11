@@ -8,16 +8,20 @@ import com.infernokun.amaterasu.models.DockerBastion;
 import com.infernokun.amaterasu.models.DockerServiceInfo;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.User;
+import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabAccount;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.DockerConnection;
+import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.LabAccountState;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.models.enums.ServerType;
+import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.lab.LabAccountRepository;
 import com.infernokun.amaterasu.services.accounts.LabAccountService;
@@ -94,6 +98,8 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
     private RemoteServer node;
     private Team red;
     private Team blue;
+    /** Running labs whose session every player joins on getting a token. */
+    private final List<Room> running = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -130,9 +136,22 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
         return vm;
     }
 
+    /** A running lab with a copy per team using the environment. */
+    private void runs(Lab lab) {
+        running.add(roomRepository.save(Room.builder().name(unique("room")).environment(lab)
+                .environmentMode(EnvironmentMode.PER_TEAM).teamMode(TeamMode.SITE).labState(LabRunState.RUNNING).build()));
+    }
+
+    @Override
+    String token(User user) throws Exception {
+        running.forEach(room -> inSession(roomRepository.findById(room.getId()).orElseThrow(), user));
+        return super.token(user);
+    }
+
     /** windows-triage: the Linux jump box and the Windows server both take logins. */
     private LabTracker vmCopy(Team owner) {
         Lab lab = lab(LabType.VIRTUAL_MACHINE, true);
+        runs(lab);
         LabTracker tracker = tracker(lab, owner, LabStatus.ACTIVE, node);
         tracker.setVms(new ArrayList<>(List.of(vm(301, "pmg-jump", true, true, false), vm(302, "pmg-fs01", false, true, true))));
         tracker.setAccessPassword(aesUtil.encrypt(SHARED));
@@ -145,6 +164,7 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
         Lab lab = lab(LabType.MIXED, true);
         lab.setComposeContent(COMPOSE);
         lab = labRepository.save(lab);
+        runs(lab);
         RemoteServer docker = server(ServerType.DOCKER_HOST, true);
         docker.setDockerConnection(DockerConnection.AGENT);
         docker = remoteServerRepository.save(docker);
@@ -208,8 +228,10 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
     void windowsNamesStayWithinTwentyCharacters() throws Exception {
         Team longName = teamRepository.save(Team.builder().name("Analysts-" + "x".repeat(30)).build());
         LabTracker copy = vmCopy(longName);
+        User member = user(Role.MEMBER, longName);
+        token(member);
 
-        assertThat(labAccountService.ensure(copy, user(Role.MEMBER, longName)).username())
+        assertThat(labAccountService.ensure(copy, member).username())
                 .hasSizeLessThanOrEqualTo(20).startsWith("t-analysts-x");
     }
 
@@ -241,7 +263,9 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
         copy = labTrackerRepository.save(copy);
         User ana = user(Role.MEMBER, red);
 
-        call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(ana)).andExpect(status().isConflict());
+        String body = call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(ana)).andExpect(status().isConflict())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("pmg-fs01 is still starting up");
         assertThat(execs).isEmpty();
 
         copy.getVms().get(1).setReady(true);
