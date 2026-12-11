@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.services.alt;
 
+import com.infernokun.amaterasu.config.ActiveUserTokenValidator;
 import com.infernokun.amaterasu.exceptions.AuthFailedException;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.exceptions.WrongPasswordException;
@@ -12,7 +13,9 @@ import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.services.accounts.HubSyncEvent;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.security.access.AccessDeniedException;
 import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.RefreshTokenService;
 import com.infernokun.amaterasu.services.entity.UserService;
@@ -26,6 +29,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -48,8 +52,13 @@ public class AuthenticationService extends BaseService {
     private final LoginAttemptService loginAttemptService;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    @Value("${amaterasu.registration-open:true}")
+    private boolean registrationOpen = true;
 
     public boolean registerUser(RegistrationRequest request) {
+        if (!registrationOpen) {
+            throw new AccessDeniedException("Accounts here are made by staff");
+        }
         if (request == null || request.getUsername() == null || request.getPassword() == null) {
             throw new IllegalArgumentException("Username and password required");
         }
@@ -74,12 +83,12 @@ public class AuthenticationService extends BaseService {
 
     public RefreshTokenService.Tokens login(String username, String password, HttpServletRequest request) {
         String address = request.getRemoteAddr();
-        loginAttemptService.checkAllowed(username, address);
+        pause(loginAttemptService.checkAllowed(username, address));
         try {
             Authentication auth = authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(username, password));
             User user = (User) auth.getPrincipal();
-            loginAttemptService.recordSuccess(username);
+            loginAttemptService.recordSuccess(username, address);
             user.setLastSignIn(Instant.now());
             userRepository.markSignedIn(user.getId(), user.getLastSignIn());
             auditService.recordAs(user.getId(), user.getUsername(), "SIGN_IN", "USER", user.getId(),
@@ -97,6 +106,18 @@ public class AuthenticationService extends BaseService {
                     known != null ? known.getId() : null, username, known != null ? teamIdOf(known) : null,
                     "From " + address);
             throw new WrongPasswordException("Invalid username or password");
+        }
+    }
+
+    // Many failures against one account from anywhere slow its sign ins without refusing them
+    private static void pause(Duration wait) {
+        if (wait == null || wait.isZero()) {
+            return;
+        }
+        try {
+            Thread.sleep(wait);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -139,6 +160,7 @@ public class AuthenticationService extends BaseService {
         user.setRole(role);
         user.setSessionsValidAfter(Instant.now().truncatedTo(ChronoUnit.SECONDS));
         User saved = userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         auditService.record("USER_ROLE_CHANGED", "USER", saved.getId(), saved.getUsername(), teamIdOf(saved),
                 (previous == null ? "None" : previous.name()) + " to " + role.name());
         events.publishEvent(HubSyncEvent.of(saved.getId()));
@@ -180,6 +202,7 @@ public class AuthenticationService extends BaseService {
         User user = userService.findUserById(userId);
         user.setDisabled(disabled);
         User saved = disabled ? invalidateSessions(user) : userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         auditService.record(disabled ? "USER_DISABLED" : "USER_ENABLED", "USER", saved.getId(),
                 saved.getUsername(), teamIdOf(saved), null);
         events.publishEvent(PlayerAccessChangedEvent.of(saved.getId()));
@@ -223,6 +246,7 @@ public class AuthenticationService extends BaseService {
     private RefreshTokenService.Tokens refreshAccessOnly(User user) {
         user.setSessionsValidAfter(Instant.now().truncatedTo(ChronoUnit.SECONDS));
         User saved = userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         return new RefreshTokenService.Tokens(refreshTokenService.generateAccessToken(saved), null, saved);
     }
 
@@ -234,6 +258,7 @@ public class AuthenticationService extends BaseService {
     private User invalidateSessions(User user) {
         user.setSessionsValidAfter(Instant.now().truncatedTo(ChronoUnit.SECONDS));
         User saved = userRepository.save(user);
+        ActiveUserTokenValidator.evict(saved.getId());
         refreshTokenService.revokeAllUserSessions(user.getId(), "Password changed or account disabled");
         return saved;
     }

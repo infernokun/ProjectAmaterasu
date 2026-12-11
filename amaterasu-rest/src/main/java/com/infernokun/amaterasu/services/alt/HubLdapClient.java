@@ -74,6 +74,11 @@ public class HubLdapClient {
         public boolean emailTaken() {
             return getMessage() != null && getMessage().contains("lowercase_email");
         }
+
+        /** lldap did not answer at all (down, restarting, timed out), as opposed to refusing a change. */
+        public boolean unreachable() {
+            return getMessage() != null && getMessage().startsWith("Could not reach");
+        }
     }
 
     @Autowired

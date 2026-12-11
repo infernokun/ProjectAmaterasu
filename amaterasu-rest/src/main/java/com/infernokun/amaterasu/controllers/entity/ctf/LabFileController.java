@@ -2,7 +2,7 @@ package com.infernokun.amaterasu.controllers.entity.ctf;
 
 import com.infernokun.amaterasu.components.CurrentUser;
 import com.infernokun.amaterasu.models.ApiResponse;
-import com.infernokun.amaterasu.models.entities.ctf.LabFile;
+import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.LabFileView;
 import com.infernokun.amaterasu.services.entity.AuditService;
@@ -17,6 +17,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import jakarta.servlet.http.HttpServletResponse;
+
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
@@ -37,8 +40,8 @@ public class LabFileController {
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<LabFileView>>> list(@PathVariable String roomId) {
-        currentUser.requireCanSee(roomService.findByRoomId(roomId));
-        return buildSuccessResponse("Lab files", labFileService.list(roomId), HttpStatus.OK);
+        Room room = currentUser.requireCanSee(roomService.findByRoomId(roomId));
+        return buildSuccessResponse("Lab files", labFileService.visible(room, currentUser.id()), HttpStatus.OK);
     }
 
     /** Uploads a file, or replaces the one with the same name. {@code name} defaults to the file's own. */
@@ -53,18 +56,23 @@ public class LabFileController {
         return buildSuccessResponse("Uploaded " + saved.name(), saved, HttpStatus.CREATED);
     }
 
+    /** Streams a file the caller may see; a file of a question not yet open to them is not found. */
     @GetMapping("/{fileId}")
-    public ResponseEntity<byte[]> download(@PathVariable String roomId, @PathVariable String fileId) {
-        currentUser.requireCanSee(roomService.findByRoomId(roomId));
-        LabFile file = labFileService.download(roomId, fileId);
-        String base = file.getName().substring(file.getName().lastIndexOf('/') + 1);
-        return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                        .filename(base, StandardCharsets.UTF_8).build().toString())
-                .header("X-Content-Type-Options", "nosniff")
-                .contentLength(file.getData().length)
-                .body(file.getData());
+    public void download(@PathVariable String roomId, @PathVariable String fileId, HttpServletResponse response)
+            throws IOException {
+        Room room = currentUser.requireCanSee(roomService.findByRoomId(roomId));
+        LabFileView file = labFileService.visible(room, currentUser.id()).stream()
+                .filter(candidate -> candidate.id().equals(fileId))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("File not found in this lab"));
+        String base = file.name().substring(file.name().lastIndexOf('/') + 1);
+        response.setStatus(HttpStatus.OK.value());
+        response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                .filename(base, StandardCharsets.UTF_8).build().toString());
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setContentLengthLong(file.size());
+        labFileService.write(file.id(), file.size(), response.getOutputStream());
     }
 
     @DeleteMapping("/{fileId}")

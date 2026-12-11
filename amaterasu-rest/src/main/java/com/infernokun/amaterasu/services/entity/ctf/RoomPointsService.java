@@ -25,7 +25,9 @@ import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -60,6 +62,7 @@ public class RoomPointsService {
     private final CurrentUser currentUser;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    private final PlatformTransactionManager transactionManager;
 
     /** A whole number from -MAX_AWARD to MAX_AWARD, not 0. */
     public static int requireAward(Integer points) {
@@ -300,27 +303,27 @@ public class RoomPointsService {
 
     /**
      * Takes back everyone's progress in the lab: every answer, attempt and hint goes, each player's points go back to
-     * 0 (in their points history, with the reason), and so do the team awards. Seats and sessions stay.
+     * 0 (in their points history, with the reason), and so do the team awards. Seats and sessions stay. Each seat is
+     * reset in its own transaction, tried again once if the player answered at that moment, so one busy player
+     * does not undo everyone's reset.
      */
-    @Transactional
     public ResetAll resetAll(Room room, String reason) {
-        List<RoomUser> seats = roomUserService.findByRoomId(room.getId());
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        List<String> seatIds = roomUserService.findByRoomId(room.getId()).stream().map(RoomUser::getId).toList();
         int removed = 0;
         int players = 0;
-        for (RoomUser seat : seats) {
-            List<CTFEntityAnswer> answers = answerRepository.findByRoomUserId(seat.getId());
-            int points = value(seat.getPoints());
-            if (answers.isEmpty() && points == 0) {
-                continue;
+        for (String seatId : seatIds) {
+            Integer answers = RetryOnConflict.once(() -> transaction.execute(status -> resetSeat(seatId, reason)));
+            if (answers != null) {
+                removed += answers;
+                players++;
             }
-            answerRepository.deleteAll(answers);
-            removed += answers.size();
-            change(seat, -points, "Progress reset for everyone: " + reason, RESET);
-            roomUserService.save(seat);
-            players++;
         }
-        List<TeamPointsAward> awards = teamAwards.findByRoomId(room.getId());
-        teamAwards.deleteAll(awards);
+        List<TeamPointsAward> awards = transaction.execute(status -> {
+            List<TeamPointsAward> found = teamAwards.findByRoomId(room.getId());
+            teamAwards.deleteAll(found);
+            return found;
+        });
         auditService.record("LAB_PROGRESS_RESET", "ROOM", room.getId(), room.getName(), null,
                 players + (players == 1 ? " player, " : " players, ") + removed + (removed == 1 ? " answer, " : " answers, ")
                         + awards.size() + (awards.size() == 1 ? " team award" : " team awards") + ": " + reason);
@@ -331,6 +334,23 @@ public class RoomPointsService {
     private static int hintCost(CTFEntityAnswer answer) {
         return answer.getHintUsages() == null ? 0 : answer.getHintUsages().stream().filter(Objects::nonNull)
                 .mapToInt(usage -> value(usage.getPointsDeducted())).sum();
+    }
+
+    /** Resets one seat; the answer records removed, or null when there was nothing to reset. */
+    private Integer resetSeat(String seatId, String reason) {
+        RoomUser seat = roomUserService.findById(seatId).orElse(null);
+        if (seat == null) {
+            return null;
+        }
+        List<CTFEntityAnswer> answers = answerRepository.findByRoomUserId(seat.getId());
+        int points = value(seat.getPoints());
+        if (answers.isEmpty() && points == 0) {
+            return null;
+        }
+        answerRepository.deleteAll(answers);
+        change(seat, -points, "Progress reset for everyone: " + reason, RESET);
+        roomUserService.save(seat);
+        return answers.size();
     }
 
     private void change(RoomUser roomUser, int points, String reason, String kind) {

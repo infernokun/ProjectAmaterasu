@@ -13,6 +13,7 @@ import com.infernokun.amaterasu.services.entity.ctf.*;
 import com.infernokun.amaterasu.services.entity.UserService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import com.infernokun.amaterasu.services.entity.ctf.RetryOnConflict;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.modelmapper.ModelMapper;
@@ -169,7 +170,7 @@ public class CTFAnswerController {
 
         final String userId = SecurityContextHolder.getContext().getAuthentication().getName();
 
-        CTFEntityAnswerResponse response = flagService.submit(userId, ctfEntityAnswerRequest);
+        CTFEntityAnswerResponse response = RetryOnConflict.once(() -> flagService.submit(userId, ctfEntityAnswerRequest));
 
         String message = Boolean.TRUE.equals(ctfEntityAnswerRequest.getCorrect()) ? "Correct answer!" : "Incorrect answer";
         return buildSuccessResponse(message, response, HttpStatus.OK);

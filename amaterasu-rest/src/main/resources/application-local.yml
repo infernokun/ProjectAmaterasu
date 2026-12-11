@@ -25,10 +25,16 @@ spring:
     url: jdbc:postgresql://${DB_IP:localhost}:${DB_PORT:5432}/${DB_NAME:amaterasu}
     username: ${DB_USER:amaterasu}
     password: ${DB_PASS:amaterasu}
+    # Above the default 10, so a burst of requests does not queue for connections
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:30}
   jpa:
     hibernate:
       ddl-auto: update 
     open-in-view: false
+    properties:
+      # Loads associations of many rows in batches instead of one query each
+      hibernate.default_batch_fetch_size: 50
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -69,6 +75,8 @@ amaterasu:
     check-memory: ${PLACEMENT_CHECK_MEMORY:true}
     # MB a Compose service without a memory limit counts for, per copy
     docker-service-default-mb: ${PLACEMENT_DOCKER_SERVICE_DEFAULT_MB:256}
+  # false: only staff create accounts; the sign in dialog hides Create one
+  registration-open: ${REGISTRATION_OPEN:true}
   # An lldap directory kept in step with accounts (ops/event/README.md); off unless HUB_LDAP_SYNC is true
   hub-ldap:
     sync: ${HUB_LDAP_SYNC:false}

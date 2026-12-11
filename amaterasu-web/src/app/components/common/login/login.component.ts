@@ -9,6 +9,7 @@ import { User } from '../../../models/user.model';
 import { AuthService } from '../../../services/auth.service';
 import { LoginService } from '../../../services/login.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
+import { registrationOpen } from './registration-open';
 
 export interface LoginDialogData {
   username?: string;
@@ -46,6 +47,7 @@ export class LoginComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly showPassword = signal(false);
+  protected readonly registrationOpen = registrationOpen();
 
   protected submit(): void {
     this.form.markAllAsTouched();

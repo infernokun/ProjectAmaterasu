@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.services.notification;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.services.entity.AuditRecordedEvent;
+import com.infernokun.amaterasu.services.entity.SideWrites;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +27,7 @@ public class NotificationEvents {
     private static final Set<LabStatus> BROKEN = Set.of(LabStatus.DEGRADED, LabStatus.ACTIVE_FAILED, LabStatus.FAILED_ACTIVE);
 
     private final NotificationRules rules;
+    private final SideWrites sideWrites;
 
     private final Map<String, LabStatus> trackerStatus = new ConcurrentHashMap<>();
     private final Map<String, LabStatus> serverStatus = new ConcurrentHashMap<>();
@@ -34,11 +36,8 @@ public class NotificationEvents {
 
     @TransactionalEventListener(fallbackExecution = true)
     public void onAudit(AuditRecordedEvent recorded) {
-        try {
-            rules.onAudit(recorded.event());
-        } catch (RuntimeException e) {
-            log.warn("Could not notify about audit event {}", recorded.event().getAction(), e);
-        }
+        // After the action committed, on the side pool: this thread may still hold the action's connection
+        sideWrites.submit("notify about audit event " + recorded.event().getAction(), () -> rules.onAudit(recorded.event()));
     }
 
     /** Lab action failures come through the audit log; this catches labs that break on their own. */
@@ -55,11 +54,8 @@ public class NotificationEvents {
         LabStatus status = tracker.getLabStatus();
         LabStatus previous = status == null ? trackerStatus.remove(tracker.getId()) : trackerStatus.put(tracker.getId(), status);
         if (status != null && BROKEN.contains(status) && status != previous) {
-            try {
-                rules.onLabDegraded(tracker);
-            } catch (RuntimeException e) {
-                log.warn("Could not notify about lab tracker {}", tracker.getId(), e);
-            }
+            // Runs after the change committed; off this thread, which may still hold the change's connection
+            sideWrites.submit("notify about lab tracker " + tracker.getId(), () -> rules.onLabDegraded(tracker));
         }
     }
 

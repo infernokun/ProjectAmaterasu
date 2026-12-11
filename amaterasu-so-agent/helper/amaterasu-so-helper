@@ -12,9 +12,13 @@
     amaterasu-so-helper health                      JSON: Security Onion version and Elasticsearch health
 
 so-import-* name an import after the file's MD5, so a dataset always gets the same import ids and unload finds
-them without the state file. ndjson records are tagged import.id=amaterasu-NAME; the data streams they go to get
-that field mapped first, since some (Elastic Defend's) don't map fields they don't know. A load writes its state file
-first, marked partial, so a load that dies halfway is still found and cleaned up.
+them without the state file. ndjson records are tagged import.id=amaterasu-NAME and may only go to logs-* data
+streams; those get that field mapped first, since some (Elastic Defend's) don't map fields they don't know. A load
+writes its state file first, marked partial, and so does an unload; a load that fails or dies halfway, or an unload
+that does not finish, keeps it so the next load or unload clears what is left (and what arrives later).
+
+so-elasticsearch-query exits 0 whatever Elasticsearch answers, so every answer is checked: an error, an HTTP status
+of 400 or more, or an answer without the expected fields fails the command.
 
 Kibana objects are an extra: a load whose import fails still loads the records and says why in its result."""
 import fcntl
@@ -23,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -42,20 +47,32 @@ NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 MEMBER = re.compile(r"^(\./)?(pcap/[\w.-]+\.pcap|evtx/[\w.-]+\.evtx|ndjson/[\w.-]+\.ndjson|kibana/[\w.-]+\.ndjson)$")
 KINDS = ("pcap", "evtx", "ndjson")
 MEMBERS = (*KINDS, "kibana")
+INDEX = re.compile(r"^logs-[a-z0-9._-]+$")
+WORKDIR = re.compile(r"^amaterasu-[a-z0-9_]{8}$")
 TAG = {"properties": {"import": {"properties": {"id": {"type": "keyword"}}},
                       "event": {"properties": {"imported": {"type": "boolean"}}}}}
 # Zeek and Suricata logs reach Elasticsearch a minute or more after so-import-pcap returns, in bursts with quiet
-# gaps. A load waits for the count a full load of this dataset reached before (kept in its meta file and raised
-# whenever a count finds more), or the first time for a minute without change; an unload deletes until nothing
-# more arrives
+# gaps. A load waits for the count the last full load of this dataset reached (kept in its meta file, and raised by
+# a count soon after a load that finds more), or the first time for a minute without change; an unload deletes until
+# a minute passes with nothing more arriving
 SETTLE = float(os.environ.get("AMATERASU_SO_SETTLE", "10"))
-QUIET, LIMIT = 6, 900
+LIMIT = float(os.environ.get("AMATERASU_SO_LIMIT", "900"))
+QUIET = 6
+LEARN_FOR = 1800
 
 
 class Failed(Exception):
     def __init__(self, message, code="failed"):
         super().__init__(message)
         self.code = code
+
+
+class Stopped(BaseException):
+    """SIGTERM (the agent's timeout, or the agent stopping): no clean-up that takes time, the state file stays."""
+
+
+def stop(signum, frame):
+    raise Stopped(f"Stopped by signal {signum}")
 
 
 def run(cmd, **kw):
@@ -66,7 +83,9 @@ def run(cmd, **kw):
     return result.stdout
 
 
-def es(path, body=None, data_file=None, method=None):
+def es(path, body=None, data_file=None, method=None, need=None, ok=()):
+    """Elasticsearch's answer, checked: an error answer raises Failed unless its type is in ok (then it is returned),
+    and so does an answer without the field need."""
     cmd = ["so-elasticsearch-query", path]
     if method:
         cmd += ["-X", method]
@@ -74,11 +93,27 @@ def es(path, body=None, data_file=None, method=None):
         cmd += ["-d", json.dumps(body)]
     if data_file:
         cmd += ["--data-binary", "@" + str(data_file)]
-    out = run(cmd)
+    out = run(cmd + ["-w", "\n%{http_code}"])
+    text, _, code = out.rpartition("\n")
+    if not code.strip().isdigit():
+        text, code = out, ""
+    status = int(code) if code.strip().isdigit() else 0
     try:
-        return json.loads(out) if out.strip() else {}
+        data = json.loads(text) if text.strip() else {}
     except ValueError:
-        raise Failed(f"Elasticsearch answered {path} with: {out.strip()[:200]}")
+        raise Failed(f"Elasticsearch answered {path} with HTTP {status or '?'}: {text.strip()[:200]}")
+    error = data.get("error") if isinstance(data, dict) else None
+    if not error and isinstance(data, dict) and isinstance(data.get("status"), int) and data["status"] >= 400:
+        error = f"status {data['status']}"
+    if error or status >= 400:
+        kind = error.get("type") if isinstance(error, dict) else None
+        if kind in ok:
+            return data
+        reason = (error.get("reason") or kind) if isinstance(error, dict) else error
+        raise Failed(f"Elasticsearch refused {path} (HTTP {status or '?'}): {str(reason or text.strip())[:300]}")
+    if need and (not isinstance(data, dict) or need not in data):
+        raise Failed(f"Elasticsearch answered {path} without {need} (HTTP {status or '?'}): {text.strip()[:200]}")
+    return data
 
 
 def digest(path, kind):
@@ -125,6 +160,26 @@ def ids_for(name, files):
     return [digest(p, "md5") for p in files["pcap"] + files["evtx"]] + ([f"amaterasu-{name}"] if files["ndjson"] else [])
 
 
+def check_actions(lines, where):
+    """Every bulk action goes to a logs-* data stream, with no pipeline of its own."""
+    for line in lines:
+        if isinstance(line, bytes):
+            line = line.decode("utf-8", "replace")
+        if '"create"' not in line:
+            continue
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            raise Failed(f"{where}: a line is not JSON", "invalid_dataset")
+        if not isinstance(doc, dict) or "create" not in doc:
+            continue
+        action = doc["create"]
+        index = action.get("_index") if isinstance(action, dict) else None
+        if not isinstance(index, str) or not INDEX.match(index) or "pipeline" in action:
+            raise Failed(f"{where}: records may only be created in logs-* data streams, without a pipeline "
+                         f"(found {json.dumps(action)[:120]})", "invalid_dataset")
+
+
 def stage(name):
     DATASETS.mkdir(parents=True, exist_ok=True)
     if (read_json(state_of(name)) or {}).get("ids"):
@@ -143,7 +198,10 @@ def stage(name):
                     if not match:
                         raise Failed(f"Unexpected member {m.name!r}: a dataset holds only pcap/*.pcap, evtx/*.evtx, "
                                      "ndjson/*.ndjson and kibana/*.ndjson", "invalid_dataset")
-                    counts[match.group(2).split("/")[0]] += 1
+                    kind = match.group(2).split("/")[0]
+                    counts[kind] += 1
+                    if kind == "ndjson":
+                        check_actions(t.extractfile(m), m.name)
         except tarfile.TarError as e:
             raise Failed(f"Not a tar file: {e}", "invalid_dataset")
         if not any(counts[k] for k in KINDS):
@@ -167,12 +225,13 @@ def remove(name):
 
 
 def records(ids):
-    return es("logs-*/_count", {"query": {"terms": {"import.id": ids}}}).get("count", 0)
+    return es("logs-*/_count", {"query": {"terms": {"import.id": ids}}}, need="count")["count"]
 
 
 def settle(ids, target=None):
-    """The record count once it reaches target, or without one once it has held still for QUIET checks."""
-    last, same, end = -1, 0, time.time() + LIMIT
+    """The record count once it reaches target, or without one once it has held still above zero for QUIET checks;
+    when LIMIT runs out first, the count then."""
+    last, same, end = 0, 0, time.time() + LIMIT
     while time.time() < end:
         now = records(ids)
         if target and now >= target:
@@ -189,38 +248,47 @@ def meta_of(name):
     return DATASETS / f"{name}.meta.json"
 
 
-def learn(name, count):
-    """Raises the dataset's full-load count when more records are seen than it knew."""
+def learn(name, count, raise_only=True):
+    """Records the dataset's full-load count: set by a load as it ends, raised by a count soon after."""
     meta = read_json(meta_of(name))
     if meta is None and tar_of(name).exists():
         meta = {"size": tar_of(name).stat().st_size, "stagedAt": tar_of(name).stat().st_mtime}
-    if meta is not None and count > (meta.get("records") or 0):
+    if meta is not None and count > 0 and (count > (meta.get("records") or 0) or not raise_only):
         meta["records"] = count
         write_json(meta_of(name), meta)
 
 
 def purge(ids):
-    """Deletes until two checks in a row find nothing, so records still on their way are caught too."""
-    deleted, files, clear, end = 0, 0, 0, time.time() + LIMIT
-    while clear < 2 and time.time() < end:
-        d, f = purge_once(ids)
-        deleted, files = deleted + d, files + f
+    """Deletes until QUIET checks in a row find nothing, the minute a load waits too, so records still on their way
+    are caught. Fails when they keep coming past LIMIT."""
+    deleted, files, clear, left, end = 0, 0, 0, True, time.time() + LIMIT
+    while clear < QUIET:
+        if time.time() > end:
+            raise Failed(f"Records kept arriving for {int(LIMIT)}s of deleting ({deleted} deleted); try the unload again")
+        if left:
+            d, f = purge_once(ids)
+            deleted, files = deleted + d, files + f
         time.sleep(SETTLE)
-        clear = clear + 1 if records(ids) == 0 else 0
+        left = records(ids) > 0
+        clear = 0 if left else clear + 1
     return deleted, files
 
 
 def purge_once(ids):
     query = {"terms": {"import.id": ids}}
     carved = es("logs-*/_search", {"size": 10000, "_source": ["file.extracted.filename"],
-                                   "query": {"bool": {"filter": [query, {"exists": {"field": "file.extracted.filename"}}]}}})
+                                   "query": {"bool": {"filter": [query, {"exists": {"field": "file.extracted.filename"}}]}}},
+                need="hits")
     files = 0
     for h in carved.get("hits", {}).get("hits", []):
         f = Path(str(h["_source"]["file"]["extracted"]["filename"]))
         if f.is_absolute() and f.resolve().is_relative_to(CARVED.resolve()) and f.exists():
             f.unlink()
             files += 1
-    deleted = es("logs-*/_delete_by_query?refresh=true&conflicts=proceed&slices=auto", {"query": query}).get("deleted", 0)
+    answer = es("logs-*/_delete_by_query?refresh=true&conflicts=proceed&slices=auto", {"query": query}, need="deleted")
+    if answer.get("failures") or answer.get("timed_out"):
+        raise Failed(f"Elasticsearch did not delete every record: {json.dumps(answer.get('failures') or 'timed out')[:300]}")
+    deleted = answer["deleted"]
     for i in ids:
         if re.fullmatch(r"[0-9a-f]{32}", i):
             shutil.rmtree(IMPORTS / i, ignore_errors=True)
@@ -240,8 +308,11 @@ def tag_mapping(ndjson_files):
                     if index:
                         targets.add(index)
     for index in sorted(targets):
-        es(f"_data_stream/{index}", method="PUT")          # "already exists" or "not a data stream" are both fine
-        es(f"{index}/_mapping", TAG, method="PUT")          # a plain index the bulk creates maps the tag itself
+        # "already exists" or "no template makes it one" are both fine
+        es(f"_data_stream/{index}", method="PUT",
+           ok=("resource_already_exists_exception", "illegal_argument_exception", "invalid_index_name_exception"))
+        # a plain index the bulk creates maps the tag itself
+        es(f"{index}/_mapping", TAG, method="PUT", ok=("index_not_found_exception",))
 
 
 def kibana(method, path, body=None, upload=None):
@@ -305,18 +376,30 @@ def kibana_unload(name):
     return {"space": name, "error": f"Kibana answered {status} {out.get('message', '')}".strip()}
 
 
+def clean_work():
+    """Work directories a helper killed mid-load left behind; changes hold the lock, so none is in use."""
+    for d in WORK.glob("amaterasu-*"):
+        if d.is_dir() and not d.is_symlink() and WORKDIR.match(d.name):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def load(name):
     state = read_json(state_of(name))
     if state and not state.get("partial"):
         return {"loaded": True, "already": True, "loadedAt": state.get("loadedAt")}
+    clean_work()
     if state:
-        purge(state["ids"])                                     # what a load that died halfway left behind
+        purge(state["ids"])                                     # what a failed or unfinished load or unload left
     start = time.time()
     WORK.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=WORK, prefix="amaterasu-") as d:
         files = unpack(name, Path(d))
+        for nd in files["ndjson"]:
+            with nd.open() as f:
+                check_actions(f, nd.name)                       # staged by an older helper
         ids = ids_for(name, files)
         write_json(state_of(name), {"ids": ids, "partial": True, "startedAt": start})
+        target = (read_json(meta_of(name)) or {}).get("records")
         try:
             if files["pcap"]:
                 run(["so-import-pcap", *map(str, files["pcap"])])
@@ -326,6 +409,7 @@ def load(name):
                 tag_mapping(files["ndjson"])
             for nd in files["ndjson"]:                          # recorded host and agent data, tagged with the lab
                 tagged = Path(d) / (nd.name + ".tagged")
+                sent = 0
                 with nd.open() as src, tagged.open("w") as dst:
                     for line in src:
                         if not line.strip():
@@ -334,28 +418,40 @@ def load(name):
                         if "create" not in doc:
                             doc.setdefault("import", {})["id"] = f"amaterasu-{name}"
                             doc.setdefault("event", {})["imported"] = True
+                            sent += 1
                         dst.write(json.dumps(doc) + "\n")
-                r = es("_bulk?pipeline=_none&refresh=true", data_file=tagged)
+                r = es("_bulk?pipeline=_none&refresh=true", data_file=tagged, need="items")
                 if r.get("errors"):
                     bad = [i for i in r["items"] if "error" in next(iter(i.values()))]
-                    raise Failed(f"{nd.name}: Elasticsearch refused {len(bad)} records, e.g. {json.dumps(bad[0])[:300]}")
-        except Exception:
-            purge(ids)
-            state_of(name).unlink(missing_ok=True)
+                    raise Failed(f"{nd.name}: Elasticsearch refused {len(bad)} records, e.g. {json.dumps(bad[:1])[:300]}")
+                if len(r["items"]) != sent:
+                    raise Failed(f"{nd.name}: Elasticsearch took {len(r['items'])} of {sent} records")
+            count = settle(ids, target)
+            if count == 0:
+                raise Failed(f"No records reached Elasticsearch in {int(LIMIT)}s; check that Zeek and Suricata run")
+        except Exception as e:
+            # The state file stays partial: the next load or unload deletes what arrives after this
+            try:
+                purge(ids)
+            except Failed as again:
+                raise Failed(f"{e}; clearing it failed too: {again}", getattr(e, "code", "failed"))
             raise
-        count = settle(ids, (read_json(meta_of(name)) or {}).get("records"))
         space = kibana_load(name, files["kibana"]) if files["kibana"] else None
-    learn(name, count)
+    short = target if target and count < target else None
+    learn(name, count, raise_only=False)
     done = time.time()
-    write_json(state_of(name), {"ids": ids, "loadedAt": done, "records": count, "kibana": space})
-    return {"loaded": True, "seconds": round(done - start), "records": count,
+    write_json(state_of(name), {"ids": ids, "loadedAt": done, "records": count, "kibana": space, "shortOf": short})
+    return {"loaded": True, "seconds": round(done - start), "records": count, "shortOf": short,
             "files": {k: len(v) for k, v in files.items()}, "kibana": space}
 
 
 def unload(name):
+    clean_work()
     state = read_json(state_of(name))
     if state:
         ids = state["ids"]
+        if not state.get("partial"):
+            write_json(state_of(name), {**state, "partial": True})  # an unload that fails leaves it to clear
     elif tar_of(name).exists():
         with tempfile.TemporaryDirectory(dir=WORK, prefix="amaterasu-") as d:
             ids = ids_for(name, unpack(name, Path(d)))
@@ -373,8 +469,8 @@ def count(name):
     if not state:
         return {"records": 0}
     count = records(state["ids"])
-    if not state.get("partial"):
-        learn(name, count)
+    if not state.get("partial") and time.time() - (state.get("loadedAt") or 0) < LEARN_FOR:
+        learn(name, count)                                      # what came in after the load stopped waiting
     return {"records": count, "expected": state.get("records")}
 
 
@@ -388,7 +484,8 @@ def status():
         state = read_json(state_of(name)) or {}
         out.append({"name": name, "staged": meta, "loaded": bool(state) and not state.get("partial"),
                     "partial": bool(state.get("partial")), "loadedAt": state.get("loadedAt"),
-                    "records": (meta or {}).get("records") or state.get("records"), "kibana": state.get("kibana")})
+                    "records": (meta or {}).get("records") or state.get("records"), "kibana": state.get("kibana"),
+                    "shortOf": state.get("shortOf") if not state.get("partial") else None})
     return {"datasets": out}
 
 
@@ -399,7 +496,7 @@ def health():
     except OSError:
         pass
     try:
-        cluster = es("_cluster/health")
+        cluster = es("_cluster/health", need="status")
         elastic = {"ok": cluster.get("status") in ("green", "yellow"), "status": cluster.get("status")}
     except Failed as e:
         elastic = {"ok": False, "error": str(e)}
@@ -420,6 +517,8 @@ def main(args):
     if args[0] == "count":
         return count(args[1])
     BASE.mkdir(parents=True, exist_ok=True)
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, stop)
     with open(BASE / ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return CHANGES[args[0]](args[1])
@@ -430,6 +529,9 @@ if __name__ == "__main__":
         print(json.dumps(main(sys.argv[1:])))
     except Failed as e:
         print(json.dumps({"error": str(e), "code": e.code}))
+        sys.exit(1)
+    except Stopped as e:
+        print(json.dumps({"error": str(e), "code": "failed"}))
         sys.exit(1)
     except Exception as e:
         print(json.dumps({"error": f"{type(e).__name__}: {e}", "code": "failed"}))

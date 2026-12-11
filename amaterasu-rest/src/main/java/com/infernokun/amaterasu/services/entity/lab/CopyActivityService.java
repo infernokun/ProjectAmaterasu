@@ -4,6 +4,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
+import com.infernokun.amaterasu.services.entity.SideWrites;
 import com.infernokun.amaterasu.websocket.AnswerSubmittedEvent;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
 import org.slf4j.Logger;
@@ -38,6 +39,7 @@ public class CopyActivityService {
     private final LabEnvironmentService labEnvironmentService;
     private final ApplicationEventPublisher events;
     private final TransactionTemplate ownTransaction;
+    private final SideWrites sideWrites;
     private final Clock clock;
     private final Map<String, Instant> seen = new ConcurrentHashMap<>();
     private final Map<String, Instant> written = new ConcurrentHashMap<>();
@@ -45,20 +47,23 @@ public class CopyActivityService {
     @Autowired
     public CopyActivityService(LabTrackerRepository labTrackerRepository, RoomRepository roomRepository,
                                UserRepository userRepository, LabEnvironmentService labEnvironmentService,
-                               ApplicationEventPublisher events, PlatformTransactionManager transactionManager) {
+                               ApplicationEventPublisher events, PlatformTransactionManager transactionManager,
+                               SideWrites sideWrites) {
         this(labTrackerRepository, roomRepository, userRepository, labEnvironmentService, events,
-                requiresNew(transactionManager), Clock.systemUTC());
+                requiresNew(transactionManager), sideWrites, Clock.systemUTC());
     }
 
     CopyActivityService(LabTrackerRepository labTrackerRepository, RoomRepository roomRepository,
                         UserRepository userRepository, LabEnvironmentService labEnvironmentService,
-                        ApplicationEventPublisher events, TransactionTemplate ownTransaction, Clock clock) {
+                        ApplicationEventPublisher events, TransactionTemplate ownTransaction, SideWrites sideWrites,
+                        Clock clock) {
         this.labTrackerRepository = labTrackerRepository;
         this.roomRepository = roomRepository;
         this.userRepository = userRepository;
         this.labEnvironmentService = labEnvironmentService;
         this.events = events;
         this.ownTransaction = ownTransaction;
+        this.sideWrites = sideWrites;
         this.clock = clock;
     }
 
@@ -105,18 +110,23 @@ public class CopyActivityService {
         return stored;
     }
 
-    /** An answer counts for the copy the player works in for that lab. */
+    /**
+     * An answer counts for the copy the player works in for that lab. Looked up off the request thread, so
+     * answering needs one connection only.
+     */
     @EventListener
     public void onAnswer(AnswerSubmittedEvent event) {
-        try {
-            String trackerId = ownTransaction.execute(status -> roomRepository.findById(event.roomId())
-                    .flatMap(room -> userRepository.findById(event.userId())
-                            .flatMap(user -> labEnvironmentService.copyFor(room, user)))
-                    .map(LabTracker::getId)
-                    .orElse(null));
-            touch(trackerId);
-        } catch (RuntimeException e) {
-            LOGGER.debug("Could not find the copy for an answer in {}: {}", event.roomId(), e.getMessage());
-        }
+        sideWrites.submit("record activity for an answer in " + event.roomId(), () -> {
+            try {
+                String trackerId = ownTransaction.execute(status -> roomRepository.findById(event.roomId())
+                        .flatMap(room -> userRepository.findById(event.userId())
+                                .flatMap(user -> labEnvironmentService.copyFor(room, user)))
+                        .map(LabTracker::getId)
+                        .orElse(null));
+                touch(trackerId);
+            } catch (RuntimeException e) {
+                LOGGER.debug("Could not find the copy for an answer in {}: {}", event.roomId(), e.getMessage());
+            }
+        });
     }
 }

@@ -318,6 +318,7 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
         // Someone joining does not change it
         User cy = user(Role.MEMBER, null);
         move(cy, red);
+        inSession(room, cy);
         assertThat(access(redCopy, cy).get("password").asText()).isEqualTo(after.get("password").asText());
     }
 

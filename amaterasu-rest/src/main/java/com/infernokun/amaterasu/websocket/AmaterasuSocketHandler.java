@@ -24,27 +24,48 @@ import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
-import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Queue;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
+/**
+ * Pushes changes to open browsers. The thread that published a change only builds the message: choosing who gets
+ * it (which reads users) runs on one dispatch thread, and each socket is written by a small pool from its own queue,
+ * in order, so a stalled browser delays nobody else and a failing socket is dropped without stopping the rest.
+ */
 @Slf4j
 public class AmaterasuSocketHandler extends TextWebSocketHandler {
     static final String USER_ID = "amaterasu.userId";
     private static final int SEND_TIME_LIMIT_MS = 10_000;
     private static final int SEND_BUFFER_LIMIT_BYTES = 512 * 1024;
+    /** Messages waiting for one socket before it counts as gone. */
+    static final int MAX_QUEUED = 200;
+    private static final int DISPATCH_QUEUE = 10_000;
+    private static final int SENDERS = 16;
 
-    private final List<WebSocketSession> currentSessions = new CopyOnWriteArrayList<>();
+    private final List<Outbox> currentSessions = new CopyOnWriteArrayList<>();
     private final ObjectMapper objectMapper;
     private final UserRepository userRepository;
     private final LabActionGuard labActionGuard;
     /** Whether a user works in a team or solo copy; the app resolves it through each lab's teams. */
     private final BiPredicate<User, LabTracker> worksIn;
+    private final Executor dispatcher;
+    private final Executor senders;
 
     public AmaterasuSocketHandler(ObjectMapper objectMapper, UserRepository userRepository) {
         this(objectMapper, userRepository, new LabActionGuard(), AmaterasuSocketHandler::onSiteTeam);
@@ -52,11 +73,91 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
 
     public AmaterasuSocketHandler(ObjectMapper objectMapper, UserRepository userRepository, LabActionGuard labActionGuard,
                                   BiPredicate<User, LabTracker> worksIn) {
+        this(objectMapper, userRepository, labActionGuard, worksIn,
+                pool("socket-dispatch", 1, new ArrayBlockingQueue<>(DISPATCH_QUEUE)),
+                pool("socket-send", SENDERS, new LinkedBlockingQueue<>()));
+    }
+
+    AmaterasuSocketHandler(ObjectMapper objectMapper, UserRepository userRepository, LabActionGuard labActionGuard,
+                           BiPredicate<User, LabTracker> worksIn, Executor dispatcher, Executor senders) {
         // The app's mapper adds type info for the Redis cache; browsers need plain JSON, with lists as arrays
         this.objectMapper = objectMapper.copy().deactivateDefaultTyping();
         this.userRepository = userRepository;
         this.labActionGuard = labActionGuard;
         this.worksIn = worksIn;
+        this.dispatcher = dispatcher;
+        this.senders = senders;
+    }
+
+    private static Executor pool(String name, int threads, java.util.concurrent.BlockingQueue<Runnable> queue) {
+        AtomicInteger count = new AtomicInteger();
+        return new ThreadPoolExecutor(threads, threads, 0, TimeUnit.MILLISECONDS, queue, runnable -> {
+            Thread thread = new Thread(runnable, name + "-" + count.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    /** One socket's messages, written in order by one sender at a time. */
+    private final class Outbox {
+        final WebSocketSession session;
+        final Queue<String> queue = new ConcurrentLinkedQueue<>();
+        final AtomicInteger queued = new AtomicInteger();
+        final AtomicBoolean draining = new AtomicBoolean();
+        volatile boolean closed;
+
+        Outbox(WebSocketSession session) {
+            this.session = session;
+        }
+
+        void offer(String message) {
+            if (closed) {
+                return;
+            }
+            if (queued.incrementAndGet() > MAX_QUEUED) {
+                drop(this, MAX_QUEUED + " messages waiting");
+                return;
+            }
+            queue.add(message);
+            schedule();
+        }
+
+        private void schedule() {
+            if (!closed && !queue.isEmpty() && draining.compareAndSet(false, true)) {
+                try {
+                    senders.execute(this::drain);
+                } catch (RejectedExecutionException e) {
+                    draining.set(false);
+                }
+            }
+        }
+
+        private void drain() {
+            try {
+                String message;
+                while (!closed && (message = queue.poll()) != null) {
+                    queued.decrementAndGet();
+                    write(this, message);
+                }
+            } finally {
+                draining.set(false);
+            }
+            schedule();
+        }
+    }
+
+    private void dispatch(Runnable delivery) {
+        try {
+            dispatcher.execute(() -> {
+                try {
+                    delivery.run();
+                } catch (RuntimeException e) {
+                    log.warn("WEBSOCKET Could not deliver a message: {}", e.getMessage());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.warn("WEBSOCKET Dropped a message: {} are waiting", DISPATCH_QUEUE);
+        }
     }
 
     /** A copy belongs to its owner's site team; the solo copy to everyone without one. */
@@ -73,14 +174,19 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
         if (session.getPrincipal() instanceof JwtAuthenticationToken token) {
             session.getAttributes().put(USER_ID, token.getName());
         }
-        // Heartbeats and broadcasts come from different threads; the decorator serializes sends
-        this.currentSessions.add(new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, SEND_BUFFER_LIMIT_BYTES));
+        this.currentSessions.add(new Outbox(new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, SEND_BUFFER_LIMIT_BYTES)));
         log.info("WEBSOCKET Connection Established w ID: {}", session.getId());
     }
 
     @Override
     public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus status) {
-        this.currentSessions.removeIf(open -> open.getId().equals(session.getId()));
+        this.currentSessions.removeIf(open -> {
+            if (open.session.getId().equals(session.getId())) {
+                open.closed = true;
+                return true;
+            }
+            return false;
+        });
         log.info("WEBSOCKET Connection Closed for ID: {}", session.getId());
     }
 
@@ -114,13 +220,15 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
             return;
         }
 
-        Map<String, Optional<User>> users = new HashMap<>();
-        for (WebSocketSession session : this.currentSessions) {
-            if (session.isOpen() && (labTracker.isShared() ? signedIn(session, users)
-                    : canSeeCopy(session, labTracker, users))) {
-                send(session, message);
+        dispatch(() -> {
+            Map<String, Optional<User>> users = new HashMap<>();
+            for (Outbox outbox : this.currentSessions) {
+                if (outbox.session.isOpen() && (labTracker.isShared() ? signedIn(outbox.session, users)
+                        : canSeeCopy(outbox.session, labTracker, users))) {
+                    outbox.offer(message);
+                }
             }
-        }
+        });
     }
 
     private boolean signedIn(WebSocketSession session, Map<String, Optional<User>> users) {
@@ -146,7 +254,10 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
         return worksIn.test(user.get(), labTracker);
     }
 
-    /** Tells every signed-in client that points or attempts changed in a room, so open views can reload. */
+    /**
+     * Tells signed-in clients that points or attempts changed in a room, so open views can reload. An attempt that
+     * changed no points goes only to staff, who count attempts, and to the player who made it.
+     */
     @TransactionalEventListener(fallbackExecution = true)
     public void onRoomActivity(RoomActivityEvent event) {
         String message;
@@ -154,15 +265,34 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("type", "roomActivity");
             node.put("roomId", event.roomId());
+            if (event.userId() != null) {
+                node.put("userId", event.userId());
+            }
             message = objectMapper.writeValueAsString(node);
         } catch (JsonProcessingException e) {
             return;
         }
-        for (WebSocketSession session : this.currentSessions) {
-            if (session.isOpen()) {
-                send(session, message);
+        dispatch(() -> {
+            Map<String, Optional<User>> users = new HashMap<>();
+            for (Outbox outbox : this.currentSessions) {
+                if (outbox.session.isOpen() && (event.everyone() || seesAttempt(outbox.session, event.userId(), users))) {
+                    outbox.offer(message);
+                }
             }
+        });
+    }
+
+    private boolean seesAttempt(WebSocketSession session, String playerId, Map<String, Optional<User>> users) {
+        if (!(session.getAttributes().get(USER_ID) instanceof String userId)) {
+            return false;
         }
+        if (userId.equals(playerId)) {
+            return true;
+        }
+        return users.computeIfAbsent(userId, userRepository::findById)
+                .filter(User::isEnabled)
+                .map(user -> user.getRole() != null && user.getRole() != Role.MEMBER)
+                .orElse(false);
     }
 
     /** Sends a new notification to its recipient's open sockets only. */
@@ -179,11 +309,14 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
             log.warn("WEBSOCKET Could not serialize notification {}: {}", event.notification().getId(), e.getMessage());
             return;
         }
-        for (WebSocketSession session : this.currentSessions) {
-            if (session.isOpen() && recipientId != null && recipientId.equals(session.getAttributes().get(USER_ID))) {
-                send(session, message);
+        dispatch(() -> {
+            for (Outbox outbox : this.currentSessions) {
+                if (outbox.session.isOpen() && recipientId != null
+                        && recipientId.equals(outbox.session.getAttributes().get(USER_ID))) {
+                    outbox.offer(message);
+                }
             }
-        }
+        });
     }
 
     /** Sends a posted or deleted announcement to everyone who can see its lab, or everyone signed in. */
@@ -200,40 +333,62 @@ public class AmaterasuSocketHandler extends TextWebSocketHandler {
             log.warn("WEBSOCKET Could not serialize announcement {}: {}", event.announcement().getId(), e.getMessage());
             return;
         }
-        Map<String, Optional<User>> users = new HashMap<>();
-        for (WebSocketSession session : this.currentSessions) {
-            if (!session.isOpen() || !(session.getAttributes().get(USER_ID) instanceof String userId)) {
-                continue;
+        Predicate<User> audience = event.audience();
+        dispatch(() -> {
+            Map<String, Optional<User>> users = new HashMap<>();
+            for (Outbox outbox : this.currentSessions) {
+                if (!outbox.session.isOpen() || !(outbox.session.getAttributes().get(USER_ID) instanceof String userId)) {
+                    continue;
+                }
+                Optional<User> user = users.computeIfAbsent(userId, userRepository::findById);
+                if (user.isPresent() && user.get().isEnabled() && audience.test(user.get())) {
+                    outbox.offer(message);
+                }
             }
-            Optional<User> user = users.computeIfAbsent(userId, userRepository::findById);
-            if (user.isPresent() && user.get().isEnabled() && event.audience().test(user.get())) {
-                send(session, message);
-            }
+        });
+    }
+
+    // Any failure, a send limit included, drops that socket only; the browser reconnects
+    private void write(Outbox outbox, String message) {
+        try {
+            outbox.session.sendMessage(new TextMessage(message));
+        } catch (Exception e) {
+            drop(outbox, e.getMessage());
         }
     }
 
-    private void send(WebSocketSession session, String message) {
+    private void drop(Outbox outbox, String why) {
+        outbox.closed = true;
+        if (currentSessions.remove(outbox)) {
+            log.warn("WEBSOCKET Dropping session {}: {}", outbox.session.getId(), why);
+        }
         try {
-            session.sendMessage(new TextMessage(message));
-        } catch (IOException | IllegalStateException e) {
-            log.warn("WEBSOCKET Error sending message to session {}: {}", session.getId(), e.getMessage());
+            senders.execute(() -> {
+                try {
+                    outbox.session.close(CloseStatus.SESSION_NOT_RELIABLE);
+                } catch (Exception e) {
+                    log.debug("WEBSOCKET Could not close session {}: {}", outbox.session.getId(), e.getMessage());
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.debug("WEBSOCKET Could not close session {}", outbox.session.getId());
         }
     }
 
     @Scheduled(fixedRateString = "${SOCKET_POLL_MS:30000}")
     public void sendHeartbeatToClients() {
-        for (WebSocketSession session : this.currentSessions) {
-            if (!session.isOpen()) {
+        for (Outbox outbox : this.currentSessions) {
+            if (!outbox.session.isOpen()) {
                 continue;
             }
             try {
-                send(session, objectMapper.writeValueAsString(HeartbeatDTO.builder()
+                outbox.offer(objectMapper.writeValueAsString(HeartbeatDTO.builder()
                         .type("heartbeat")
                         .timestamp(LocalDateTime.now())
-                        .session(session.getId())
+                        .session(outbox.session.getId())
                         .build()));
             } catch (JsonProcessingException e) {
-                log.warn("WEBSOCKET issue sending heartbeat: {}", session.getId(), e);
+                log.warn("WEBSOCKET issue sending heartbeat: {}", outbox.session.getId(), e);
             }
         }
     }

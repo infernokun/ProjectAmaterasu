@@ -12,6 +12,8 @@ import com.infernokun.amaterasu.services.alt.HubLdapClient.HubLdapException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -45,6 +47,7 @@ class HubDirectorySyncTest {
         final Map<Integer, Set<String>> members = new HashMap<>();
         int passwordSets;
         boolean down;
+        boolean groupsDown;
         private int nextGroup = 1;
 
         FakeDirectory() {
@@ -144,6 +147,9 @@ class HubDirectorySyncTest {
         @Override
         public void addToGroup(String id, int groupId) {
             up();
+            if (groupsDown) {
+                throw new HubLdapException("lldap answered HTTP 500");
+            }
             if (!members.get(groupId).add(id)) {
                 throw new HubLdapException("UNIQUE constraint failed: memberships.user_id, memberships.group_id");
             }
@@ -314,6 +320,38 @@ class HubDirectorySyncTest {
     }
 
     @Test
+    void anEntryItDoesNotManageIsNeverTakenOver() {
+        directory.createUser("ops", "ops@example.org", "Operations");
+        int admins = directory.groups().stream().filter(g -> g.name().equals("lldap_admin")).findFirst().orElseThrow().id();
+        directory.addToGroup("ops", admins);
+        directory.setPassword("ops", "their-own");
+        User ops = account("ops", Role.MEMBER, null);
+        ops.setDisplayName("Not Ops");
+
+        signIn(ops, "player-password");
+        sync.onAccessChanged(PlayerAccessChangedEvent.of(ops.getId()));
+        sync.reconcile();
+
+        assertThat(directory.passwords).containsEntry("ops", "their-own");
+        assertThat(directory.entries.get("ops").email()).isEqualTo("ops@example.org");
+        assertThat(directory.entries.get("ops").displayName()).isEqualTo("Operations");
+        assertThat(directory.groupsOf("ops")).containsExactly("lldap_admin");
+    }
+
+    @Test
+    void anEntryThatCouldNotBeMarkedAsManagedIsUndone() {
+        User ana = account("ana", Role.MEMBER, null);
+        directory.groupsDown = true;
+        signIn(ana, "correct-horse");
+        assertThat(directory.entries).doesNotContainKey("ana");
+
+        directory.groupsDown = false;
+        signIn(ana, "correct-horse");
+        assertThat(directory.groupsOf("ana")).containsExactly("players");
+        assertThat(directory.passwords).containsEntry("ana", "correct-horse");
+    }
+
+    @Test
     void reservedAndUnusableNamesAreSkipped() {
         User admin = account("admin", Role.ADMIN, null);
         User spaced = account("bad name", Role.MEMBER, null);
@@ -352,7 +390,46 @@ class HubDirectorySyncTest {
 
         directory.down = false;
         signIn(ana, "correct-horse");
+        sync.retryDue(Instant.now().plus(Duration.ofMinutes(1)));
         assertThat(directory.passwords).containsEntry("ana", "correct-horse");
+    }
+
+    @Test
+    void aPasswordSyncThatFailsIsTriedAgainLater() {
+        User ana = account("ana", Role.MEMBER, null);
+        directory.down = true;
+        signIn(ana, "correct-horse");
+        assertThat(sync.retriesWaiting()).isEqualTo(1);
+        // Not before it is due, and not while the directory is still down
+        sync.retryDue(Instant.now());
+        sync.retryDue(Instant.now().plus(Duration.ofMinutes(1)));
+        assertThat(directory.entries).doesNotContainKey("ana");
+        assertThat(sync.retriesWaiting()).isEqualTo(1);
+
+        directory.down = false;
+        sync.retryDue(Instant.now().plus(Duration.ofMinutes(10)));
+        assertThat(directory.passwords).containsEntry("ana", "correct-horse");
+        assertThat(sync.retriesWaiting()).isZero();
+    }
+
+    @Test
+    void retriesGiveUpAndKeepOnlyTheNewestPassword() {
+        User ana = account("ana", Role.MEMBER, null);
+        directory.down = true;
+        signIn(ana, "old-password");
+        signIn(ana, "new-password");
+        Instant later = Instant.now();
+        for (int i = 0; i < HubDirectorySync.RETRIES + 2; i++) {
+            later = later.plus(Duration.ofHours(1));
+            sync.retryDue(later);
+        }
+        assertThat(sync.retriesWaiting()).isZero();
+
+        signIn(ana, "old-password");
+        signIn(ana, "new-password");
+        directory.down = false;
+        sync.retryDue(later.plus(Duration.ofHours(1)));
+        assertThat(directory.passwords).containsEntry("ana", "new-password");
     }
 
     @Test

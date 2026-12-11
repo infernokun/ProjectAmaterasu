@@ -64,6 +64,7 @@ class FlagServiceTest {
     @Mock private AuditService auditService;
     @Mock private CurrentUser currentUser;
     @Mock private TeamResolver teamResolver;
+    @Mock private jakarta.persistence.EntityManager entityManager;
 
     private FlagService flagService;
     private User user;
@@ -75,7 +76,7 @@ class FlagServiceTest {
     void setUp() {
         flagService = new FlagService(ctfEntityService, userService, ctfAnswerService, flagRepository,
                 new ModelMapper(), roomUserService, roomService, events, auditService, currentUser, teamResolver,
-                new AnswerThrottle(new MemoryAttemptCounter(Clock.systemUTC())));
+                new AnswerThrottle(new MemoryAttemptCounter(Clock.systemUTC())), entityManager);
 
         user = new User();
         user.setId("user1");
@@ -226,10 +227,13 @@ class FlagServiceTest {
     }
 
     @Test
-    void announcesEveryAttemptToTheRoom() {
+    void announcesEveryAttemptToStaffAndEverySolveToTheRoom() {
         when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.empty());
         flagService.addAnsweredCTFEntity("user1", request("wrong"), false);
-        verify(events).publishEvent(new RoomActivityEvent("room1"));
+        verify(events).publishEvent(RoomActivityEvent.attempt("room1", "user1"));
+
+        flagService.addAnsweredCTFEntity("user1", request("right"), true);
+        verify(events).publishEvent(RoomActivityEvent.scored("room1", "user1"));
     }
 
     @Test
@@ -299,6 +303,57 @@ class FlagServiceTest {
             flagService.submit("user1", request("wrong"));
         }
         verify(ctfAnswerService, times(15)).saveAnsweredCTFEntity(any());
+    }
+
+    @Test
+    void aTeammateWhoSolvedItWhileThisAnswerWaitedForTheTeamWins() {
+        room.setTeamCredit(com.infernokun.amaterasu.models.enums.TeamCredit.SHARED_SOLVES);
+        com.infernokun.amaterasu.models.entities.Team team = new com.infernokun.amaterasu.models.entities.Team();
+        team.setId("red");
+        when(teamResolver.teamOf(room, user)).thenReturn(team);
+        Flag flag = new Flag();
+        flag.setFlag("right");
+        when(flagRepository.getFlagsByCtfEntityId("q1")).thenReturn(List.of(flag));
+        when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.empty());
+        // Nobody had solved it when the answer was checked; a teammate had by the time it held the team's lock
+        when(ctfAnswerService.solvedByTeammate(roomUser, challenge)).thenReturn(Optional.empty())
+                .thenReturn(Optional.of(new com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts(
+                        "a2", "ru2", "user2", "ana", "q1", true, LocalDateTime.now(), 1, 50, null, List.of())));
+
+        assertThatThrownBy(() -> flagService.submit("user1", request("right")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("ana already solved this");
+        verify(entityManager).find(com.infernokun.amaterasu.models.entities.Team.class, "red",
+                jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        verify(roomUserService, never()).save(any());
+    }
+
+    @Test
+    void onlyTheLatestRunsKeepTheirCodeAndOutput() {
+        challenge.setMaxAttempts(null);
+        CTFEntityAnswer stored = CTFEntityAnswer.builder().roomUser(roomUser).ctfEntity(challenge).correct(false)
+                .answers(new ArrayList<>()).attemptTimes(new ArrayList<>()).attempts(0).build();
+        when(ctfAnswerService.findByRoomUserIdAndCtfEntityIdOptional("ru1", "q1")).thenReturn(Optional.of(stored));
+        for (int i = 0; i < 7; i++) {
+            flagService.recordRun("user1", request(null), false, new FlagService.Run("code " + i, "m".repeat(300), "out " + i));
+        }
+
+        List<CTFEntityAnswerRequest> attempts = stored.getAnswers();
+        assertThat(attempts).hasSize(7);
+        assertThat(attempts.subList(0, 2)).allSatisfy(old -> {
+            assertThat(old.getCode()).isNull();
+            assertThat(old.getOutput()).isNull();
+            assertThat(old.getMessage()).hasSize(200);
+        });
+        assertThat(attempts.subList(2, 7)).extracting(CTFEntityAnswerRequest::getCode)
+                .containsExactly("code 2", "code 3", "code 4", "code 5", "code 6");
+        assertThat(attempts.getLast().getOutput()).isEqualTo("out 6");
+    }
+
+    @Test
+    void refusesAnswersLongerThanAFlagCanBe() {
+        assertThatThrownBy(() -> flagService.submit("user1", request("x".repeat(1001))))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(ctfAnswerService, never()).saveAnsweredCTFEntity(any());
     }
 
     @Test

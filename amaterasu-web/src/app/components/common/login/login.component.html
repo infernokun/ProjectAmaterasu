@@ -49,5 +49,9 @@
     }
   </button>
 
-  <p class="small muted switch">No account yet? <button type="button" class="linkbtn" (click)="register()">Create one</button></p>
+  @if (registrationOpen()) {
+    <p class="small muted switch">No account yet? <button type="button" class="linkbtn" (click)="register()">Create one</button></p>
+  } @else {
+    <p class="small muted switch">No account yet? Ask your instructor for one.</p>
+  }
 </form>

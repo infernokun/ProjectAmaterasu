@@ -4,6 +4,7 @@ import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.RoomUser;
+import com.infernokun.amaterasu.models.entities.ctf.dto.play.RoomCount;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.repositories.ctf.RoomUserRepository;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +51,19 @@ public class RoomUserService {
                 .points(0)
                 .roomUserStatus(RoomUserStatus.JOINED)
                 .build()));
+    }
+
+    public Optional<RoomUser> findById(String id) {
+        return roomUserRepository.findById(id);
+    }
+
+    public List<RoomUser> findAllByUserId(String userId) {
+        return roomUserRepository.findAllByUserId(userId);
+    }
+
+    /** Seats per lab, leaving out those with the given statuses. */
+    public List<RoomCount> countsByRoom(List<RoomUserStatus> out) {
+        return roomUserRepository.countsByRoom(out);
     }
 
     public List<RoomUser> findByUserIdAndRoomIds(String userId, List<String> roomIds) {
