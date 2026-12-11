@@ -611,7 +611,7 @@ export class ResetAllDialogComponent {
   protected readonly typed = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
-  protected readonly ready = computed(() => !!this.reason().trim() && this.typed().trim() === this.data.roomName);
+  protected readonly ready = computed(() => !!this.data.roomName && !!this.reason().trim() && this.typed().trim() === this.data.roomName);
 
   protected async submit(event: Event): Promise<void> {
     event.preventDefault();

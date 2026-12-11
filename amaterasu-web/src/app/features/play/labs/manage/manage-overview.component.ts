@@ -195,6 +195,10 @@ export class ManageOverviewComponent {
       const overview = await firstValueFrom(this.api.overview(id));
       if (id === this.actions.labId()) {
         this.overview.set(overview);
+        if (!this.actions.roomName()) {
+          this.actions.roomName.set(overview.roomName);
+          this.actions.teamCredit.set(overview.teamCredit);
+        }
         this.error.set(null);
         if (overview.environmentMode !== 'NONE') void this.loadEnvironment(id);
         else this.environment.set(null);
