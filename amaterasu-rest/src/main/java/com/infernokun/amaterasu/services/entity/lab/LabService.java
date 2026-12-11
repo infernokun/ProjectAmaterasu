@@ -184,6 +184,10 @@ public class LabService extends BaseService {
     public Lab createLab(LabRequest labRequest, RemoteServer remoteServer) {
         requireValidLab(labRequest);
         Lab created = doCreateLab(labRequest, remoteServer);
+        if (labRequest.getSharedConsolesForPlayers() != null) {
+            created.setSharedConsolesForPlayers(labRequest.getSharedConsolesForPlayers());
+            created = labRepository.save(created);
+        }
         if (labRequest.getSecurityOnionDataset() != null && !labRequest.getSecurityOnionDataset().isBlank()) {
             applyDataset(created, labRequest.getSecurityOnionDataset());
             created = labRepository.save(created);
@@ -281,6 +285,9 @@ public class LabService extends BaseService {
         requireValidLifetime(changes.getCopyLifetime());
         applyLifetime(lab, changes.getCopyLifetime());
         applyDataset(lab, changes.getSecurityOnionDataset());
+        if (changes.getSharedConsolesForPlayers() != null) {
+            lab.setSharedConsolesForPlayers(changes.getSharedConsolesForPlayers());
+        }
         lab.setUpdatedAt(LocalDateTime.now());
         Lab saved = labRepository.save(lab);
         auditService.record("LAB_UPDATED", "LAB", saved.getId(), saved.getName(), null, null);

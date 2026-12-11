@@ -193,4 +193,124 @@ class ProxmoxServiceNetworkChangesTest {
         assertThat(result.isSuccessful()).isTrue();
         assertThat(tracker.getBridges()).isEmpty();
     }
+    /** A lab bridge pending in interfaces.new, named for another copy, as a start that never reloaded left it. */
+    private static String leftover(String changes, String bridge) {
+        return leftover(changes, bridge, 0);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String leftover(String changes, String bridge, int active) {
+        try {
+            com.fasterxml.jackson.databind.ObjectMapper json = new com.fasterxml.jackson.databind.ObjectMapper();
+            java.util.Map<String, Object> body = json.readValue(network(changes), java.util.Map.class);
+            ((List<Object>) body.get("data")).add(java.util.Map.of("iface", bridge, "type", "bridge", "active", active,
+                    "autostart", 1, "bridge_ports", "", "comments", "amaterasu lab lt9\n"));
+            return json.writeValueAsString(body);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    @Test
+    void anUnappliedBridgeAnEarlierStartLeftIsTakenBackInsteadOfBlockingTheNode() {
+        tracker.setVms(new ArrayList<>());
+        tracker.setBridges(new ArrayList<>());
+        List<LabTracker> progress = new ArrayList<>();
+        proxmox.setDeployProgress(provider(progress));
+        expectTemplate();
+        expectNetwork(leftover(diff(addedBridge("abr0")), "abr0"));
+        node.expect(requestTo(NODE + "/network/abr0")).andExpect(method(HttpMethod.DELETE))
+                .andRespond(withSuccess("{\"data\":null}", MediaType.APPLICATION_JSON));
+        expectNetwork(network(null));
+        // A number past the leftover's
+        node.expect(requestTo(NODE + "/network")).andExpect(method(HttpMethod.POST))
+                .andExpect(request -> assertThat(((org.springframework.mock.http.client.MockClientHttpRequest) request)
+                        .getBodyAsString()).contains("\"iface\":\"abr1\""))
+                .andRespond(withSuccess("{\"data\":null}", MediaType.APPLICATION_JSON));
+        expectNetwork(network(diff(addedBridge("abr1")), "abr1"));
+        ProxmoxServiceTeardownTest.expectReload(node);
+        // The deploy goes on to its clones; it stops here
+        node.expect(requestTo("https://10.0.0.205:8006/api2/json/cluster/nextid"))
+                .andRespond(withSuccess("{\"data\":null}", MediaType.APPLICATION_JSON));
+
+        LabActionResult result = proxmox.deployProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.getOutput()).contains("Take back unapplied bridge abr0 left by an earlier start")
+                .doesNotContain(PENDING);
+        assertThat(tracker.getBridges()).containsExactly("abr1");
+        assertThat(progress).as("the bridge is on the tracker as soon as it exists").isNotEmpty();
+    }
+
+    @Test
+    void aRemovalAnEarlierStopLeftUnappliedIsAppliedWithTheNextStart() {
+        tracker.setVms(new ArrayList<>());
+        tracker.setBridges(new ArrayList<>());
+        expectTemplate();
+        expectNetwork(network(diff(removedBridge("abr3"))));
+        node.expect(requestTo(NODE + "/network")).andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("{\"data\":null}", MediaType.APPLICATION_JSON));
+        expectNetwork(network(diff(removedBridge("abr3"), addedBridge("abr0")), "abr0"));
+        ProxmoxServiceTeardownTest.expectReload(node);
+        node.expect(requestTo("https://10.0.0.205:8006/api2/json/cluster/nextid"))
+                .andRespond(withSuccess("{\"data\":null}", MediaType.APPLICATION_JSON));
+
+        LabActionResult result = proxmox.deployProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.getOutput()).contains("Apply network changes").doesNotContain(PENDING);
+        assertThat(tracker.getBridges()).containsExactly("abr0");
+    }
+
+    @Test
+    void anAppliedBridgeOfAnotherCopyIsNeverTakenBack() {
+        tracker.setVms(new ArrayList<>());
+        tracker.setBridges(new ArrayList<>());
+        expectTemplate();
+        // Up on the node, and someone edited it by hand
+        expectNetwork(leftover(diff(addedBridge("abr0")), "abr0", 1));
+
+        LabActionResult result = proxmox.deployProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(result.getOutput()).contains(PENDING + " (abr0)");
+    }
+
+    @Test
+    void teardownLeavesABridgeThatNowBelongsToAnotherCopy() {
+        tracker.setVms(new ArrayList<>());
+        // abr0 is gone from this copy and the number went to lt9's copy
+        expectNetwork(leftover(null, "abr0"));
+
+        LabActionResult result = proxmox.teardownProxmoxLab(tracker, server);
+
+        node.verify();
+        assertThat(result.isSuccessful()).isTrue();
+        assertThat(tracker.getBridges()).isEmpty();
+    }
+
+    private static org.springframework.beans.factory.ObjectProvider<ProxmoxService.DeployProgress> provider(List<LabTracker> into) {
+        return new org.springframework.beans.factory.ObjectProvider<>() {
+            @Override
+            public ProxmoxService.DeployProgress getObject(Object... args) {
+                return into::add;
+            }
+
+            @Override
+            public ProxmoxService.DeployProgress getIfAvailable() {
+                return into::add;
+            }
+
+            @Override
+            public ProxmoxService.DeployProgress getIfUnique() {
+                return into::add;
+            }
+
+            @Override
+            public ProxmoxService.DeployProgress getObject() {
+                return into::add;
+            }
+        };
+    }
 }

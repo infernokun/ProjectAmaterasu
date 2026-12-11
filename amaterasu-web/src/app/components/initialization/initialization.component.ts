@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, effect, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, effect, inject, input, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router } from '@angular/router';
@@ -8,7 +8,12 @@ import { ApplicationInfo } from '../../models/application-info.model';
 import { AppInitService } from '../../services/app-init.service';
 import { IconComponent } from '../../shared/ui/icon.component';
 
-/** First run: names this installation. */
+/** Only a path in this app, so `next` cannot send anyone elsewhere. */
+function safeNext(next: string | undefined): string {
+  return next && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/init') ? next : '/home';
+}
+
+/** First run: names this installation. While the API cannot be reached, says so and keeps trying. */
 @Component({
   selector: 'amaterasu-initialization',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -20,6 +25,9 @@ export class InitializationComponent {
   private readonly appInitService = inject(AppInitService);
   private readonly router = inject(Router);
 
+  /** Where to go once the API answers (query parameter). */
+  readonly next = input<string>();
+
   protected readonly form = inject(NonNullableFormBuilder).group({
     name: ['', [Validators.required, Validators.maxLength(80)]],
     description: ['', [Validators.maxLength(200)]],
@@ -28,13 +36,18 @@ export class InitializationComponent {
   protected readonly error = signal('');
 
   private readonly initialized = toSignal(this.appInitService.isInitialized(), { initialValue: false });
+  protected readonly state = toSignal(this.appInitService.state$, { initialValue: 'loading' as const });
 
   constructor() {
     effect(() => {
       if (this.initialized()) {
-        this.router.navigate(['/home']);
+        this.router.navigateByUrl(safeNext(this.next()));
       }
     });
+  }
+
+  protected retry(): void {
+    this.appInitService.retryNow();
   }
 
   protected submit(): void {

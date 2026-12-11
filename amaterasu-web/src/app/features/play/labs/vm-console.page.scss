@@ -87,3 +87,20 @@
   background: transparent;
   border-color: transparent;
 }
+
+.paste,
+.vm-clip {
+  border-bottom: 1px solid var(--border);
+}
+
+.vm-clip {
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.clip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

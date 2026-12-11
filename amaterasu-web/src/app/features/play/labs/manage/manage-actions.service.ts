@@ -60,6 +60,7 @@ export class ManageActions {
 
   /** Clears everyone's progress in the lab, after the reason and the lab's name are typed. */
   async resetAll(): Promise<void> {
+    if (!this.roomName()) return;
     await this.open<ResetAllDialogData>(ResetAllDialogComponent, { labId: this.labId(), roomName: this.roomName() });
   }
 

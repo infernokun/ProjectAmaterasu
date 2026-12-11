@@ -1,12 +1,23 @@
 import { Injectable, OnDestroy } from '@angular/core';
-import { BehaviorSubject, Observable, of } from 'rxjs';
-import { catchError, map, take, filter, timeout } from 'rxjs/operators';
+import { HttpErrorResponse } from '@angular/common/http';
+import { BehaviorSubject, Observable, defer, of, timer } from 'rxjs';
+import { catchError, finalize, map, retry, shareReplay, timeout } from 'rxjs/operators';
 import { Router } from '@angular/router';
 import { User } from '../models/user.model';
 import { ApiResponse } from '../models/api-response.model';
 import { LoginResponse } from '../models/dto/login-response.model';
 import { LoginService } from './login.service';
 import { UserService } from './user.service';
+
+/** How a refresh ended: a new token, the server turned the session down, or no usable answer. */
+export type RefreshOutcome = 'ok' | 'rejected' | 'unreachable';
+
+/** Only a 401 or 403 from the server ends the session; anything else may be a passing outage. */
+export function isSessionRejection(error: unknown): boolean {
+  return !(error instanceof HttpErrorResponse) || error.status === 401 || error.status === 403;
+}
+
+const RETRY_DELAYS_MS = [2000, 5000, 10000, 20000, 30000];
 
 export interface UserPayload {
   user: User;
@@ -26,9 +37,10 @@ export class AuthService implements OnDestroy {
   private loadingSubject: BehaviorSubject<boolean> = new BehaviorSubject<boolean>(false);
   public loading$: Observable<boolean> = this.loadingSubject.asObservable();
 
-  // Add refresh state management
-  private isRefreshing = false;
-  private refreshTokenSubject: BehaviorSubject<string | null> = new BehaviorSubject<string | null>(null);
+  // One refresh at a time, shared by every caller; a caller that unsubscribes does not cancel it
+  private refresh$: Observable<RefreshOutcome> | null = null;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryAttempt = 0;
 
   // The access token is only kept in memory and the refresh token is an HttpOnly cookie, so a script
   // injected into the page can't read either. This flag only says a cookie refresh is worth trying.
@@ -65,6 +77,7 @@ export class AuthService implements OnDestroy {
     if (this.refreshCheckInterval) {
       clearInterval(this.refreshCheckInterval);
     }
+    clearTimeout(this.retryTimer);
   }
 
   private startSmartTokenRefresh(): void {
@@ -96,9 +109,8 @@ export class AuthService implements OnDestroy {
     }
 
     // Only refresh if close to expiry AND user is active
-    if (this.isTokenCloseToExpiry(decodedToken) && !this.isRefreshing) {
-      // A failed refresh logs the user out; performTokenRefresh never errors
-      this.performTokenRefresh().subscribe();
+    if (this.isTokenCloseToExpiry(decodedToken) && !this.refresh$) {
+      this.refreshSession().subscribe();
     }
   }
 
@@ -130,7 +142,7 @@ export class AuthService implements OnDestroy {
 
     // After a reload the access token is gone; the refresh cookie restores the session
     if (!accessToken) {
-      return this.hasSessionHint() ? this.performTokenRefresh() : of(false);
+      return this.hasSessionHint() ? this.refreshWhenReachable() : of(false);
     }
 
     const decodedToken = this.decodeToken(accessToken);
@@ -140,7 +152,7 @@ export class AuthService implements OnDestroy {
     }
 
     if (this.isTokenExpired(decodedToken)) {
-      return this.performTokenRefresh();
+      return this.refreshWhenReachable();
     }
 
     if (this.payloadSubject.value?.accessToken === accessToken) {
@@ -212,54 +224,88 @@ export class AuthService implements OnDestroy {
   }
 
   performTokenRefresh(): Observable<boolean> {
+    return this.refreshSession().pipe(map(outcome => outcome === 'ok'));
+  }
+
+  /**
+   * Trades the refresh cookie for a new access token. Only a 401 or 403 signs the user out (here and,
+   * through the storage event, in other tabs); an outage keeps the session and retries with back-off.
+   */
+  refreshSession(): Observable<RefreshOutcome> {
     if (!this.hasSessionHint()) {
       this.clearAuthState();
-      return of(false);
+      return of('rejected');
+    }
+    if (this.refresh$) {
+      return this.refresh$;
     }
 
-    if (this.isRefreshing) {
-      return this.refreshTokenSubject.pipe(
-        filter(newToken => newToken !== null),
-        take(1),
-        map(newToken => !!newToken)
-      );
-    }
-
-    this.isRefreshing = true;
-    this.refreshTokenSubject.next(null);
+    clearTimeout(this.retryTimer);
     this.setLoading(true);
-
-    return this.loginService.refreshToken().pipe(
-      map((response: ApiResponse<LoginResponse>) => {
-        if (!response?.data?.accessToken) {
+    const refresh$ = defer(() => this.loginService.refreshToken()).pipe(
+      map((response: ApiResponse<LoginResponse>): RefreshOutcome => {
+        const newAccessToken = response?.data?.accessToken;
+        if (!newAccessToken) {
           throw new Error('Invalid refresh response');
         }
-
-        const newAccessToken = response.data.accessToken;
-
         const decodedToken = this.decodeToken(newAccessToken);
         if (!decodedToken || !this.isTokenStructureValid(decodedToken)) {
           throw new Error('Invalid refreshed access token');
         }
-
         // Use the user data from the refresh response instead of making another API call
-        const user = response.data.user;
+        const user = response.data?.user;
         if (!user) {
           throw new Error('User data missing from refresh response');
         }
-
+        this.retryAttempt = 0;
         this.setPayload(new User(user), newAccessToken);
-        this.refreshTokenSubject.next(newAccessToken);
-        this.isRefreshing = false;
-
-        return true;
+        return 'ok';
       }),
-      catchError((error) => {
-        this.isRefreshing = false;
-        this.refreshTokenSubject.next(''); // releases callers waiting on this refresh
-        return this.handleAuthError('Token refresh failed', error);
-      })
+      catchError((error): Observable<RefreshOutcome> => {
+        if (isSessionRejection(error)) {
+          this.retryAttempt = 0;
+          this.clearAuthState();
+          return of('rejected');
+        }
+        this.setLoading(false);
+        this.scheduleRetry();
+        return of('unreachable');
+      }),
+      finalize(() => {
+        if (this.refresh$ === refresh$) this.refresh$ = null;
+      }),
+      shareReplay({ bufferSize: 1, refCount: false }),
     );
+    this.refresh$ = refresh$;
+    refresh$.subscribe();
+    return refresh$;
+  }
+
+  /** Like refreshSession, but waits out an outage instead of answering false. */
+  private refreshWhenReachable(): Observable<boolean> {
+    return defer(() => this.refreshSession()).pipe(
+      map(outcome => {
+        if (outcome === 'unreachable') throw outcome;
+        return outcome === 'ok';
+      }),
+      retry({ delay: (_error, attempt) => timer(this.retryDelay(attempt - 1)) }),
+    );
+  }
+
+  private retryDelay(attempt: number): number {
+    return RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
+  }
+
+  // Keeps trying in the background while the token is missing or about to run out
+  private scheduleRetry(): void {
+    clearTimeout(this.retryTimer);
+    const delay = this.retryDelay(this.retryAttempt++);
+    this.retryTimer = setTimeout(() => {
+      const token = this.accessToken ? this.decodeToken(this.accessToken) : null;
+      if (this.hasSessionHint() && !this.refresh$ && (!token || this.isTokenCloseToExpiry(token))) {
+        this.refreshSession().subscribe();
+      }
+    }, delay);
   }
 
   logout(): void {
@@ -291,8 +337,7 @@ export class AuthService implements OnDestroy {
     this.payloadSubject.next(undefined);
     this.userSubject.next(undefined);
     this.setLoading(false);
-    this.isRefreshing = false;
-    this.refreshTokenSubject.next(null);
+    clearTimeout(this.retryTimer);
   }
 
   private handleAuthError(message: string, error?: any): Observable<boolean> {

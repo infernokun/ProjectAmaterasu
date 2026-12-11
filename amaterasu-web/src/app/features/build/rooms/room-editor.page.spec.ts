@@ -5,6 +5,7 @@ import { DifficultyLevel } from '../../../enums/difficulty-level.enum';
 import { RoomsStore } from '../../../core/stores/rooms.store';
 import { AuthService } from '../../../services/auth.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
+import { ConfirmService } from '../../../shared/services/confirm.service';
 import { AuthorChallenge, AuthoringService } from './authoring.service';
 import { RoomEditorPage } from './room-editor.page';
 
@@ -242,6 +243,23 @@ describe('RoomEditorPage', () => {
     expect(api.updateRoom.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({
       adminScenario: 'pgAdmin through ssh -L 5050: admin / hunter2',
     }));
+  });
+
+  it('asks before leaving with unsaved lab settings, and on reload', async () => {
+    const confirm = spyOn(TestBed.inject(ConfirmService), 'open').and.returnValue(of('cancel' as const));
+    expect(fixture.componentInstance.canLeave()).toBeTrue();
+    const name = el().querySelector<HTMLInputElement>('.room-form input')!;
+    name.value = 'Winter Range 2027';
+    name.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(await fixture.componentInstance.canLeave()).toBeFalse();
+    expect(confirm).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Discard unsaved changes?' }));
+    // Karma treats a real beforeunload as a page reload, so call the host listener
+    const unload = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    (fixture.componentInstance as unknown as { beforeUnload(event: BeforeUnloadEvent): void }).beforeUnload(unload);
+    expect(unload.defaultPrevented).toBeTrue();
+    confirm.and.returnValue(of('confirm' as const));
+    expect(await fixture.componentInstance.canLeave()).toBeTrue();
   });
 
   it('leaves the admin scenario out of a save that did not touch it', async () => {

@@ -10,7 +10,7 @@ import { ApiResponse } from '../../models/api-response.model';
 import { LabActionResult } from '../../models/lab/lab-action-result.model';
 import { LabService } from '../../services/lab/lab.service';
 import { LabTrackerService } from '../../services/lab/lab-tracker.service';
-import { WebsocketService } from '../../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../../services/websocket.service';
 import { LabDisplayState, LabTransition } from '../../shared/lab-status';
 import { errorMessage } from '../http-error';
 import { RequestState, initialRequestState } from './request-status';
@@ -56,7 +56,7 @@ function serverTransition(action: string | null | undefined): LabTransition | un
 const RUNNING = new Set<LabStatus | undefined>([LabStatus.ACTIVE, LabStatus.DEGRADED, LabStatus.ACTIVE_FAILED, LabStatus.FAILED_ACTIVE]);
 
 /**
- * The signed-in user's environment copies: their team's, or the Solo copies when they have no team.
+ * The signed-in user's environment copies: their own, their team's, or the Solo copies when they have no team.
  * Loads when the user or team changes and applies live updates from the socket. Only admins and
  * facilitators may act on them; the API refuses everyone else.
  */
@@ -108,15 +108,18 @@ export const LabTrackersStore = signalStore(
         const { [trackerId]: _, ...pending } = store.pending();
         patchState(store, { pending });
       },
-      /** Applies a socket message; ignores copies that are not the caller's: another team's, or shared ones. */
+      /** Applies a socket message; ignores shared copies and, for staff, copies they do not work in. */
       applySocketMessage(message: LabTrackerSocketMessage): void {
         const tracker = new LabTracker(message.labTracker);
         if (!tracker.id) {
           return;
         }
         const known = store.trackers().some(existing => existing.id === tracker.id);
-        const mine = tracker.solo ? !store.teamIds().length : store.teamIds().includes(tracker.labOwner?.id ?? '');
-        if (!known && (!mine || tracker.roomId)) {
+        const own = tracker.ownerUserId ? tracker.ownerUserId === session.userId()
+          : tracker.solo ? !store.teamIds().length : store.teamIds().includes(tracker.labOwner?.id ?? '');
+        // The API sends players only the copies they work in (their own, their lab team's); staff get every copy
+        const mine = !tracker.roomId && (own || !session.canRun());
+        if (!known && !mine) {
           return;
         }
         if (message.action === 'removed' || tracker.labStatus === LabStatus.DELETED) {
@@ -227,6 +230,11 @@ export const LabTrackersStore = signalStore(
       socket.getMessage()
         .pipe(filter(isLabTrackerMessage), takeUntilDestroyed())
         .subscribe(message => store.applySocketMessage(message));
+      socket.getMessage()
+        .pipe(filter(isSocketResync), takeUntilDestroyed())
+        .subscribe(() => {
+          if (session.signedIn()) store.load();
+        });
     },
   }),
 );

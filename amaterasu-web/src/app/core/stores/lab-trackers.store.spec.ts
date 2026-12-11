@@ -31,8 +31,8 @@ describe('LabTrackersStore', () => {
     });
   });
 
-  function signedInStore() {
-    auth.signIn({ id: 'u1', team: { id: 't1', name: 'Red Fox' } }, 'MEMBER');
+  function signedInStore(role = 'MEMBER') {
+    auth.signIn({ id: 'u1', team: { id: 't1', name: 'Red Fox' } }, role);
     const store = TestBed.inject(LabTrackersStore);
     TestBed.tick();
     return store;
@@ -45,8 +45,8 @@ describe('LabTrackersStore', () => {
     expect(store.runningCount()).toBe(1);
   });
 
-  it('applies socket updates for its team and ignores other teams', () => {
-    const store = signedInStore();
+  it('applies socket updates for its team and, for staff, ignores other teams', () => {
+    const store = signedInStore('FACILITATOR');
     socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'b', labStatus: 'ACTIVE', labOwner: { id: 't1' } } });
     socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'x', labStatus: 'ACTIVE', labOwner: { id: 't2' } } });
     socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'y', labStatus: 'ACTIVE', labOwner: { id: 'lab-team' } } });
@@ -56,6 +56,24 @@ describe('LabTrackersStore', () => {
     expect(store.byId().has('x')).toBeFalse();
     expect(store.byId().has('y')).toBeTrue();
     expect(store.runningCount()).toBe(3);
+  });
+
+  it("adds a player's own and lab team copies that start after the page loaded, but not shared ones", () => {
+    const store = signedInStore();
+    socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'p', labStatus: 'STARTING', ownerUserId: 'u1' } });
+    socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'lt', labStatus: 'ACTIVE', labOwner: { id: 'lab-team-9' } } });
+    socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 's', labStatus: 'ACTIVE', roomId: 'r1' } });
+    expect(store.byId().has('p')).toBeTrue();
+    expect(store.byId().has('lt')).toBeTrue();
+    expect(store.byId().has('s')).toBeFalse();
+  });
+
+  it("keeps staff to their own player copy, not other players'", () => {
+    const store = signedInStore('ADMIN');
+    socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'p', labStatus: 'ACTIVE', ownerUserId: 'u1' } });
+    socket.next({ type: 'labTracker', action: 'updated', labTracker: { id: 'q', labStatus: 'ACTIVE', ownerUserId: 'u2' } });
+    expect(store.byId().has('p')).toBeTrue();
+    expect(store.byId().has('q')).toBeFalse();
   });
 
   it('drops removed and deleted trackers', () => {

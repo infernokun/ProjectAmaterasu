@@ -10,11 +10,13 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.proxmox.*;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.utils.AESUtil;
 import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
@@ -25,6 +27,7 @@ import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.apache.hc.core5.util.Timeout;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
@@ -51,6 +54,13 @@ public class ProxmoxService extends BaseService {
     private static final Duration CLONE_TIMEOUT = Duration.ofMinutes(20);
     private static final Duration TASK_TIMEOUT = Duration.ofMinutes(3);
     private static final Duration STATUS_TIMEOUT = Duration.ofMinutes(3);
+    /** Clone POSTs per VM when the id from nextid was taken meanwhile. */
+    static final int CLONE_ATTEMPTS = 3;
+    /** Task polling for many deploys at once must leave room for console opens and status reads. */
+    static final int MAX_CONNECTIONS_PER_NODE = 50;
+    static final int MAX_CONNECTIONS = 200;
+    /** How long a call waits for a free pooled connection before it fails. */
+    static final Timeout CONNECTION_WAIT = Timeout.ofSeconds(10);
     private static final Pattern BRIDGE = Pattern.compile("bridge=([^,]+)");
     private static final Pattern LAB_BRIDGE = Pattern.compile("abr(\\d+)");
     private static final Pattern MAC = Pattern.compile("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}");
@@ -78,6 +88,33 @@ public class ProxmoxService extends BaseService {
     public ProxmoxService(AESUtil aesUtil, RestTemplate restTemplate) {
         this.aesUtil = aesUtil;
         this.restTemplate = restTemplate;
+    }
+
+    /**
+     * Hears the tracker each time a deploy records a VM id or bridge on it, so what exists can be saved before the
+     * deploy ends; a restart mid-deploy then leaves nothing no copy knows about.
+     */
+    @FunctionalInterface
+    public interface DeployProgress {
+        void recorded(LabTracker labTracker);
+    }
+
+    private ObjectProvider<DeployProgress> deployProgress;
+
+    @Autowired
+    public void setDeployProgress(ObjectProvider<DeployProgress> deployProgress) {
+        this.deployProgress = deployProgress;
+    }
+
+    private void recorded(LabTracker labTracker) {
+        if (deployProgress == null) {
+            return;
+        }
+        try {
+            deployProgress.ifAvailable(progress -> progress.recorded(labTracker));
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not save the progress of lab tracker {}: {}", labTracker.getId(), e.getMessage());
+        }
     }
 
     /** For tests: how long a deploy waits for guest agents, and how often it asks. */
@@ -379,6 +416,100 @@ public class ProxmoxService extends BaseService {
         return found;
     }
 
+    /** The line in a clone's description that names the copy it was made for. */
+    static final String COPY_MARK = "amaterasu-copy:";
+
+    /** "Pivot for Red Fox", then the copy's mark. */
+    static String cloneDescription(LabTracker labTracker) {
+        String description = labTracker.getLabStarted().getName() + " for " + ownerLabel(labTracker);
+        return labTracker.getId() != null ? description + "\n" + COPY_MARK + " " + labTracker.getId() : description;
+    }
+
+    /** The copy id a description is marked with; null when it has no mark. */
+    static String copyMarkOf(String description) {
+        if (description == null) {
+            return null;
+        }
+        for (String line : description.split("\\R")) {
+            String text = line.trim();
+            if (text.startsWith(COPY_MARK)) {
+                return text.substring(COPY_MARK.length()).trim();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The copy's VMs as they are now. PVE hands a free id to the next clone, so a tracked id counts only while its VM
+     * is still the copy's (see {@link #owns}); ids that are gone or now hold another VM are dropped from the tracker.
+     * A VM that cannot be read throws, as in {@link #getVMsByIds}.
+     */
+    public List<ProxmoxVM> ownVMs(RemoteServer remoteServer, LabTracker labTracker) {
+        List<ProxmoxVM> own = checkedVMs(remoteServer, labTracker, true);
+        Set<Integer> kept = own.stream().map(ProxmoxVM::getVmid).collect(Collectors.toSet());
+        if (kept.size() != labTracker.getVms().size()) {
+            labTracker.setVms(new ArrayList<>(labTracker.getVms().stream().filter(vm -> kept.contains(vm.getVmid())).toList()));
+        }
+        return own;
+    }
+
+    /**
+     * The tracked VMs that still exist and are the copy's, as Proxmox reports them now; the tracker is left as it is.
+     * Without {@code always}, only a VM whose name changed is checked further, for the minute poll.
+     */
+    public List<ProxmoxVM> checkedVMs(RemoteServer remoteServer, LabTracker labTracker, boolean always) {
+        Map<Integer, ProxmoxVM> tracked = new HashMap<>();
+        labTracker.getVms().forEach(vm -> tracked.put(vm.getVmid(), vm));
+        List<ProxmoxVM> own = new ArrayList<>();
+        for (ProxmoxVM vm : getVMsByIds(remoteServer, vmIds(labTracker))) {
+            ProxmoxVM before = tracked.get(vm.getVmid());
+            boolean renamed = before != null && before.getName() != null && !before.getName().equals(vm.getName());
+            Boolean owned = vm.isTemplate() ? Boolean.FALSE
+                    : always || renamed ? owns(remoteServer, labTracker, before, vm.getVmid()) : Boolean.TRUE;
+            if (Boolean.TRUE.equals(owned)) {
+                own.add(vm);
+            } else if (Boolean.FALSE.equals(owned)) {
+                LOGGER.warn("VM {} on {} is no longer part of lab tracker {}", vm.getVmid(), remoteServer.getName(),
+                        labTracker.getId());
+            }
+        }
+        return own;
+    }
+
+    /** Whether VM {@code vmid} is one the copy tracks and still the VM it cloned. Unreadable throws. */
+    public boolean isOwnVm(RemoteServer remoteServer, LabTracker labTracker, int vmid) {
+        ProxmoxVM tracked = labTracker.getVms().stream().filter(vm -> vm.getVmid() == vmid).findFirst().orElse(null);
+        return tracked != null && Boolean.TRUE.equals(owns(remoteServer, labTracker, tracked, vmid));
+    }
+
+    /**
+     * Whether a VM is the one the copy cloned: its description carries the copy's mark. VMs cloned before clones were
+     * marked count while they keep the name the copy knows them by (or it knows none). null when the VM is gone.
+     */
+    private Boolean owns(RemoteServer remoteServer, LabTracker labTracker, ProxmoxVM tracked, int vmid) {
+        ProxmoxVMConfig config;
+        try {
+            config = getVmConfigById(remoteServer, vmid);
+        } catch (RestClientResponseException e) {
+            if (vmDoesNotExist(e)) {
+                return null;
+            }
+            throw new IllegalStateException("Could not read VM " + vmid + " on " + remoteServer.getName()
+                    + ": " + e.getStatusCode().value() + " " + proxmoxMessage(e));
+        } catch (RestClientException e) {
+            throw new IllegalStateException("Could not read VM " + vmid + " on " + remoteServer.getName()
+                    + ": no answer from " + remoteServer.getIpAddress() + " (" + e.getMessage() + ")");
+        }
+        if (config == null) {
+            throw new IllegalStateException("Could not read VM " + vmid + " on " + remoteServer.getName());
+        }
+        String mark = copyMarkOf(config.getDescription());
+        if (mark != null) {
+            return mark.equals(labTracker.getId());
+        }
+        return tracked == null || tracked.getName() == null || tracked.getName().equals(config.getName());
+    }
+
     /** PVE answers 500 "Configuration file '…/123.conf' does not exist" for a missing VM. 595 and the rest are not "gone". */
     static boolean vmDoesNotExist(RestClientResponseException e) {
         int code = e.getStatusCode().value();
@@ -607,26 +738,44 @@ public class ProxmoxService extends BaseService {
 
             for (Integer templateId : templateIds) {
                 ProxmoxVM template = templates.get(templateId);
-                int newVmid = nextVmid(remoteServer);
                 String name = sanitizeName(ownerLabel(labTracker) + "-"
                         + labTracker.getLabStarted().getName() + "-" + template.getName());
 
-                ResponseEntity<ProxmoxActionResponse> clone = sendProxmoxRequest(
-                        nodeApi(remoteServer, "/qemu/" + templateId + "/clone"),
-                        Map.of("newid", newVmid, "name", name,
-                                "description", labTracker.getLabStarted().getName() + " for " + ownerLabel(labTracker)),
-                        HttpMethod.POST, remoteServer);
-                responses.add("Clone " + template.getName() + " -> " + newVmid + ": " + describe(clone));
+                int newVmid = 0;
+                ResponseEntity<ProxmoxActionResponse> clone = null;
+                // nextid and the clone are two calls, so another deploy can take the id in between
+                for (int attempt = 1; attempt <= CLONE_ATTEMPTS; attempt++) {
+                    newVmid = nextVmid(remoteServer);
+                    clone = sendProxmoxRequest(
+                            nodeApi(remoteServer, "/qemu/" + templateId + "/clone"),
+                            Map.of("newid", newVmid, "name", name, "description", cloneDescription(labTracker)),
+                            HttpMethod.POST, remoteServer);
+                    responses.add("Clone " + template.getName() + " -> " + newVmid + ": " + describe(clone));
+                    if (clone.getStatusCode().is2xxSuccessful() || !idTaken(clone)) {
+                        break;
+                    }
+                }
                 if (!clone.getStatusCode().is2xxSuccessful()) {
                     failures++;
                     continue;
                 }
                 ProxmoxVMConfig source = templateConfigs.get(templateId);
                 ProxmoxVM copy = labCopy(newVmid, template, source);
+                copy.setConfigured(false);
+                copy.setDeploymentSize(templateIds.size());
                 clones.add(copy);
+                recorded(labTracker);
 
-                if (!waitForTask(remoteServer, upid(clone), CLONE_TIMEOUT)) {
-                    responses.add("Clone of " + template.getName() + " did not finish");
+                Boolean cloned = taskResult(remoteServer, upid(clone), CLONE_TIMEOUT);
+                if (!Boolean.TRUE.equals(cloned)) {
+                    if (Boolean.FALSE.equals(cloned)) {
+                        // PVE removed the failed clone, so its id is free for the next one
+                        clones.remove(copy);
+                        recorded(labTracker);
+                        responses.add("Clone of " + template.getName() + " failed");
+                    } else {
+                        responses.add("Clone of " + template.getName() + " did not finish");
+                    }
                     failures++;
                     continue;
                 }
@@ -654,6 +803,8 @@ public class ProxmoxService extends BaseService {
                     }
                 }
 
+                copy.setConfigured(true);
+                recorded(labTracker);
                 if (copy.isBastion()) {
                     readMacs(remoteServer, copy, responses);
                 }
@@ -686,9 +837,9 @@ public class ProxmoxService extends BaseService {
         requireProxmox(remoteServer);
         List<String> responses = new ArrayList<>();
         try {
-            List<ProxmoxVM> current = getVMsByIds(remoteServer, vmIds(labTracker));
-            if (current.size() != labTracker.getVms().size()) {
-                return failed(labTracker, "Some lab VMs no longer exist; stop the lab to redeploy it");
+            List<ProxmoxVM> current = ownVMs(remoteServer, labTracker);
+            if (!deploymentComplete(labTracker)) {
+                return redeploy(labTracker, remoteServer);
             }
             List<ProxmoxVM> notRunning = current.stream().filter(vm -> !"running".equals(vm.getStatus())).toList();
             int failures = startVMs(notRunning, remoteServer, responses);
@@ -707,13 +858,53 @@ public class ProxmoxService extends BaseService {
         }
     }
 
+    /**
+     * Whether the copy's VMs are all its last deploy was to make, each set up in full, and none has gone since.
+     * VMs deployed before this was kept count when there are as many as the lab has templates.
+     */
+    static boolean deploymentComplete(LabTracker labTracker) {
+        List<ProxmoxVM> vms = labTracker.getVms();
+        if (vms.isEmpty()) {
+            return false;
+        }
+        if (vms.stream().anyMatch(vm -> vm.getDeploymentSize() == null)) {
+            return vms.size() == labTracker.getLabStarted().getVmIds().size();
+        }
+        return vms.stream().allMatch(vm -> Boolean.TRUE.equals(vm.getConfigured()) && vm.getDeploymentSize() == vms.size());
+    }
+
+    /**
+     * A copy whose deploy stopped partway (or that lost a VM) is not resumed as it is: it could come up missing a
+     * machine, with a NIC still on the template's bridge or without its password. A VM copy is torn down and deployed
+     * again; a mixed copy's shared networks belong to the whole copy, so it is left for a rebuild.
+     */
+    private LabActionResult redeploy(LabTracker labTracker, RemoteServer remoteServer) {
+        String reason = "The copy is missing machines or did not finish deploying";
+        if (labTracker.getLabStarted().getLabType() != LabType.VIRTUAL_MACHINE) {
+            return failed(labTracker, reason + "; rebuild it to deploy it again");
+        }
+        List<String> output = new ArrayList<>(List.of(reason + "; deploying it again"));
+        LabActionResult down = teardownProxmoxLab(labTracker, remoteServer);
+        output.add(down.getOutput());
+        if (!down.isSuccessful()) {
+            return failed(labTracker, String.join("\n", output));
+        }
+        LabActionResult up = deployProxmoxLab(labTracker, remoteServer);
+        output.add(up.getOutput());
+        return LabActionResult.builder().labTracker(labTracker).isSuccessful(up.isSuccessful())
+                .output(String.join("\n", output)).build();
+    }
+
     /** Shuts the VMs down gracefully and keeps their disks, so progress survives. */
     public LabActionResult pauseProxmoxLab(LabTracker labTracker, RemoteServer remoteServer) {
         requireProxmox(remoteServer);
         List<String> responses = new ArrayList<>();
         int failures = 0;
         try {
-            for (ProxmoxVM vm : getVMsByIds(remoteServer, vmIds(labTracker))) {
+            List<ProxmoxVM> own = ownVMs(remoteServer, labTracker);
+            // All at once: each guest may take minutes to shut down
+            List<String> shutdowns = new ArrayList<>();
+            for (ProxmoxVM vm : own) {
                 if (!"running".equals(vm.getStatus())) {
                     continue;
                 }
@@ -721,11 +912,16 @@ public class ProxmoxService extends BaseService {
                         nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/shutdown"),
                         Map.of("timeout", 120, "forceStop", 1), HttpMethod.POST, remoteServer);
                 responses.add("Shutdown " + vm.getVmid() + ": " + describe(shutdown));
-                if (!shutdown.getStatusCode().is2xxSuccessful() || !waitForTask(remoteServer, upid(shutdown), TASK_TIMEOUT)) {
+                if (shutdown.getStatusCode().is2xxSuccessful()) {
+                    shutdowns.add(upid(shutdown));
+                } else {
                     failures++;
                 }
             }
-            boolean stopped = failures == 0 && waitForVMsToReachStatus(labTracker.getVms(), remoteServer, "stopped");
+            for (boolean worked : waitForTasks(remoteServer, shutdowns, TASK_TIMEOUT)) {
+                failures += worked ? 0 : 1;
+            }
+            boolean stopped = failures == 0 && waitForVMsToReachStatus(own, remoteServer, "stopped");
             refreshVMs(labTracker, remoteServer);
             return LabActionResult.builder()
                     .labTracker(labTracker)
@@ -743,24 +939,50 @@ public class ProxmoxService extends BaseService {
         List<String> responses = new ArrayList<>();
         int failures = 0;
         try {
-            for (ProxmoxVM vm : getVMsByIds(remoteServer, vmIds(labTracker))) {
-                if (!"stopped".equals(vm.getStatus())) {
-                    ResponseEntity<ProxmoxActionResponse> stop = sendProxmoxRequest(
-                            nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/stop"), Map.of(),
-                            HttpMethod.POST, remoteServer);
-                    responses.add("Stop " + vm.getVmid() + ": " + describe(stop));
-                    if (!stop.getStatusCode().is2xxSuccessful() || !waitForTask(remoteServer, upid(stop), TASK_TIMEOUT)) {
-                        failures++;
-                        continue;
-                    }
+            // Stops, then destroys, each sent all at once and waited for together
+            List<ProxmoxVM> own = ownVMs(remoteServer, labTracker);
+            Set<Integer> notStopped = new HashSet<>();
+            List<ProxmoxVM> stopping = new ArrayList<>();
+            List<String> stops = new ArrayList<>();
+            for (ProxmoxVM vm : own) {
+                if ("stopped".equals(vm.getStatus())) {
+                    continue;
+                }
+                ResponseEntity<ProxmoxActionResponse> stop = sendProxmoxRequest(
+                        nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "/status/stop"), Map.of(),
+                        HttpMethod.POST, remoteServer);
+                responses.add("Stop " + vm.getVmid() + ": " + describe(stop));
+                if (stop.getStatusCode().is2xxSuccessful()) {
+                    stopping.add(vm);
+                    stops.add(upid(stop));
+                } else {
+                    notStopped.add(vm.getVmid());
+                }
+            }
+            boolean[] stopped = waitForTasks(remoteServer, stops, TASK_TIMEOUT);
+            for (int i = 0; i < stopped.length; i++) {
+                if (!stopped[i]) {
+                    notStopped.add(stopping.get(i).getVmid());
+                }
+            }
+            failures += notStopped.size();
+            List<String> destroys = new ArrayList<>();
+            for (ProxmoxVM vm : own) {
+                if (notStopped.contains(vm.getVmid())) {
+                    continue;
                 }
                 ResponseEntity<ProxmoxActionResponse> destroy = sendProxmoxRequest(
                         nodeApi(remoteServer, "/qemu/" + vm.getVmid() + "?purge=1&destroy-unreferenced-disks=1"),
                         null, HttpMethod.DELETE, remoteServer);
                 responses.add("Destroy " + vm.getVmid() + ": " + describe(destroy));
-                if (!destroy.getStatusCode().is2xxSuccessful() || !waitForTask(remoteServer, upid(destroy), TASK_TIMEOUT)) {
+                if (destroy.getStatusCode().is2xxSuccessful()) {
+                    destroys.add(upid(destroy));
+                } else {
                     failures++;
                 }
+            }
+            for (boolean worked : waitForTasks(remoteServer, destroys, TASK_TIMEOUT)) {
+                failures += worked ? 0 : 1;
             }
 
             if (failures == 0) {
@@ -942,22 +1164,24 @@ public class ProxmoxService extends BaseService {
         }
         synchronized (bridgeLock(remoteServer)) {
             NodeNetwork network = readNetwork(remoteServer);
-            requireNoOtherNetworkChanges(remoteServer, network.changes(), labTracker.getBridges());
-            int next = network.interfaces().stream()
-                    .map(ProxmoxNetwork::getIface)
-                    .filter(Objects::nonNull)
-                    .map(LAB_BRIDGE::matcher)
-                    .filter(Matcher::matches)
-                    .mapToInt(m -> Integer.parseInt(m.group(1)))
-                    .max()
-                    .orElse(-1) + 1;
+            // Numbers past any leftover, so a copy that still lists one never shares its number
+            int next = labBridgeNumbers(network.interfaces()).max().orElse(-1) + 1;
+            LeftoverBridges leftovers = leftoverBridges(network, labTracker.getBridges());
+            if (!leftovers.added().isEmpty()) {
+                takeBack(remoteServer, leftovers.added(), responses);
+                network = readNetwork(remoteServer);
+            }
+            List<String> allowed = new ArrayList<>(labTracker.getBridges());
+            allowed.addAll(leftovers.removed());
+            requireNoOtherNetworkChanges(remoteServer, network.changes(), allowed);
 
             List<String> created = new ArrayList<>(labTracker.getBridges());
+            labTracker.setBridges(created);
             for (String source : sourceBridges) {
                 String bridge = "abr" + next++;
                 // No address and no ports: an isolated segment that only this lab's VMs join
                 Map<String, Object> payload = Map.of("iface", bridge, "type", "bridge", "autostart", 1,
-                        "comments", "amaterasu lab " + labTracker.getId());
+                        "comments", BRIDGE_COMMENT + labTracker.getId());
                 ResponseEntity<ProxmoxActionResponse> response = sendProxmoxRequest(
                         nodeApi(remoteServer, "/network"), payload, HttpMethod.POST, remoteServer);
                 responses.add("Create bridge " + bridge + " for " + source + ": " + describe(response));
@@ -966,11 +1190,13 @@ public class ProxmoxService extends BaseService {
                 }
                 bridgeMap.put(source, bridge);
                 created.add(bridge);
+                recorded(labTracker);
             }
-            labTracker.setBridges(created);
 
             // Someone may have edited the node's network since the check above
-            String problem = otherNetworkChanges(remoteServer, readNetwork(remoteServer).changes(), created);
+            List<String> ours = new ArrayList<>(created);
+            ours.addAll(leftovers.removed());
+            String problem = otherNetworkChanges(remoteServer, readNetwork(remoteServer).changes(), ours);
             if (problem != null) {
                 responses.add(problem);
                 for (String bridge : bridgeMap.values()) {
@@ -982,12 +1208,61 @@ public class ProxmoxService extends BaseService {
                     }
                 }
                 labTracker.setBridges(created);
+                recorded(labTracker);
                 bridgeMap.clear();
             } else if (!applyNetworkChanges(remoteServer, responses)) {
                 bridgeMap.clear();
             }
         }
         return bridgeMap;
+    }
+
+    static final String BRIDGE_COMMENT = "amaterasu lab ";
+
+    private static java.util.stream.IntStream labBridgeNumbers(List<ProxmoxNetwork> interfaces) {
+        return interfaces.stream()
+                .map(ProxmoxNetwork::getIface)
+                .filter(Objects::nonNull)
+                .map(LAB_BRIDGE::matcher)
+                .filter(Matcher::matches)
+                .mapToInt(m -> Integer.parseInt(m.group(1)));
+    }
+
+    /** Unapplied lab bridge edits no copy is working on: bridges only in interfaces.new, and removals. */
+    record LeftoverBridges(List<String> added, List<String> removed) { }
+
+    /**
+     * With the node's bridge lock held, a pending edit to a lab bridge that is not {@code own} was left by a start or
+     * stop that never got to reload the network (REST restarted, the reload failed). Unapplied, it would block every
+     * start on the node. A bridge only in interfaces.new (not up, with a copy's comment) is unused and can be taken
+     * back; a pending removal is finished by the next reload.
+     */
+    static LeftoverBridges leftoverBridges(NodeNetwork network, Collection<String> own) {
+        Map<String, ProxmoxNetwork> listed = new HashMap<>();
+        network.interfaces().forEach(iface -> listed.put(iface.getIface(), iface));
+        List<String> added = new ArrayList<>();
+        List<String> removed = new ArrayList<>();
+        for (String iface : touchedInterfaces(network.changes())) {
+            if (own.contains(iface) || !LAB_BRIDGE.matcher(iface).matches()) {
+                continue;
+            }
+            ProxmoxNetwork entry = listed.get(iface);
+            if (entry == null) {
+                removed.add(iface);
+            } else if (!Integer.valueOf(1).equals(entry.getActive()) && entry.getComments() != null
+                    && entry.getComments().trim().startsWith(BRIDGE_COMMENT)) {
+                added.add(iface);
+            }
+        }
+        return new LeftoverBridges(added, removed);
+    }
+
+    private void takeBack(RemoteServer remoteServer, List<String> bridges, List<String> responses) {
+        for (String bridge : bridges) {
+            ResponseEntity<ProxmoxActionResponse> undo = sendProxmoxRequest(
+                    nodeApi(remoteServer, "/network/" + bridge), null, HttpMethod.DELETE, remoteServer);
+            responses.add("Take back unapplied bridge " + bridge + " left by an earlier start: " + describe(undo));
+        }
     }
 
     private boolean removeLabBridges(RemoteServer remoteServer, LabTracker labTracker, List<String> responses) {
@@ -999,7 +1274,10 @@ public class ProxmoxService extends BaseService {
         }
         synchronized (bridgeLock(remoteServer)) {
             NodeNetwork network = readNetwork(remoteServer);
+            // A bridge whose comment names another copy got this number after ours was gone
             Set<String> existing = network.interfaces().stream()
+                    .filter(iface -> iface.getComments() == null || !iface.getComments().trim().startsWith(BRIDGE_COMMENT)
+                            || iface.getComments().trim().equals(BRIDGE_COMMENT + labTracker.getId()))
                     .map(ProxmoxNetwork::getIface)
                     .collect(Collectors.toSet());
             List<String> present = bridges.stream().filter(existing::contains).toList();
@@ -1068,32 +1346,82 @@ public class ProxmoxService extends BaseService {
 
     /** Waits for an asynchronous Proxmox task. Calls that return no task id finished synchronously. */
     private boolean waitForTask(RemoteServer remoteServer, String upid, Duration timeout) {
+        return Boolean.TRUE.equals(taskResult(remoteServer, upid, timeout));
+    }
+
+    /** Whether the task worked; null when it did not end in time or could not be read, so its outcome is unknown. */
+    private Boolean taskResult(RemoteServer remoteServer, String upid, Duration timeout) {
         if (upid == null || !upid.startsWith("UPID:")) {
             return true;
         }
-        HttpEntity<String> entity = new HttpEntity<>(createHeaders(remoteServer));
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
-            try {
-                ResponseEntity<Map<String, Map<String, Object>>> response = restTemplate.exchange(
-                        nodeApi(remoteServer, "/tasks/" + upid + "/status"), HttpMethod.GET, entity,
-                        new ParameterizedTypeReference<>() { });
-                Map<String, Object> data = response.getBody() != null ? response.getBody().get("data") : null;
-                if (data != null && "stopped".equals(data.get("status"))) {
-                    boolean ok = "OK".equals(data.get("exitstatus"));
-                    if (!ok) {
-                        LOGGER.warn("Proxmox task {} ended with {}", upid, data.get("exitstatus"));
-                    }
-                    return ok;
-                }
-            } catch (RestClientException e) {
-                LOGGER.warn("Could not read Proxmox task {}: {}", upid, e.getMessage());
+            Map<String, Object> data = readTask(remoteServer, upid);
+            if (data != null && "stopped".equals(data.get("status"))) {
+                return taskSucceeded(upid, data.get("exitstatus"));
             }
             if (!sleep(2000)) {
-                return false;
+                return null;
             }
         }
         LOGGER.warn("Timed out waiting for Proxmox task {}", upid);
+        return null;
+    }
+
+    /** Waits for several tasks together; whether each worked, in order. A call with no task id finished already. */
+    private boolean[] waitForTasks(RemoteServer remoteServer, List<String> upids, Duration timeout) {
+        boolean[] worked = new boolean[upids.size()];
+        List<Integer> pending = new ArrayList<>();
+        for (int i = 0; i < upids.size(); i++) {
+            String upid = upids.get(i);
+            if (upid == null || !upid.startsWith("UPID:")) {
+                worked[i] = true;
+            } else {
+                pending.add(i);
+            }
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (!pending.isEmpty()) {
+            for (Iterator<Integer> it = pending.iterator(); it.hasNext(); ) {
+                int i = it.next();
+                Map<String, Object> data = readTask(remoteServer, upids.get(i));
+                if (data != null && "stopped".equals(data.get("status"))) {
+                    worked[i] = taskSucceeded(upids.get(i), data.get("exitstatus"));
+                    it.remove();
+                }
+            }
+            if (!pending.isEmpty() && (System.nanoTime() >= deadline || !sleep(2000))) {
+                LOGGER.warn("Timed out waiting for {} Proxmox task(s)", pending.size());
+                break;
+            }
+        }
+        return worked;
+    }
+
+    /** A task's status, or null when it could not be read. */
+    private Map<String, Object> readTask(RemoteServer remoteServer, String upid) {
+        try {
+            ResponseEntity<Map<String, Map<String, Object>>> response = restTemplate.exchange(
+                    nodeApi(remoteServer, "/tasks/" + upid + "/status"), HttpMethod.GET,
+                    new HttpEntity<>(createHeaders(remoteServer)), new ParameterizedTypeReference<>() { });
+            return response.getBody() != null ? response.getBody().get("data") : null;
+        } catch (RestClientException e) {
+            LOGGER.warn("Could not read Proxmox task {}: {}", upid, e.getMessage());
+            return null;
+        }
+    }
+
+    /** PVE ends a task with "OK", "WARNINGS: n" when it worked but logged warnings, or the error. */
+    boolean taskSucceeded(String upid, Object exitstatus) {
+        String status = exitstatus != null ? exitstatus.toString().trim() : "";
+        if ("OK".equals(status)) {
+            return true;
+        }
+        if (status.startsWith("WARNINGS")) {
+            LOGGER.warn("Proxmox task {} worked with {}", upid, status);
+            return true;
+        }
+        LOGGER.warn("Proxmox task {} ended with {}", upid, status);
         return false;
     }
 
@@ -1117,10 +1445,9 @@ public class ProxmoxService extends BaseService {
 
     private void refreshVMs(LabTracker labTracker, RemoteServer remoteServer) {
         try {
+            // Ids Proxmox says are gone are dropped: PVE gives them to the next clone
             List<ProxmoxVM> current = getVMsByIds(remoteServer, vmIds(labTracker));
-            if (current.size() == labTracker.getVms().size()) {
-                labTracker.setVms(new ArrayList<>(keepLabDetails(labTracker.getVms(), current)));
-            }
+            labTracker.setVms(new ArrayList<>(keepLabDetails(labTracker.getVms(), current)));
         } catch (Exception e) {
             LOGGER.warn("Could not refresh VMs for lab tracker {}: {}", labTracker.getId(), e.getMessage());
         }
@@ -1503,6 +1830,11 @@ public class ProxmoxService extends BaseService {
         return LabActionResult.builder().labTracker(labTracker).isSuccessful(false).output(output).build();
     }
 
+    /** PVE's 500 "unable to create VM 105: config file already exists" when a clone's new id is taken. */
+    static boolean idTaken(ResponseEntity<ProxmoxActionResponse> response) {
+        return !response.getStatusCode().is2xxSuccessful() && String.valueOf(upid(response)).contains("already exists");
+    }
+
     private static String upid(ResponseEntity<ProxmoxActionResponse> response) {
         return response.getBody() != null ? response.getBody().getData() : null;
     }
@@ -1555,6 +1887,21 @@ public class ProxmoxService extends BaseService {
         return sanitized.length() > 63 ? sanitized.substring(0, 63).replaceAll("-+$", "") : sanitized;
     }
 
+    /** Sized so a wave of deploys polling tasks does not leave a console open waiting for a connection. */
+    static PoolingHttpClientConnectionManager connectionManager(TlsSocketStrategy tlsSocketStrategy) {
+        PoolingHttpClientConnectionManager connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setTlsSocketStrategy(tlsSocketStrategy)
+                .setMaxConnPerRoute(MAX_CONNECTIONS_PER_NODE)
+                .setMaxConnTotal(MAX_CONNECTIONS)
+                .build();
+        connectionManager.setDefaultConnectionConfig(
+                ConnectionConfig.custom()
+                        .setConnectTimeout(Timeout.ofSeconds(10))
+                        .setSocketTimeout(Timeout.ofSeconds(30))
+                        .build());
+        return connectionManager;
+    }
+
     public static RestTemplate createRestTemplate() {
         try {
             SSLContext sslContext = SSLContextBuilder.create()
@@ -1566,18 +1913,9 @@ public class ProxmoxService extends BaseService {
                     HostnameVerificationPolicy.CLIENT,
                     NoopHostnameVerifier.INSTANCE);
 
-            PoolingHttpClientConnectionManager connectionManager = PoolingHttpClientConnectionManagerBuilder.create()
-                    .setTlsSocketStrategy(tlsSocketStrategy)
-                    .build();
-
-            connectionManager.setDefaultConnectionConfig(
-                    ConnectionConfig.custom()
-                            .setConnectTimeout(Timeout.ofSeconds(10))
-                            .setSocketTimeout(Timeout.ofSeconds(30))
-                            .build());
-
             CloseableHttpClient httpClient = HttpClients.custom()
-                    .setConnectionManager(connectionManager)
+                    .setConnectionManager(connectionManager(tlsSocketStrategy))
+                    .setDefaultRequestConfig(RequestConfig.custom().setConnectionRequestTimeout(CONNECTION_WAIT).build())
                     .build();
 
             return new RestTemplate(new HttpComponentsClientHttpRequestFactory(httpClient));

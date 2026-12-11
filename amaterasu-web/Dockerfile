@@ -22,7 +22,7 @@ LABEL maintainer="infernokun@infernokun.com" \
   description="ProjectAmaterasu web frontend" \
   org.opencontainers.image.source="https://github.com/infernokun/ProjectAmaterasu"
 
-COPY --link --chown=101:101 nginx/nginx.conf nginx/security-headers.conf /etc/nginx/
+COPY --link --chown=101:101 nginx/nginx.conf nginx/security-headers.conf nginx/real-ip.conf /etc/nginx/
 RUN set -eux \
   && apk upgrade --no-cache \
   && chown 101:101 -R /var/cache/nginx \

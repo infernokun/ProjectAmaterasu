@@ -121,6 +121,20 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual(2, len(result.warnings))
         self.assertEqual(["nginx:1"], result.images)
 
+    def test_logs_rotate_unless_the_lab_sizes_them(self):
+        web = self.rewrite(service("")).data["services"]["web"]
+        self.assertEqual({"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}}, web["logging"])
+        web = self.rewrite(service("logging: {driver: local, options: {max-size: 50m}}")).data["services"]["web"]
+        self.assertEqual({"driver": "local", "options": {"max-size": "50m", "max-file": "3"}}, web["logging"])
+        web = self.rewrite(service("logging: {driver: none}")).data["services"]["web"]
+        self.assertEqual({"driver": "none"}, web["logging"])
+
+    def test_container_disk_only_when_configured(self):
+        self.assertNotIn("storage_opt", self.rewrite(service("")).data["services"]["web"])
+        web = self.rewrite(service(""), config={"container_disk": 2 << 30}).data["services"]["web"]
+        self.assertEqual({"size": "2g"}, web["storage_opt"])
+        self.assertTrue(problems(service("storage_opt: {size: 1g}")))
+
     def test_runner_label_kept(self):
         result = self.rewrite(service("labels: {amaterasu.runner: 'True'}"))
         self.assertEqual("true", result.data["services"]["web"]["labels"]["amaterasu.runner"])

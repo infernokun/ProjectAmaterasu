@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
@@ -19,6 +19,8 @@ import { LabRunComponent } from './lab-run.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
 import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
 import { fitCell } from '../../admin/servers/availability';
+import { RoomPlayStore } from '../rooms/room-play.store';
+import { LabRunBusy, serverBusy } from './manage/lab-run-busy';
 
 type Action = EnvironmentAction;
 
@@ -36,13 +38,59 @@ export function ordinal(n: number): string {
   return `${n}${suffix}`;
 }
 
+/** How many copies a bulk action works on at once. */
+export const BULK_AT_ONCE = 4;
+const BULK_VERB: Record<BulkAction, { ing: string; done: string; not: string }> = {
+  start: { ing: 'Starting', done: 'Started', not: 'Not started' },
+  pause: { ing: 'Pausing', done: 'Paused', not: 'Not paused' },
+  stop: { ing: 'Stopping', done: 'Stopped', not: 'Not stopped' },
+  rebuild: { ing: 'Rebuilding', done: 'Rebuilt', not: 'Not rebuilt' },
+};
+
+/** A bulk action under way: how far it got, and the copies not sent yet. */
+interface BulkRun {
+  action: BulkAction;
+  total: number;
+  finished: number;
+  failed: string[];
+  skipped: number;
+  queued: string[];
+}
+
+/** A bulk action the page was closed or reloaded in the middle of: the copies it never sent. */
+export interface InterruptedBulk {
+  action: BulkAction;
+  labels: string[];
+}
+
+const bulkKey = (labId: string) => `amaterasu.bulk.${labId}`;
+
+function readInterrupted(labId: string): InterruptedBulk | null {
+  try {
+    const raw = sessionStorage.getItem(bulkKey(labId));
+    const saved = raw ? JSON.parse(raw) as InterruptedBulk : null;
+    return saved?.labels?.length && BULK_VERB[saved.action] ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeInterrupted(labId: string, saved: InterruptedBulk | null): void {
+  try {
+    if (saved?.labels.length) sessionStorage.setItem(bulkKey(labId), JSON.stringify(saved));
+    else sessionStorage.removeItem(bulkKey(labId));
+  } catch {
+    // Without storage a reload just cannot say what was left
+  }
+}
+
 /** The key a player's place in line is busy under; their request names no target. */
 const OWN = 'own';
 
 type Bucket = 'running' | 'paused' | 'failed' | 'waiting' | 'notStarted';
 export type CopyFilter = 'inUse' | Bucket | 'all';
 type Kind = 'team' | 'player' | 'shared';
-type BulkAction = 'start' | 'pause' | 'stop' | 'rebuild';
+export type BulkAction = 'start' | 'pause' | 'stop' | 'rebuild';
 
 /** One line of the copies table: a copy, a place in line, or a copy that is also in line. */
 export interface CopyRow {
@@ -68,6 +116,7 @@ let nextUid = 0;
 @Component({
   selector: 'app-environment-bar',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(window:beforeunload)': 'beforeUnload($event)' },
   imports: [RouterLink, IconComponent, StatusBadgeComponent, LabAccessComponent, CopyLifetimeComponent, LabRunComponent],
   template: `
     <section class="card env stack" aria-label="Environment">
@@ -120,7 +169,7 @@ let nextUid = 0;
               <div class="small dim note lab-state" role="status"><app-icon name="pause" size="sm" />{{ pausedNote }}</div>
             }
             @default {
-              @if (environment().linePosition; as place) {
+              @if (status() !== 'STARTING' && status() !== 'RUNNING' && environment().linePosition; as place) {
                 <div class="banner line-wait" role="status" aria-atomic="true">
                   <app-icon name="clock" size="sm" />
                   <div class="stack tight">
@@ -205,25 +254,40 @@ let nextUid = 0;
                 <div class="seg" role="group" aria-label="Teams or players">
                   @for (option of kindOptions; track option.value) {
                     <button type="button" [class.on]="kind() === option.value" [attr.aria-pressed]="kind() === option.value"
-                            (click)="kind.set(option.value)">{{ option.label }}</button>
+                            (click)="setKind(option.value)">{{ option.label }}</button>
                   }
                 </div>
               }
               @if (rows().length > searchFrom) {
                 <input class="input search" type="search" placeholder="Find a team or player" aria-label="Find a team or player"
-                       [value]="query()" (input)="query.set($any($event.target).value)">
+                       [value]="query()" (input)="setQuery($any($event.target).value)">
               }
             </div>
           }
-          @if (selectedRows().length) {
+          @if (interrupted(); as left) {
+            <div class="banner warn interrupted" role="status">
+              <app-icon name="alert" size="sm" />
+              <div class="grow small">The page was closed or reloaded during a bulk {{ bulkVerb[left.action].ing.toLowerCase() }}.
+                {{ bulkVerb[left.action].not }}: {{ left.labels.join(', ') }}.</div>
+              <button type="button" class="btn sm ghost" (click)="dismissInterrupted()">Dismiss</button>
+            </div>
+          }
+          @if (bulkRun(); as run) {
+            <div class="row bulk" role="status" aria-live="polite">
+              <app-icon name="spinner" size="sm" [spin]="true" />
+              <strong class="small">{{ bulkVerb[run.action].ing }} · {{ run.finished }} of {{ run.total }} done</strong>
+              @if (run.failed.length) {<span class="small bad">{{ run.failed.length }} did not work</span>}
+              @if (run.queued.length) {<span class="small muted">Keep this page open until the rest are sent.</span>}
+            </div>
+          } @else if (selectedRows().length) {
             <div class="row bulk" role="group" aria-label="Selected copies">
               <strong class="small">{{ selectedRows().length }} selected</strong>
+              @if (hiddenSelected(); as hidden) {<span class="small muted">· {{ hidden }} hidden by the filter, left out</span>}
               @for (action of bulkActions(); track action.action) {
-                <button type="button" class="btn sm" [class.danger]="action.action === 'stop'" [disabled]="bulkBusy()"
+                <button type="button" class="btn sm" [class.danger]="action.action === 'stop' || action.action === 'rebuild'"
                         (click)="runBulk(action.action)">{{ action.label }} {{ action.count }}</button>
               }
-              <button type="button" class="btn sm ghost" [disabled]="bulkBusy()" (click)="selected.set([])">Clear</button>
-              @if (bulkBusy()) {<app-icon name="spinner" size="sm" [spin]="true" />}
+              <button type="button" class="btn sm ghost" (click)="selected.set([])">Clear</button>
             </div>
           }
           @if (visibleRows().length) {
@@ -232,7 +296,7 @@ let nextUid = 0;
                 <thead>
                   <tr>
                     @if (selectable()) {
-                      <th class="pick"><label class="check"><input type="checkbox" [checked]="allVisibleSelected()"
+                      <th class="pick"><label class="check"><input type="checkbox" [checked]="allVisibleSelected()" [disabled]="!!bulkRun()"
                           [indeterminate]="someVisibleSelected()" (change)="toggleAll($any($event.target).checked)"
                           aria-label="Select every copy shown"></label></th>
                     }
@@ -249,7 +313,7 @@ let nextUid = 0;
                       @if (selectable()) {
                         <td class="pick">
                           @if (row.copy && row.bucket !== 'waiting') {
-                            <label class="check"><input type="checkbox" [checked]="isSelected(row.target)"
+                            <label class="check"><input type="checkbox" [checked]="isSelected(row.target)" [disabled]="!!bulkRun()"
                                 (change)="toggle(row.target, $any($event.target).checked)" [attr.aria-label]="'Select ' + row.label"></label>
                           }
                         </td>
@@ -265,6 +329,7 @@ let nextUid = 0;
                           <app-status-badge tone="work" [label]="'Waiting · ' + ordinal(row.position!)" />
                         } @else if (row.copy; as copy) {
                           <app-status-badge [tone]="copyMeta(copy).tone" [label]="copyMeta(copy).label" />
+                          @if (bulkFailed()[copy.target]; as why) {<span class="small bad bulk-failed">{{ why }}</span>}
                           @if (copyTrackers().get(copy.target); as t) {
                             @if (copyStatus(copy) === 'RUNNING') {
                               <app-copy-lifetime [tracker]="t" [allowExtend]="true" (extended)="applyTracker($event)" />
@@ -289,6 +354,10 @@ let nextUid = 0;
                           } @else if (row.copy; as copy) {
                             @if (busy()[copy.target]; as action) {
                               <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabels[action] }}</button>
+                            } @else if (isQueued(copy.target)) {
+                              <button type="button" class="btn sm" disabled><app-icon name="clock" size="sm" />Queued</button>
+                            } @else if (labBusy()) {
+                              <button type="button" class="btn sm" disabled title="Wait until the lab finishes {{ busyLabels[labBusy()!].toLowerCase() }}">{{ busyLabels[labBusy()!] }} lab…</button>
                             } @else if (stranded(copy)) {
                               @if (copy.freshOn) {
                                 <button type="button" class="btn sm primary" (click)="startFresh(copy)"><app-icon name="play" size="sm" />Start fresh on {{ copy.freshOn }}</button>
@@ -366,6 +435,9 @@ let nextUid = 0;
     .filters, .bulk { gap: 8px; flex-wrap: wrap; align-items: center; }
     .filters .search { flex: 1 1 180px; max-width: 260px; }
     .bulk { padding: 6px 10px; border-radius: 8px; background: var(--accent-soft); }
+    .bulk .bad, .bulk-failed { color: var(--bad); }
+    .interrupted { display: flex; gap: 8px; align-items: center; }
+    .interrupted .grow { flex: 1; min-width: 0; }
     .copies-table { container-type: inline-size; }
     .copies-table th.name { font-weight: inherit; text-align: left; white-space: nowrap; }
     .copies-table .kind { display: block; }
@@ -403,6 +475,16 @@ export class EnvironmentBarComponent {
   readonly environment = input.required<EnvironmentView>();
   readonly changed = output<EnvironmentView>();
 
+  private readonly lab = inject(RoomPlayStore, { optional: true });
+  private readonly labRunBusy = inject(LabRunBusy);
+  /** The lab's own name for confirms; the environment's when the lab page is not around. */
+  private readonly roomName = computed(() => {
+    const room = this.lab?.overview()?.room;
+    return room?.id === this.labId() ? room.name : this.environment().labName;
+  });
+  /** A lab-wide start, pause or stop runs; copy actions wait for it. */
+  protected readonly labBusy = computed(() => this.labRunBusy.of(this.labId()) ?? serverBusy(this.environment().labRun));
+
   protected readonly waitingNote = WAITING_NOTE;
   protected readonly pausedNote = PAUSED_NOTE;
   protected readonly failedNote = FAILED_NOTE;
@@ -418,7 +500,13 @@ export class EnvironmentBarComponent {
   protected readonly kind = signal<'both' | 'team' | 'player'>('both');
   protected readonly query = signal('');
   protected readonly selected = signal<string[]>([]);
-  protected readonly bulkBusy = signal(false);
+  protected readonly bulkVerb = BULK_VERB;
+  /** The bulk action under way; null when none is. */
+  protected readonly bulkRun = signal<BulkRun | null>(null);
+  /** Why each copy of the last bulk action did not work, by target. */
+  protected readonly bulkFailed = signal<Record<string, string>>({});
+  /** What a bulk action left unsent when the page was closed or reloaded. */
+  protected readonly interrupted = signal<InterruptedBulk | null>(null);
   protected readonly kindOptions = [
     { value: 'both' as const, label: 'Both' }, { value: 'team' as const, label: 'Teams' }, { value: 'player' as const, label: 'Players' },
   ];
@@ -525,10 +613,12 @@ export class EnvironmentBarComponent {
   protected readonly selectable = computed(() => this.environment().mode !== 'SHARED');
   private readonly selectableVisible = computed(() =>
     this.visibleRows().filter(row => row.copy && row.bucket !== 'waiting').map(row => row.target));
+  /** Selected copies on screen; a bulk action never reaches rows the filter or search hides. */
   protected readonly selectedRows = computed(() => {
     const chosen = new Set(this.selected());
-    return this.rows().filter(row => row.copy && chosen.has(row.target));
+    return this.visibleRows().filter(row => row.copy && row.bucket !== 'waiting' && chosen.has(row.target));
   });
+  protected readonly hiddenSelected = computed(() => this.selected().length - this.selectedRows().length);
   protected readonly allVisibleSelected = computed(() => {
     const visible = this.selectableVisible();
     const chosen = new Set(this.selected());
@@ -627,9 +717,40 @@ export class EnvironmentBarComponent {
     return members ? `Team · ${members} ${members === 1 ? 'member' : 'members'}` : 'Team';
   }
 
+  constructor() {
+    effect(() => {
+      const labId = this.labId();
+      untracked(() => this.interrupted.set(this.environment().canControl ? readInterrupted(labId) : null));
+    });
+  }
+
   protected setFilter(filter: CopyFilter): void {
     this.filter.set(filter);
     this.selected.set([]);
+  }
+
+  protected setKind(kind: 'both' | 'team' | 'player'): void {
+    this.kind.set(kind);
+    this.selected.set([]);
+  }
+
+  protected setQuery(query: string): void {
+    this.query.set(query);
+    this.selected.set([]);
+  }
+
+  protected isQueued(target: string): boolean {
+    return !!this.bulkRun()?.queued.includes(target);
+  }
+
+  protected dismissInterrupted(): void {
+    writeInterrupted(this.labId(), null);
+    this.interrupted.set(null);
+  }
+
+  /** Copies of a bulk action not sent yet are lost on reload, so the browser asks first. */
+  protected beforeUnload(event: BeforeUnloadEvent): void {
+    if (this.bulkRun()?.queued.length) event.preventDefault();
   }
 
   protected isSelected(target: string): boolean {
@@ -657,7 +778,7 @@ export class EnvironmentBarComponent {
   }
 
   private canBulk(copy: EnvironmentCopy, action: BulkAction): boolean {
-    if (this.busy()[copy.target] || this.stranded(copy)) return false;
+    if (this.labBusy() || this.busy()[copy.target] || this.stranded(copy)) return false;
     const status = this.copyStatus(copy);
     switch (action) {
       case 'start': return (status === 'NOT_RUNNING' && !this.environment().cannotStart) || status === 'PAUSED'
@@ -668,11 +789,12 @@ export class EnvironmentBarComponent {
     }
   }
 
-  /** Runs one action on every selected copy it applies to, one after another; Stop and Rebuild ask once first. */
+  /** Runs one action on every selected copy it applies to, a few at a time; Stop and Rebuild ask once first. */
   protected async runBulk(action: BulkAction): Promise<void> {
+    if (this.bulkRun()) return;
     const copies = this.selectedRows().map(row => row.copy!).filter(copy => this.canBulk(copy, action));
     if (!copies.length) return;
-    const name = this.environment().labName;
+    const name = this.roomName();
     const n = copies.length;
     const what = `${n} ${n === 1 ? 'copy' : 'copies'}`;
     if (action === 'stop' || action === 'rebuild') {
@@ -683,7 +805,9 @@ export class EnvironmentBarComponent {
       } : {
         title: `Rebuild ${what} of ${name}?`,
         message: `${copies.map(copy => copy.label).join(', ')} get a fresh copy on the same server. Work inside the copies is lost; scores and answers stay.`,
-        confirmLabel: 'Rebuild',
+        confirmLabel: n === 1 ? 'Rebuild' : `Rebuild ${n} copies`,
+        icon: 'refresh',
+        ...(n > 1 ? { typeToConfirm: name } : {}),
       }));
       if (choice === 'alternative') {
         await this.runEach(copies.filter(copy => this.copyStatus(copy) === 'RUNNING'), 'pause');
@@ -695,22 +819,58 @@ export class EnvironmentBarComponent {
   }
 
   private async runEach(copies: EnvironmentCopy[], action: BulkAction): Promise<void> {
-    this.bulkBusy.set(true);
-    let done = 0;
-    try {
-      for (const copy of copies) {
-        if (await this.act(copy, action, false)) done++;
-      }
-    } finally {
-      this.bulkBusy.set(false);
-    }
+    if (!copies.length || this.bulkRun()) return;
+    const labId = this.labId();
+    const queue = [...copies];
+    const labels = new Map(copies.map(copy => [copy.target, copy.label] as const));
+    const update = (change: (run: BulkRun) => BulkRun) => {
+      const run = this.bulkRun();
+      if (!run) return;
+      const next = change(run);
+      this.bulkRun.set(next);
+      writeInterrupted(labId, next.queued.length ? { action, labels: next.queued.map(target => labels.get(target) ?? target) } : null);
+    };
     this.selected.set([]);
-    const verb = { start: 'Started', pause: 'Paused', stop: 'Stopped', rebuild: 'Rebuilt' }[action];
-    const failed = copies.length - done;
-    if (failed) {
-      this.toast.show(`${verb} ${done} of ${copies.length} copies. ${failed} did not work.`, 'bad', 6000);
+    this.bulkFailed.set({});
+    this.dismissInterrupted();
+    this.bulkRun.set({ action, total: copies.length, finished: 0, failed: [], skipped: 0, queued: copies.map(copy => copy.target) });
+    update(run => run);
+    const worker = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const target = next.target;
+        update(run => ({ ...run, queued: run.queued.filter(t => t !== target) }));
+        // The copy may have changed since it was picked: started by hand, or stopped by someone else
+        const copy = this.copies().find(c => c.target === target) ?? next;
+        if (!this.canBulk(copy, action)) {
+          update(run => ({ ...run, finished: run.finished + 1, skipped: run.skipped + 1 }));
+          continue;
+        }
+        const failure = await this.request(copy, action);
+        if (failure !== null) this.bulkFailed.update(failed => ({ ...failed, [target]: failure }));
+        update(run => ({ ...run, finished: run.finished + 1, failed: failure === null ? run.failed : [...run.failed, copy.label] }));
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(BULK_AT_ONCE, copies.length) }, worker));
+    } finally {
+      const run = this.bulkRun()!;
+      this.bulkRun.set(null);
+      writeInterrupted(labId, null);
+      this.report(run);
+    }
+  }
+
+  private report(run: BulkRun): void {
+    const verb = BULK_VERB[run.action].done;
+    const done = run.finished - run.failed.length - run.skipped;
+    const copies = (n: number) => `${n} ${n === 1 ? 'copy' : 'copies'}`;
+    const skipped = run.skipped ? ` ${copies(run.skipped)} changed meanwhile and ${run.skipped === 1 ? 'was' : 'were'} left alone.` : '';
+    if (run.failed.length) {
+      this.toast.show(`${verb} ${done} of ${copies(run.total)}. Did not work: ${run.failed.join(', ')}.${skipped}`, 'bad', 10000);
+    } else if (run.skipped) {
+      this.toast.show(`${verb} ${copies(done)}.${skipped}`, 'warn', 8000);
     } else {
-      this.toast.success(`${verb} ${done} ${done === 1 ? 'copy' : 'copies'}`);
+      this.toast.success(`${verb} ${copies(done)}`);
     }
   }
 
@@ -723,7 +883,7 @@ export class EnvironmentBarComponent {
         + `Its ${what} stay on ${copy.server} until someone deletes them there; the audit log lists them.`,
       confirmLabel: `Start on ${copy.freshOn}`,
     }));
-    if (choice === 'confirm') await this.act(copy, 'start', true, true);
+    if (choice === 'confirm') await this.act(copy, 'start', true);
   }
 
   protected copyMeta(copy: EnvironmentCopy) {
@@ -731,7 +891,7 @@ export class EnvironmentBarComponent {
   }
 
   protected async stop(copy: EnvironmentCopy): Promise<void> {
-    const name = this.environment().labName;
+    const name = this.roomName();
     const tracker = copy.tracker ? new LabTracker(copy.tracker) : null;
     const lost = copy.target === 'shared' ? 'Everyone working in it loses their progress there.'
       : `${copy.label} loses its progress in this copy.`;
@@ -800,20 +960,26 @@ export class EnvironmentBarComponent {
     this.toast.show(`${label}: ${errorMessage(error) ?? 'That did not work. Try again.'}`, 'bad', 6000);
   }
 
-  protected async act(copy: EnvironmentCopy, action: Action, report = true, fresh = false): Promise<boolean> {
+  protected async act(copy: EnvironmentCopy, action: Action, fresh = false): Promise<void> {
+    const failure = await this.request(copy, action, fresh, true);
+    if (failure !== null) this.toast.show(`${copy.label}: ${failure}`, 'bad', 6000);
+  }
+
+  /** Runs one copy action; null when it worked, else why not. */
+  private async request(copy: EnvironmentCopy, action: Action, fresh = false, report = false): Promise<string | null> {
     this.busy.update(busy => ({ ...busy, [copy.target]: action }));
     try {
       const result = await firstValueFrom(fresh
         ? this.api.environmentAction(this.labId(), action, copy.target, true)
         : this.api.environmentAction(this.labId(), action, copy.target));
       if (result.environment) this.changed.emit(result.environment);
+      if (result.successful === false) return result.message || 'That did not work. Try again.';
       if (report) this.toast.success(copy.target === 'shared' ? result.message : `${copy.label}: ${result.message}`);
-      return result.successful !== false;
+      return null;
     } catch (error) {
       const body = error instanceof HttpErrorResponse ? (error.error as ApiResponse<EnvironmentActionResult> | null) : null;
       if (body?.data?.environment) this.changed.emit(body.data.environment);
-      this.toast.show(`${copy.label}: ${errorMessage(error) ?? 'That did not work. Try again.'}`, 'bad', 6000);
-      return false;
+      return errorMessage(error) ?? 'That did not work. Try again.';
     } finally {
       this.busy.update(({ [copy.target]: _, ...rest }) => rest);
     }

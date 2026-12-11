@@ -4,6 +4,7 @@ import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { ToastService } from '../../../shared/services/toast.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { PlayApiService } from '../data/play-api.service';
+import { RoomPlayStore } from '../rooms/room-play.store';
 import { EXTEND_WITHIN_MS, canExtend, copyLifetime, lifetimeDetail, lifetimeLabel, minutes, nextPause } from './copy-lifetime';
 
 /** How long a running copy has before it pauses on its own, with Extend when that is close. */
@@ -34,7 +35,10 @@ export class CopyLifetimeComponent {
   /** The copy after Extend, as a raw tracker. */
   readonly extended = output<LabTracker>();
 
-  protected readonly now = signal(Date.now());
+  private readonly tick = signal(Date.now());
+  // Inside a lab, by the server's clock
+  private readonly lab = inject(RoomPlayStore, { optional: true });
+  protected readonly now = computed(() => this.tick() + (this.lab?.clockOffset() ?? 0));
   protected readonly extending = signal(false);
 
   protected readonly life = computed(() => copyLifetime(this.tracker()));
@@ -57,7 +61,7 @@ export class CopyLifetimeComponent {
 
   constructor() {
     // Outside the zone, so the ticking never keeps a page from settling
-    const timer = inject(NgZone).runOutsideAngular(() => setInterval(() => this.now.set(Date.now()), 15_000));
+    const timer = inject(NgZone).runOutsideAngular(() => setInterval(() => this.tick.set(Date.now()), 15_000));
     inject(DestroyRef).onDestroy(() => clearInterval(timer));
   }
 
@@ -69,7 +73,7 @@ export class CopyLifetimeComponent {
       const raw = await firstValueFrom(this.api.extendCopy(tracker.id));
       const updated = new LabTracker(raw);
       this.extended.emit(updated);
-      this.now.set(Date.now());
+      this.tick.set(Date.now());
       this.toast.success(`Extended by ${this.step()}`);
     } catch (error) {
       this.toast.error('The copy could not be extended. Try again.', error);

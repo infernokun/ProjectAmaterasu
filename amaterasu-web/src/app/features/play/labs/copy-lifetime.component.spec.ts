@@ -4,6 +4,7 @@ import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { ToastService } from '../../../shared/services/toast.service';
 import { PlayApiService } from '../data/play-api.service';
+import { RoomPlayStore } from '../rooms/room-play.store';
 import { CopyLifetimeComponent } from './copy-lifetime.component';
 
 describe('CopyLifetimeComponent', () => {
@@ -18,13 +19,14 @@ describe('CopyLifetimeComponent', () => {
     ...patch,
   });
 
-  function render(copy: LabTracker | null, allowExtend = true) {
+  function render(copy: LabTracker | null, allowExtend = true, offset?: number) {
     api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['extendCopy']);
     TestBed.configureTestingModule({
       imports: [CopyLifetimeComponent],
       providers: [
         { provide: PlayApiService, useValue: api },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'show']) },
+        ...(offset !== undefined ? [{ provide: RoomPlayStore, useValue: { clockOffset: () => offset } }] : []),
       ],
     });
     fixture = TestBed.createComponent(CopyLifetimeComponent);
@@ -35,6 +37,11 @@ describe('CopyLifetimeComponent', () => {
 
   const el = () => fixture.nativeElement as HTMLElement;
   const extendButton = () => el().querySelector<HTMLButtonElement>('.extend');
+
+  it("counts down by the server's clock inside a lab", () => {
+    render(tracker(42 * MIN + 30_000), true, 30 * MIN);
+    expect(el().querySelector('.lifetime')!.textContent!.trim()).toBe('Pauses in 13 m');
+  });
 
   it('shows the time left without Extend while there is plenty', () => {
     render(tracker(42 * MIN + 30_000));

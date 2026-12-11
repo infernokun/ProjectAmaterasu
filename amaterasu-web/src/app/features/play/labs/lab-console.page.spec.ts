@@ -1,11 +1,12 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { NEVER, of } from 'rxjs';
+import { NEVER, Subject, of } from 'rxjs';
 import { AuditService } from '../../../core/services/audit.service';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
+import { WebsocketService } from '../../../services/websocket.service';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { SessionStore } from '../../../core/stores/session.store';
@@ -33,6 +34,7 @@ describe('LabConsolePage VMs', () => {
       imports: [LabConsolePage],
       providers: [
         provideRouter([]),
+        { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
         { provide: SessionStore, useValue: { canRun: () => runner, isAdmin: () => false } },
         { provide: LabTrackersStore, useValue: { byId: () => new Map([['lt1', current]]), displayState: () => () => state } },
         { provide: PlayApiService, useValue: { tracker: () => of(current), challengesForLab: () => of([]), access: () => of({}) } },
@@ -159,6 +161,7 @@ describe('LabConsolePage Docker bastion and terminals', () => {
       imports: [LabConsolePage],
       providers: [
         provideRouter([]),
+        { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
         { provide: LabTrackersStore, useValue: { byId: () => new Map([['lt1', current]]), displayState: () => () => LabStatus.ACTIVE } },
         { provide: PlayApiService, useValue: { tracker: () => of(current), challengesForLab: () => of([]), access: () => of({}) } },
         { provide: AuditService, useValue: { list: () => of({ content: [] }) } },
@@ -190,6 +193,19 @@ describe('LabConsolePage Docker bastion and terminals', () => {
     expect(tab('Terminal')!.getAttribute('aria-selected')).toBe('true');
     expect(consoles.openTerminal).toHaveBeenCalledWith('lt1', 'bastion');
     expect(el().querySelector('[aria-label="Services to open a terminal in"]')).toBeNull();
+  });
+
+  it('keeps the terminal open across a tab switch', () => {
+    render(copy(agentHost), false);
+    buttons('Terminal')[0].click();
+    fixture.detectChanges();
+    (el().querySelector('[role="tab"]') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(el().querySelector('app-service-terminal')!.closest('[hidden]')).not.toBeNull();
+    tab('Terminal')!.click();
+    fixture.detectChanges();
+    expect(el().querySelector('app-service-terminal')!.closest('[hidden]')).toBeNull();
+    expect(consoles.openTerminal).toHaveBeenCalledTimes(1);
   });
 
   it('lets those who run the lab pick any running service', () => {
@@ -227,5 +243,53 @@ describe('LabConsolePage Docker bastion and terminals', () => {
     render(copy({ ...agentHost, dockerConnection: 'SSH' }), true);
     expect(tab('Terminal')).toBeUndefined();
     expect(buttons('Terminal').length).toBe(0);
+  });
+});
+
+describe('LabConsolePage live updates', () => {
+  let fixture: ComponentFixture<LabConsolePage>;
+  let messages: Subject<unknown>;
+
+  const copy = (status: LabStatus, name = 'Pivot') => ({
+    id: 'lt9', labStatus: status, labStarted: { id: 'lab1', name, labType: LabType.VIRTUAL_MACHINE }, ownerUserId: 'u1', vms: [],
+  });
+
+  function render(lab?: object) {
+    messages = new Subject();
+    TestBed.configureTestingModule({
+      imports: [LabConsolePage],
+      providers: [
+        provideRouter([]),
+        { provide: WebsocketService, useValue: { getMessage: () => messages.asObservable() } },
+        { provide: SessionStore, useValue: { canRun: () => false, isAdmin: () => false } },
+        { provide: LabTrackersStore, useValue: { byId: () => new Map(), displayState: () => (t: LabTracker) => t.labStatus } },
+        { provide: PlayApiService, useValue: { tracker: () => of(new LabTracker(copy(LabStatus.ACTIVE))), challengesForLab: () => of([]), access: () => of({}) } },
+        { provide: AuditService, useValue: { list: () => of({ content: [] }) } },
+        ...(lab ? [{ provide: RoomPlayStore, useValue: lab }] : []),
+      ],
+    });
+    fixture = TestBed.createComponent(LabConsolePage);
+    if (!lab) fixture.componentRef.setInput('trackerId', 'lt9');
+    fixture.detectChanges();
+  }
+
+  const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  it('keeps a copy it fetched on its own up to date', async () => {
+    render();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(text()).toContain('Active');
+    messages.next({ type: 'labTracker', action: 'updated', labTracker: copy(LabStatus.PAUSED) });
+    fixture.detectChanges();
+    expect(text()).toContain('Paused');
+    messages.next({ type: 'labTracker', action: 'updated', labTracker: { ...copy(LabStatus.ACTIVE), id: 'other' } });
+    fixture.detectChanges();
+    expect(text()).toContain('Paused');
+  });
+
+  it("inside a lab, shows the lab's live copy of the viewer's environment", () => {
+    render({ roomId: () => 'r1', overview: () => ({ environment: { trackerId: 'lt9', tracker: copy(LabStatus.ACTIVE, 'Pivot live') } }) });
+    expect(text()).toContain('Pivot live');
   });
 });

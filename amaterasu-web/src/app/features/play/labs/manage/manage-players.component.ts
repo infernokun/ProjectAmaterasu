@@ -29,7 +29,8 @@ const OUT: Partial<Record<PlayerStatus, { label: string; tone: string; note: str
           <div class="row">
             <button type="button" class="btn sm" (click)="award(d.player)"><app-icon name="award" size="sm" />Award points</button>
             @if (d.copy?.deployed) {
-              <button type="button" class="btn sm" (click)="rebuild(d)"><app-icon name="refresh" size="sm" />Rebuild copy</button>
+              <button type="button" class="btn sm" [disabled]="rebuilding()" (click)="rebuild(d)">
+                @if (rebuilding()) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="refresh" size="sm" />}Rebuild copy</button>
             }
             <button type="button" class="btn sm danger" (click)="startOver(d)">Start over</button>
             @if (out(d.player); as o) {
@@ -39,6 +40,9 @@ const OUT: Partial<Record<PlayerStatus, { label: string; tone: string; note: str
             }
           </div>
         </div>
+        @if (stale()) {
+          <p class="small muted stale" role="status"><app-icon name="alert" size="sm" />Could not refresh; this is what was last loaded.</p>
+        }
         @if (out(d.player); as o) {
           <div class="banner warn" role="status"><app-icon name="lock" /><div>
             <strong>{{ o.note }}.</strong> {{ d.player.username }} cannot answer, unlock hints, run checks or reach the lab's copies, and is
@@ -215,6 +219,7 @@ const OUT: Partial<Record<PlayerStatus, { label: string; tone: string; note: str
   `,
   styleUrls: ['./manage-shared.scss'],
   styles: `
+    .stale { display: flex; gap: 6px; align-items: center; margin: 0; }
     tr.click { cursor: pointer; }
     tr.click:hover td { background: var(--surface-2); }
     tr.click:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -234,6 +239,9 @@ export class ManagePlayersComponent {
   protected readonly detail = signal<PlayerDetail | null>(null);
   protected readonly openId = signal<string | null>(null);
   protected readonly error = signal<string | null>(null);
+  /** The open player's last reload failed; the detail shown is the previous one. */
+  protected readonly stale = signal(false);
+  protected readonly rebuilding = signal(false);
 
   constructor() {
     effect(() => {
@@ -251,6 +259,7 @@ export class ManagePlayersComponent {
   protected close(): void {
     this.openId.set(null);
     this.detail.set(null);
+    this.stale.set(false);
   }
 
   protected history(detail: PlayerDetail) {
@@ -305,7 +314,8 @@ export class ManagePlayersComponent {
     const copy = detail.copy;
     if (!copy) return;
     this.actions.rebuild({ target: copy.target, label: copy.label, server: copy.server,
-      usedBy: copy.others ? `${detail.player.username} and ${othersText(copy)}` : detail.player.username });
+      usedBy: copy.others ? `${detail.player.username} and ${othersText(copy)}` : detail.player.username },
+      running => this.rebuilding.set(running));
   }
 
   protected remove(player: PlayerRow): void {
@@ -320,16 +330,22 @@ export class ManagePlayersComponent {
     try {
       if (open) {
         const [detail, list] = await Promise.all([firstValueFrom(this.api.player(id, open)), firstValueFrom(this.api.players(id))]);
-        if (this.openId() === open) this.detail.set(detail);
+        if (this.openId() === open) {
+          this.detail.set(detail);
+          this.stale.set(false);
+        }
         this.list.set(list);
       } else {
         this.list.set(await firstValueFrom(this.api.players(id)));
       }
       this.error.set(null);
     } catch (error) {
-      if (open) {
-        // Reset away or gone: back to the list
-        this.close();
+      if (open && this.openId() === open) {
+        const status = (error as { status?: number }).status;
+        // Reset away or gone: back to the list; anything else keeps what is shown
+        if (status === 404 || status === 403) this.close();
+        else if (this.detail()) this.stale.set(true);
+        else this.close();
       }
       if (!this.list()) this.error.set(errorMessage(error) ?? 'Check your connection and try again.');
     }

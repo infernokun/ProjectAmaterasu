@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, linkedSignal, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, linkedSignal, signal, untracked, viewChild } from '@angular/core';
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDragPlaceholder, CdkDropList } from '@angular/cdk/drag-drop';
 import { MatMenuModule } from '@angular/material/menu';
 import { Router, RouterLink } from '@angular/router';
@@ -13,6 +13,7 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { MarkdownComponent } from '../../../shared/ui/markdown.component';
 import { LabBuilderPage } from '../labs/lab-builder.page';
+import { LeavesEdits } from '../../play/labs/edit/leave-edit.guard';
 import { EnvironmentView } from '../../play/data/play.models';
 import { ScenarioCardComponent } from '../../play/labs/scenario-card.component';
 import { AuthorChallenge, EnvironmentMode, LabFileView, Person, RoomChanges, TeamCredit } from './authoring.service';
@@ -37,9 +38,9 @@ export { DIFFICULTIES, wrapperParts } from './difficulties';
   providers: [RoomEditorStore],
   templateUrl: './room-editor.page.html',
   styleUrl: './room-editor.page.scss',
-  host: { class: 'content' },
+  host: { class: 'content', '(window:beforeunload)': 'beforeUnload($event)' },
 })
-export class RoomEditorPage {
+export class RoomEditorPage implements LeavesEdits {
   protected readonly store = inject(RoomEditorStore);
   protected readonly session = inject(SessionStore);
   private readonly crumbs = inject(CrumbsService);
@@ -88,6 +89,13 @@ export class RoomEditorPage {
   protected readonly teamCredit = linkedSignal<TeamCredit>(() => this.store.room()?.teamCredit ?? 'SEE_TEAMMATES');
   protected readonly rules = linkedSignal<RulesDraft>(() => rulesDraft(this.store.room()));
   protected readonly rulesDirty = computed(() => !!this.store.room() && rulesChanged(this.rules(), this.store.room()));
+  /** The environment builder opened inside the Environment step. */
+  private readonly builder = viewChild(LabBuilderPage);
+  /** Set once a save or delete moves on, so leaving does not ask. */
+  private leaving = false;
+  /** Anything typed here that is not saved: the lab, the open question, a new lab, or an environment being built. */
+  readonly unsaved = computed(() => this.roomDirty() || this.store.dirty() || !!this.builder()?.unsaved()
+    || (this.isNew() && !!(this.roomName().trim() || this.scenario().trim())));
   protected readonly roomDirty = computed(() => {
     const room = this.store.room();
     return !!room && (this.rulesDirty() || this.roomName().trim() !== room.name || this.roomTag().trim() !== room.surroundTag
@@ -233,6 +241,18 @@ export class RoomEditorPage {
 
   protected difficultyLabel(level: DifficultyLevel): string {
     return DIFFICULTIES.find(d => d.value === level)?.label ?? level;
+  }
+
+  canLeave(): boolean | Promise<boolean> {
+    if (this.leaving || !this.unsaved()) return true;
+    return firstValueFrom(this.confirm.open({
+      title: 'Discard unsaved changes?', message: 'Your edits on this page are not saved and are lost if you leave.',
+      confirmLabel: 'Discard changes', cancelLabel: 'Keep editing',
+    })).then(answer => answer === 'confirm');
+  }
+
+  protected beforeUnload(event: BeforeUnloadEvent): void {
+    if (!this.leaving && this.unsaved()) event.preventDefault();
   }
 
   /** Asks before throwing away unsaved edits; true when it is fine to move on. */
@@ -410,6 +430,7 @@ export class RoomEditorPage {
     try {
       const room = await this.store.createRoom(this.changes());
       this.toast.success(`${room.name} saved as a draft`);
+      this.leaving = true;
       this.router.navigate(['/build/labs', room.id], { queryParams: { step: 'environment' }, replaceUrl: true });
     } catch (error) {
       this.toast.error('The lab could not be created.', error);
@@ -457,6 +478,7 @@ export class RoomEditorPage {
     try {
       await this.store.deleteRoom();
       this.toast.success(`${room.name} deleted`);
+      this.leaving = true;
       this.router.navigate(['/build/labs']);
     } catch (error) {
       this.toast.error(`${room.name} could not be deleted.`, error);

@@ -18,9 +18,10 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { PageHeaderComponent } from '../../../shared/ui/page-header.component';
 import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component';
+import { coalesced } from '../data/coalesced';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentMode, EnvironmentView, LabCard } from '../data/play.models';
-import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
+import { ENVIRONMENT_STATUS_META, canJoin, viewerStatus, withTrackerChange } from './environment-status';
 
 /**
  * Every lab: its scenario in a line, whether its environment runs, and how far you got. Anyone can open
@@ -209,14 +210,19 @@ export class LabsPage {
     return this.cards()
       .filter(card => !query || `${card.name} ${card.summary}`.toLowerCase().includes(query))
       .filter(card => !selected.size || (card.categories ?? []).some(c => selected.has(c.trim().toLowerCase())))
-      .map(card => ({
-        ...card,
-        view: {
-          status: card.environment ? environmentStatus(trackerOf(card.environment)) : null,
-          meta: card.environment ? ENVIRONMENT_STATUS_META[environmentStatus(trackerOf(card.environment))] : null,
-          pct: card.questionCount ? Math.round((card.solved / card.questionCount) * 100) : 0,
-        },
-      }));
+      .map(card => {
+        // A player who has not joined sees whether the lab runs, with a nudge to join
+        const status = card.environment ? viewerStatus(card.environment) : null;
+        const meta = status ? ENVIRONMENT_STATUS_META[status] : null;
+        return {
+          ...card,
+          view: {
+            status,
+            meta: meta && canJoin(card.environment) ? { ...meta, label: 'Running · Join' } : meta,
+            pct: card.questionCount ? Math.round((card.solved / card.questionCount) * 100) : 0,
+          },
+        };
+      });
   });
 
   /** Running or paused (and labs with nothing to run) first, then not running, then failed; empty groups hide. */
@@ -240,9 +246,13 @@ export class LabsPage {
   constructor() {
     this.load();
     const socket = inject(WebsocketService);
+    // Only the lab that changed, and only its environment: the whole list is costly to build
     roomActivity(socket.getMessage(), roomId => this.cards().some(card => card.id === roomId))
       .pipe(takeUntilDestroyed())
-      .subscribe(() => this.load());
+      .subscribe(roomId => {
+        this.changed.add(roomId);
+        void this.refreshChanged();
+      });
     socket.getMessage()
       .pipe(filter(isLabTrackerMessage), takeUntilDestroyed())
       .subscribe(message => {
@@ -271,7 +281,7 @@ export class LabsPage {
     this.query.set('');
   }
 
-  protected async load(): Promise<void> {
+  protected readonly load = coalesced(async () => {
     try {
       this.cards.set(await firstValueFrom(this.api.cards()));
       this.error.set('');
@@ -280,7 +290,22 @@ export class LabsPage {
     } finally {
       this.loading.set(false);
     }
-  }
+  });
+
+  /** Labs with activity since their environment was last read. */
+  private readonly changed = new Set<string>();
+  private readonly refreshChanged = coalesced(async () => {
+    const ids = [...this.changed];
+    this.changed.clear();
+    await Promise.all(ids.map(async id => {
+      try {
+        const environment = await firstValueFrom(this.api.labEnvironment(id));
+        if (environment) this.setEnvironment(id, { ...environment, copies: [], servers: [] });
+      } catch {
+        // The card keeps what it showed; the next change reads it again
+      }
+    }));
+  });
 
   protected modeTag(mode: EnvironmentMode): string {
     return mode === 'SHARED' ? 'Shared environment' : 'Copy per team or player';

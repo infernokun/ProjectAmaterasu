@@ -1,15 +1,12 @@
 import { Injectable } from '@angular/core';
 import { HttpInterceptor, HttpRequest, HttpHandler, HttpEvent, HttpErrorResponse } from '@angular/common/http';
-import { Observable, throwError, BehaviorSubject } from 'rxjs';
-import { catchError, switchMap, filter, take } from 'rxjs/operators';
-import { AuthService } from '../auth.service';
+import { Observable, of, throwError } from 'rxjs';
+import { catchError, switchMap } from 'rxjs/operators';
+import { AuthService, RefreshOutcome } from '../auth.service';
 import { EnvironmentService } from '../environment.service';
 
 @Injectable()
 export class AuthInterceptor implements HttpInterceptor {
-  private isRefreshing = false;
-  private refreshTokenSubject: BehaviorSubject<any> = new BehaviorSubject<any>(null);
-
   constructor(private authService: AuthService,
     private environmentService: EnvironmentService
   ) { }
@@ -31,26 +28,26 @@ export class AuthInterceptor implements HttpInterceptor {
       return next.handle(req);
     }
 
-    // Check if token needs refresh
+    // A token about to run out is refreshed first; if the server cannot be reached the old one still goes
     const decodedToken = this.authService.decodeToken(accessToken);
-    const isCloseToExpiry = this.authService.isTokenCloseToExpiry(decodedToken);
+    const ready$: Observable<RefreshOutcome> = decodedToken && this.authService.isTokenCloseToExpiry(decodedToken)
+      ? this.authService.refreshSession()
+      : of('ok');
 
-    if (isCloseToExpiry && !this.isRefreshing) {
-      return this.handleTokenRefreshAndRetry(req, next);
-    }
-
-    // Add access token to request
-    req = this.addTokenHeader(req, accessToken);
-
-    return next.handle(req).pipe(
-      catchError((error: HttpErrorResponse) => {
-        // Only handle 401s if environment is loaded
-        if (error.status === 401 && !this.isAuthEndpoint(req.url) && this.environmentService.settings?.restUrl) {
-          return this.handleTokenRefreshAndRetry(req, next);
-        }
-        return throwError(() => error);
-      })
-    );
+    return ready$.pipe(switchMap(outcome => {
+      const token = this.authService.getAccessToken();
+      if (outcome === 'rejected' || !token) {
+        return this.signOut(req);
+      }
+      return next.handle(this.addTokenHeader(req, token)).pipe(
+        catchError((error: unknown) => {
+          if (error instanceof HttpErrorResponse && error.status === 401) {
+            return this.refreshAndRetry(req, next, token, error);
+          }
+          return throwError(() => error);
+        })
+      );
+    }));
   }
 
   private addTokenHeader(request: HttpRequest<any>, token: string): HttpRequest<any> {
@@ -65,56 +62,39 @@ export class AuthInterceptor implements HttpInterceptor {
     return /\/api\/auth\/(login|register|refresh|logout)/.test(url) || /\/api\/application-info(\?|$)/.test(url);
   }
 
-  private handleTokenRefreshAndRetry(request: HttpRequest<any>, next: HttpHandler): Observable<HttpEvent<any>> {
-    if (!this.isRefreshing) {
-      this.isRefreshing = true;
-      this.refreshTokenSubject.next(null); // Indicate refresh is in progress, no token available yet
+  /**
+   * After a 401: refresh (or use a token another request already got) and send once more. Only a 401
+   * on that retry, or a refresh the server turns down, signs out; any other error reaches the caller.
+   */
+  private refreshAndRetry(request: HttpRequest<any>, next: HttpHandler, sentWith: string,
+    original: HttpErrorResponse): Observable<HttpEvent<any>> {
+    const current = this.authService.getAccessToken();
+    const refreshed$: Observable<RefreshOutcome> = current && current !== sentWith
+      ? of('ok')
+      : this.authService.refreshSession();
 
-
-      return this.authService.forceTokenRefresh().pipe(
-        switchMap((success: boolean) => {
-          this.isRefreshing = false; // Refresh is complete (either success or failure)
-
-          if (success) {
-            const newAccessToken = this.authService.getAccessToken();
-            if (newAccessToken) {
-              this.refreshTokenSubject.next(newAccessToken); // Emit the new token for queued requests
-              // Retry the original request with the newly obtained token
-              return next.handle(this.addTokenHeader(request, newAccessToken));
-            } else {
-              // Should not happen if refresh was successful, but handle defensively
-              this.refreshTokenSubject.next('');
-              this.authService.logout();
-              return throwError(() => new Error('Token refresh failed (no new token)'));
-            }
-          } else {
-            // Refresh failed, logout
-            this.refreshTokenSubject.next('');
+    return refreshed$.pipe(switchMap(outcome => {
+      const token = this.authService.getAccessToken();
+      if (outcome === 'rejected') {
+        this.authService.logout();
+        return throwError(() => original);
+      }
+      if (outcome !== 'ok' || !token) {
+        return throwError(() => original);
+      }
+      return next.handle(this.addTokenHeader(request, token)).pipe(
+        catchError((error: unknown) => {
+          if (error instanceof HttpErrorResponse && error.status === 401) {
             this.authService.logout();
-            return throwError(() => new Error('Token refresh failed'));
           }
-        }),
-        catchError((error) => {
-          this.isRefreshing = false;
-          this.refreshTokenSubject.next('');
-          this.authService.logout();
-          // Propagate the original refresh error
           return throwError(() => error);
         })
       );
-    } else {
-      // If a refresh is already in progress, wait for it to complete
-      return this.refreshTokenSubject.pipe(
-        filter(token => token !== null), // Wait until the refresh finishes; '' means it failed
-        take(1),
-        switchMap((token) => {
-          if (!token) {
-            return throwError(() => new Error('Token refresh failed'));
-          }
-          // Retry the original request with the newly available token
-          return next.handle(this.addTokenHeader(request, token));
-        })
-      );
-    }
+    }));
+  }
+
+  private signOut(request: HttpRequest<any>): Observable<never> {
+    this.authService.logout();
+    return throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized', url: request.url }));
   }
 }

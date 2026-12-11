@@ -24,7 +24,7 @@ uv venv && uv pip install --require-hashes -r requirements.txt
 uv run --no-project python main.py --quick-delete --dry-run
 ```
 
-With no arguments the CLI does nothing. `--quick-delete` stops and deletes every VM with less than 10 hours of uptime and an id above 120, after asking for confirmation; `--dry-run` only lists them.
+With no arguments the CLI does nothing. `--quick-delete` stops and deletes either the VMs named with `--ids 105,106` or, with `--lab-copies`, every VM Amaterasu cloned for a lab copy (its description carries an `amaterasu-copy:` line). Templates are never deleted. It lists the VMs and asks for confirmation first; `--dry-run` only lists them.
 
 Dependencies are pinned in `requirements.in` and hash-locked in `requirements.txt`; the mock's own are in `mock/requirements.in` and `mock/requirements.txt`, so the CLI's image doesn't carry them. Run `npm run deps:lock` from the repo root after changing an `.in` file.
 
@@ -39,6 +39,7 @@ Dependencies are pinned in `requirements.in` and hash-locked in `requirements.tx
 - Clones stay locked until their task finishes, and running VMs cannot be destroyed.
 - Bridges can be created and deleted and take effect once network changes are applied. Until then `/nodes/{node}/network` carries the pending `changes` diff, and a VM whose NIC is on a bridge that isn't applied fails its start task with "bridge '…' does not exist".
 - `/cluster/nextid` returns the lowest free VM id, or checks the one asked for with `?vmid=`.
+- Faults a busy node shows can be switched on with `POST /mock/faults` (no token; answers with all of them) or at start through the environment: `clone_failures` (`MOCK_CLONE_FAILURES`) fails the next N clone tasks after the POST was accepted, removing the clone so its id is handed out again, and `start_warnings` (`MOCK_START_WARNINGS`) ends start tasks with `WARNINGS: N` instead of `OK`.
 - `/version`, `/nodes/{node}/status` and `/access/permissions` answer as the PVE 9.2.2 node does, with a token that holds every privilege Amaterasu checks for.
 - VMs list like PVE's: `cpus`, `cpu` as a fraction, `mem` and `maxmem` in bytes, and an uptime that counts from the start. `status/current` adds `qmpstatus` and `agent`.
 - A NIC written without a MAC (`virtio,bridge=abr0`) gets a fresh one, as PVE does, and `cipassword` reads back masked.

@@ -118,7 +118,7 @@
                   }
                 </div>
                 @if (o.environment && envStatus() !== 'RUNNING') {
-                  <span class="small muted row env-note"><app-icon name="clock" size="sm" />{{ o.room.canRun ? 'Start the lab to work on these' : o.environment.labState === 'RUNNING' ? 'Your copy is on its way' : 'These open up once your instructor starts the lab' }}</span>
+                  <span class="small muted row env-note"><app-icon name="clock" size="sm" />{{ o.room.canRun ? 'Start the lab to work on these' : o.environment.labState === 'RUNNING' ? (o.environment.joined ? 'Your copy is on its way' : 'Join the lab to get your copy') : 'These open up once your instructor starts the lab' }}</span>
                 }
                 <span class="grow"></span>
                 <span class="legend small muted" aria-hidden="true">

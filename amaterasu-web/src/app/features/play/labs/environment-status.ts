@@ -30,6 +30,21 @@ export const ENVIRONMENT_STATUS_META: Record<EnvironmentStatus, { label: string;
   FAILED: { label: 'Failed', tone: 'bad', working: false },
 };
 
+/**
+ * The status to show for a lab's environment. A player who has not joined has no copy yet, so they see
+ * whether the lab itself runs.
+ */
+export function viewerStatus(environment: EnvironmentView | null | undefined): EnvironmentStatus {
+  const status = environmentStatus(trackerOf(environment));
+  if (!environment || environment.canControl || environment.joined || status !== 'NOT_RUNNING') return status;
+  return environment.labState === 'RUNNING' ? 'RUNNING' : environment.labState === 'PAUSED' ? 'PAUSED' : status;
+}
+
+/** A running lab the player has not joined yet. */
+export function canJoin(environment: EnvironmentView | null | undefined): boolean {
+  return !!environment && !environment.canControl && !environment.joined && environment.labState === 'RUNNING';
+}
+
 export function trackerOf(environment: EnvironmentView | null | undefined): LabTracker | null {
   return environment?.tracker ? new LabTracker(environment.tracker) : null;
 }
@@ -46,7 +61,7 @@ function isCopy(target: string, labId: string, tracker: LabTracker): boolean {
 /**
  * A live tracker change applied to a lab's environment: the viewer's copy and, for those who run the
  * lab, its list of copies. The viewer's copy is the shared one, their team's, or their own when they
- * have no team. Returns the same object when the change is not for it.
+ * have no team; a player gets it only once they joined. Returns the same object when the change is not for it.
  */
 export function withTrackerChange(
   environment: EnvironmentView,
@@ -71,7 +86,7 @@ export function withTrackerChange(
 
   const own = environment.mode === 'SHARED' ? 'shared' : teamId ? `team:${teamId}` : `player:${userId ?? ''}`;
   const same = !!environment.trackerId && environment.trackerId === tracker.id;
-  const fresh = !environment.trackerId && isCopy(own, labId, tracker);
+  const fresh = !environment.trackerId && (environment.canControl || !!environment.joined) && isCopy(own, labId, tracker);
   let next: EnvironmentView = changed ? { ...environment, copies } : environment;
   if (same || fresh) {
     next = gone ? { ...next, trackerId: null, tracker: null, status: 'NOT_RUNNING' }

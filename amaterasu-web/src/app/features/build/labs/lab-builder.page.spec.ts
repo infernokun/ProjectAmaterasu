@@ -66,6 +66,18 @@ describe('LabBuilderPage copy lifetime', () => {
     fixture.detectChanges();
   };
 
+  it('asks before leaving with unsaved edits', async () => {
+    const confirm = TestBed.inject(ConfirmService) as jasmine.SpyObj<ConfirmService>;
+    expect(fixture.componentInstance.canLeave()).toBeTrue();
+    type('idlePauseMinutes', '30');
+    confirm.open.and.returnValue(of('cancel'));
+    expect(await fixture.componentInstance.canLeave()).toBeFalse();
+    // Karma treats a real beforeunload as a page reload, so call the host listener
+    const unload = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    (fixture.componentInstance as unknown as { beforeUnload(event: BeforeUnloadEvent): void }).beforeUnload(unload);
+    expect(unload.defaultPrevented).toBeTrue();
+  });
+
   it('shows the saved limits, with empty ones off', () => {
     expect((fixture.nativeElement as HTMLElement).textContent).toContain('Copy lifetime');
     expect(field('lifetimeMinutes').value).toBe('60');

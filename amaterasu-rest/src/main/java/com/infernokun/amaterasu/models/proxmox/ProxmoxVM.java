@@ -57,6 +57,10 @@ public class ProxmoxVM {
     private String labSubnet;
     /** A bastion's NIC MACs as PVE generated them, by NIC (net0, net1, ...). */
     private Map<String, String> macs;
+    /** The deploy finished setting this clone up (its NICs and password); null on VMs deployed before this was kept. */
+    private Boolean configured;
+    /** How many VMs the deploy that made this one was to clone; null on VMs deployed before this was kept. */
+    private Integer deploymentSize;
 
     public ProxmoxVM(Integer vmid, ProxmoxVM proxmoxVM) {
         this.vmid = vmid;
@@ -90,6 +94,8 @@ public class ProxmoxVM {
             uplinkBridge = tracked.uplinkBridge;
             labSubnet = tracked.labSubnet;
             macs = tracked.macs;
+            configured = tracked.configured;
+            deploymentSize = tracked.deploymentSize;
         }
         if (guestAgent && !"running".equals(status)) {
             ready = false;

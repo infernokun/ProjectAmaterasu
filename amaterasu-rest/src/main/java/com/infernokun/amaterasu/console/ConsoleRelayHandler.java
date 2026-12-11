@@ -55,7 +55,7 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
         this(consoleSessions, remoteServerService, connector, trackerId -> { });
     }
 
-    /** {@code activity} hears the copy's tracker id whenever the browser sends something. */
+    /** {@code activity} hears the copy's tracker id whenever someone types, clicks or pastes in the console. */
     public ConsoleRelayHandler(ConsoleSessions consoleSessions, RemoteServerService remoteServerService,
                                ProxmoxConsoleConnector connector, Consumer<String> activity) {
         this.consoleSessions = consoleSessions;
@@ -119,10 +119,23 @@ public class ConsoleRelayHandler extends AbstractWebSocketHandler implements Sub
             payload.get(copy);
             relay.toUpstream(copy);
             String trackerId = copies.get(session.getId());
-            if (trackerId != null) {
+            if (trackerId != null && isInput(copy)) {
                 activity.accept(trackerId);
             }
         }
+    }
+
+    /**
+     * Whether a browser message is someone at the console: an RFB KeyEvent (4), PointerEvent (5), ClientCutText (6)
+     * or QEMU's extended key event (255). noVNC asks for a screen update (3) after every one it gets, so an open tab
+     * on a changing screen sends those forever.
+     */
+    static boolean isInput(byte[] message) {
+        if (message.length == 0) {
+            return false;
+        }
+        int type = message[0] & 0xff;
+        return type == 4 || type == 5 || type == 6 || type == 255;
     }
 
     @Override

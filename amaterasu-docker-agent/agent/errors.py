@@ -43,6 +43,14 @@ class ImagesMissing(AgentError):
     status, code = 409, "images_missing"
 
 
+class DiskLow(AgentError):
+    status, code = 507, "disk_low"
+
+
+class SubnetInUse(AgentError):
+    status, code = 409, "subnet_in_use"
+
+
 class TooLarge(AgentError):
     status, code = 413, "too_large"
 

@@ -28,6 +28,8 @@ public class ProxmoxVMConfig {
     public static final String UPLINK_NIC = "net0";
 
     private String name;
+    /** Free text; a clone's carries the mark of the copy it was made for. */
+    private String description;
     /** PVE separates tags with ';' and accepts ',' or spaces on input. */
     private String tags;
     /** The cloud-init user. Clones of a template that has one get the copy's password. */

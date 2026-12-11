@@ -6,7 +6,7 @@ import os
 import re
 
 from . import __version__, docker
-from .errors import BadRequest, DockerError, DockerUnavailable
+from .errors import BadRequest, DockerError, DockerUnavailable, Timeout
 
 GIB = 1024 ** 3
 
@@ -46,6 +46,19 @@ async def docker_info(timeout):
     return json.loads(result.out)
 
 
+def disk(config):
+    """The filesystem holding the copies, and whether it is below the floor for new copies."""
+    found = os.statvfs(config.data_dir)
+    total, available = found.f_blocks * found.f_frsize, found.f_bavail * found.f_frsize
+    return {"path": config.data_dir, "totalBytes": total, "availableBytes": available,
+            "minFreeBytes": config.min_free_disk, "low": bool(config.min_free_disk) and available < config.min_free_disk}
+
+
+def disk_message(state):
+    return (f"Only {gib(state['availableBytes'])} GiB of disk is free in {state['path']}; new copies need at least "
+            f"{gib(state['minFreeBytes'])} GiB (AGENT_MIN_FREE_DISK)")
+
+
 async def stats(config):
     info = await docker_info(config.cmd_timeout)
     before = cpu_times()
@@ -56,9 +69,8 @@ async def stats(config):
     memory = meminfo()
     total_ram = memory.get("MemTotal", 0)
     available_ram = memory.get("MemAvailable", memory.get("MemFree", 0))
-    disk = os.statvfs(config.data_dir)
-    total_disk = disk.f_blocks * disk.f_frsize
-    available_disk = disk.f_bavail * disk.f_frsize
+    space = disk(config)
+    total_disk, available_disk = space["totalBytes"], space["availableBytes"]
     with open("/proc/uptime", encoding="utf-8") as file:
         uptime = int(float(file.read().split()[0]))
     return {
@@ -73,38 +85,50 @@ async def stats(config):
         "totalDiskSpace": gib(total_disk),
         "availableDiskSpace": gib(available_disk),
         "usedDiskSpace": round(gib(total_disk) - gib(available_disk), 1),
+        "minFreeDiskSpace": gib(config.min_free_disk),
+        "diskLow": space["low"],
         "uptime": uptime,
         "bytes": {"totalRam": total_ram, "availableRam": available_ram, "totalDisk": total_disk,
-                  "availableDisk": available_disk},
+                  "availableDisk": available_disk, "minFreeDisk": config.min_free_disk},
     }
 
 
 async def health(config, fingerprint, labs):
+    """Cheap: three short docker calls at once and no per-copy work, so a busy host still answers in time."""
     body = {"status": "ok", "agent": {"version": __version__, "revision": config.revision},
             "docker": None, "compose": None, "tls": {"fingerprintSha256": fingerprint},
             "bastion": {"address": config.bastion_address, "bindAddress": config.player_address,
                         "ports": f"{config.bastion_ports[0]}-{config.bastion_ports[1]}"}
             if config.player_address else None,
             "isolation": labs.firewall.state,
-            "managedProjects": None}
-    problems = []
+            "managedProjects": labs.count(),
+            "disk": None}
+    problems, warnings = [], []
     try:
-        info = await docker_info(config.cmd_timeout)
-        version = await docker.run(["version", "--format", "{{json .Server}}"], config.cmd_timeout)
+        info, version, compose_version = await asyncio.gather(
+            docker_info(config.cmd_timeout),
+            docker.run(["version", "--format", "{{json .Server}}"], config.cmd_timeout),
+            docker.run(["compose", "version", "--short"], config.cmd_timeout))
         server = json.loads(version.out) if version.ok else {}
         body["docker"] = {"version": server.get("Version") or info.get("ServerVersion"),
                           "apiVersion": server.get("ApiVersion"), "os": info.get("OperatingSystem"),
                           "kernel": info.get("KernelVersion"), "hostname": info.get("Name")}
-        compose_version = await docker.run(["compose", "version", "--short"], config.cmd_timeout)
         body["compose"] = {"version": compose_version.out.strip().lstrip("v")} if compose_version.ok else None
         if not compose_version.ok:
             problems.append("docker compose is not available")
-        body["managedProjects"] = len(await labs.list())
-    except (DockerError, DockerUnavailable) as e:
-        problems.append(f"{e.message}: {' '.join(e.details[-3:])}")
+    except (DockerError, DockerUnavailable, Timeout) as e:
+        problems.append(f"{e.message}: {' '.join(e.details[-3:])}".rstrip(": "))
+    try:
+        body["disk"] = disk(config)
+        if body["disk"]["low"]:
+            warnings.append(disk_message(body["disk"]))
+    except OSError as e:
+        warnings.append(f"Could not read free disk space in {config.data_dir}: {e.strerror or e}")
     if problems:
         body["status"] = "degraded"
         body["problems"] = problems
+    if warnings:
+        body["warnings"] = warnings
     return body
 
 

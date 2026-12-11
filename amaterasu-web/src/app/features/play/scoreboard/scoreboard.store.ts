@@ -6,6 +6,7 @@ import { errorMessage } from '../../../core/http-error';
 import { roomActivity } from '../../../core/room-activity';
 import { SessionStore } from '../../../core/stores/session.store';
 import { WebsocketService } from '../../../services/websocket.service';
+import { coalesced } from '../data/coalesced';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomStandings } from '../data/play.models';
 
@@ -35,16 +36,17 @@ export const ScoreboardStore = signalStore(
     }),
   })),
   withMethods((store, api = inject(PlayApiService)) => {
-    async function reload(): Promise<void> {
+    // One at a time, so replies never land out of order
+    const reload = coalesced(async () => {
       const roomId = store.roomId();
       if (!roomId) return;
       try {
         const standings = await firstValueFrom(api.standings(roomId));
         if (store.roomId() === roomId) patchState(store, { standings, error: null, updatedAt: Date.now() });
       } catch (error) {
-        patchState(store, { error: errorMessage(error) ?? 'The scoreboard could not be loaded.' });
+        if (store.roomId() === roomId) patchState(store, { error: errorMessage(error) ?? 'The scoreboard could not be loaded.' });
       }
-    }
+    });
     return {
       reload,
       async load(roomId: string): Promise<void> {

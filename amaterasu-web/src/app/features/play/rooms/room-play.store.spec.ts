@@ -6,7 +6,7 @@ import { AuthService } from '../../../services/auth.service';
 import { WebsocketService } from '../../../services/websocket.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
 import { PlayApiService } from '../data/play-api.service';
-import { ChallengeView, RoomOverview } from '../data/play.models';
+import { ChallengeView, EnvironmentView, RoomOverview } from '../data/play.models';
 import { RoomPlayStore } from './room-play.store';
 
 function challenge(id: string, category: string, solved = false): ChallengeView {
@@ -76,5 +76,66 @@ describe('RoomPlayStore', () => {
     api.unlockHint.and.returnValue(throwError(() => new HttpErrorResponse({ status: 400, error: { message: 'Not enough points to use this hint' } })));
     const hint = { id: 'h1', number: 1, cost: 50, unlockAfterAttempts: 0, unlocked: false, text: null, usedAt: null };
     expect(await store.unlockHint(store.challenges()[1], hint)).toBe('Not enough points to use this hint');
+  });
+
+  it('reloads one at a time, so an older reply never lands after a newer one', async () => {
+    const store = await loaded();
+    const stale = new Subject<RoomOverview>();
+    api.overview.and.returnValue(stale.asObservable());
+    const first = store.reload();
+    api.submitFlag.and.returnValue(of({ correct: true, attempts: 1 }));
+    const answered = { ...overview, me: { ...overview.me, solved: 2 } };
+    const submitted = store.submit(store.challenges()[1], 'flag');
+    await Promise.resolve();
+    expect(api.overview).toHaveBeenCalledTimes(2);
+
+    api.overview.and.returnValue(of(answered));
+    stale.next(overview);
+    stale.complete();
+    await first;
+    await submitted;
+    expect(api.overview).toHaveBeenCalledTimes(3);
+    expect(store.overview()!.me.solved).toBe(2);
+  });
+
+  it("takes the server's clock offset from the overview", async () => {
+    overview.room.serverTime = new Date(Date.now() + 120_000).toISOString();
+    const store = await loaded();
+    expect(store.clockOffset()).toBeGreaterThan(110_000);
+  });
+
+  describe('live copy updates', () => {
+    const env = (extra: Partial<EnvironmentView>): EnvironmentView => ({
+      labId: 'def1', labName: 'Hunt', labType: 'VIRTUAL_MACHINE', mode: 'SHARED', status: 'NOT_RUNNING', trackerId: null,
+      tracker: null, canControl: false, note: null, copiesRunning: 0, labState: 'RUNNING', ...extra,
+    });
+    const push = (labStatus: string) => socket.next({ type: 'labTracker', action: 'updated',
+      labTracker: { id: 't9', labStatus, labStarted: { id: 'def1' }, roomId: 'r1' } });
+
+    it("shows a player no copy before they joined", async () => {
+      overview.environment = env({ joined: false });
+      const store = await loaded();
+      push('ACTIVE');
+      expect(store.overview()!.environment!.trackerId).toBeNull();
+      expect(api.overview).toHaveBeenCalledTimes(1);
+    });
+
+    it("reloads the lab when the viewer's copy changes state, not on every push", async () => {
+      overview.environment = env({ joined: true });
+      const store = await loaded();
+      overview = { ...overview, environment: env({ joined: true, trackerId: 't9',
+        tracker: { id: 't9', labStatus: 'ACTIVE', labStarted: { id: 'def1' }, roomId: 'r1' } }) };
+      push('ACTIVE');
+      expect(store.overview()!.environment!.trackerId).toBe('t9');
+      await Promise.resolve();
+      expect(api.overview).toHaveBeenCalledTimes(2);
+
+      push('ACTIVE');
+      await Promise.resolve();
+      expect(api.overview).toHaveBeenCalledTimes(2);
+      push('PAUSED');
+      await Promise.resolve();
+      expect(api.overview).toHaveBeenCalledTimes(3);
+    });
   });
 });

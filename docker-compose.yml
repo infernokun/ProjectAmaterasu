@@ -1,11 +1,21 @@
+# Every service's log is capped (json-file, rotated), so a long event cannot fill the disk
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   amaterasu-web:
     image: ${REGISTRY:-docker.io}/${NAMESPACE:-infernokun}/amaterasu-web:${TAG:-latest}
     #build: ./amaterasu-web
     restart: always
+    logging: *logging
     environment:
       - BASE_URL=http://amaterasu-web
       - REST_URL=/api
+      # A reverse proxy on another machine whose X-Forwarded-For nginx should believe (comma-separated)
+      - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
     ports:
       - "${WEB_PORT:-8764}:80"
     volumes:
@@ -17,6 +27,7 @@ services:
   amaterasu-db:
     image: postgres:17.11
     restart: always
+    logging: *logging
     environment:
       POSTGRES_USER: "${POSTGRES_USER:-amaterasu}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-amaterasu}"
@@ -32,6 +43,7 @@ services:
   amaterasu-redis:
     image: redis:8.8
     restart: always
+    logging: *logging
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-amaterasu}"]
     volumes:
       - amaterasu-redis:/data
@@ -45,6 +57,7 @@ services:
     image: ${REGISTRY:-docker.io}/${NAMESPACE:-infernokun}/amaterasu-rest:${TAG:-latest}
     #build: ./amaterasu-rest
     restart: always
+    logging: *logging
     ports:
       # Loopback only: nginx reaches the API over the compose network
       - "${REST_BIND:-127.0.0.1}:${REST_PORT:-8765}:8080"
@@ -96,6 +109,7 @@ services:
     image: ${REGISTRY:-docker.io}/${NAMESPACE:-infernokun}/amaterasu-proxmox-mock:${TAG:-latest}
     profiles: ["mock"]
     restart: always
+    logging: *logging
     environment:
       # The address bastions report for `ssh -p`: this host's LAN address
       MOCK_SSH_ADDRESS: "${MOCK_SSH_ADDRESS:-}"
@@ -115,6 +129,7 @@ services:
     build: ./amaterasu-docker-agent/mock
     profiles: ["mock"]
     restart: always
+    logging: *logging
     privileged: true
     environment:
       # The address bastions report for `ssh -p`: this host's LAN address
@@ -136,6 +151,7 @@ services:
     image: caddy:2.11.9-alpine
     profiles: ["tls"]
     restart: always
+    logging: *logging
     network_mode: host
     environment:
       TLS_SITES: "${TLS_SITES:-localhost}"
@@ -158,6 +174,7 @@ services:
     image: dockurr/dnsmasq:2.93
     profiles: ["dns"]
     restart: always
+    logging: *logging
     entrypoint: ["/usr/sbin/dnsmasq", "--keep-in-foreground"]
     command:
       - --no-hosts

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Observable, firstValueFrom } from 'rxjs';
 import { errorMessage } from '../../../core/http-error';
@@ -9,6 +9,8 @@ import { ToastService } from '../../../shared/services/toast.service';
 import { IconComponent } from '../../../shared/ui/icon.component';
 import { sentence } from '../../admin/servers/server-health';
 import { PlayApiService } from '../data/play-api.service';
+import { RoomPlayStore } from '../rooms/room-play.store';
+import { LabRunAction, LabRunBusy, serverBusy } from './manage/lab-run-busy';
 import { EnvironmentActionResult, EnvironmentView, LabRunView, LabState, SecurityOnionState, SecurityOnionStatus } from '../data/play.models';
 
 const STATE_META: Record<LabState, { label: string; tone: string; verb: string }> = {
@@ -38,7 +40,13 @@ export function datasetRecords(status: SecurityOnionStatus): string {
     ? `${n(status.records)} of ${n(status.expectedRecords)} records` : `${n(status.records)} ${status.records === 1 ? 'record' : 'records'}`;
 }
 
-type Busy = 'start' | 'pause' | 'stop';
+type Busy = LabRunAction;
+
+const BUSY_META: Record<Busy, { label: string; note: string | null }> = {
+  start: { label: 'Starting', note: null },
+  pause: { label: 'Pausing', note: 'Pausing every copy. This can take a few minutes.' },
+  stop: { label: 'Stopping', note: 'Stopping and removing every copy. This can take a few minutes.' },
+};
 
 /**
  * Staff controls for a lab's run: start it (a new session players join), pause it (its machines, and its questions
@@ -53,7 +61,11 @@ type Busy = 'start' | 'pause' | 'stop';
       <div class="lab-run stack tight" role="group" aria-label="Lab run">
         <div class="row run-head">
           <span class="kpi-label">Lab</span>
-          <span [class]="'chip state ' + meta().tone"><span class="dot"></span>{{ meta().label }}</span>
+          @if (busy(); as b) {
+            <span class="chip state s-work" role="status"><app-icon name="spinner" size="sm" [spin]="true" />{{ busyMeta[b].label }}…</span>
+          } @else {
+            <span [class]="'chip state ' + meta().tone"><span class="dot"></span>{{ meta().label }}</span>
+          }
           @if (changedLine(); as line) {<span class="small muted when">{{ line }}</span>}
           <span class="grow"></span>
           <div class="row run-actions">
@@ -74,6 +86,9 @@ type Busy = 'start' | 'pause' | 'stop';
           </div>
         </div>
 
+        @if (busy(); as b) {
+          @if (busyMeta[b].note; as note) {<div class="small dim busy-line" role="status">{{ note }}</div>}
+        }
         @if (r.session; as session) {
           <div class="small dim session-line"><app-icon name="users" size="sm" />Session {{ session.number }} · {{ session.players }}
             {{ session.players === 1 ? 'player' : 'players' }} joined</div>
@@ -109,6 +124,7 @@ type Busy = 'start' | 'pause' | 'stop';
     .so-head { gap: 6px 8px; align-items: center; flex-wrap: wrap; }
     .so-message { padding-left: 22px; }
     .session-line, .pause-line { display: flex; gap: 6px; align-items: center; }
+    .state app-icon { margin-inline-end: 4px; }
   `,
 })
 export class LabRunComponent {
@@ -118,10 +134,20 @@ export class LabRunComponent {
 
   readonly labId = input.required<string>();
   readonly environment = input.required<EnvironmentView>();
+  /** The lab's own name, for the Stop confirm; the lab page's or the environment's name when left out. */
+  readonly roomName = input<string | null>(null);
   readonly changed = output<EnvironmentView>();
 
+  private readonly inFlight = inject(LabRunBusy);
+  private readonly lab = inject(RoomPlayStore, { optional: true });
   protected readonly sentence = sentence;
-  protected readonly busy = signal<Busy | null>(null);
+  protected readonly busyMeta = BUSY_META;
+  /** A start, pause or stop in flight from any view of this lab on the page, or still running on the server. */
+  protected readonly busy = computed<Busy | null>(() => this.inFlight.of(this.labId()) ?? serverBusy(this.run()));
+  protected readonly name = computed(() => {
+    const room = this.lab?.overview()?.room;
+    return this.roomName() || (room?.id === this.labId() ? room.name : null) || this.environment().labName;
+  });
 
   protected readonly run = computed<LabRunView | null>(() => this.environment().labRun ?? null);
   protected readonly meta = computed(() => STATE_META[this.run()?.state ?? 'STOPPED']);
@@ -155,7 +181,7 @@ export class LabRunComponent {
   }
 
   protected async stop(): Promise<void> {
-    const name = this.environment().labName;
+    const name = this.name();
     const running = this.run()?.state === 'RUNNING';
     const choice = await firstValueFrom(this.confirm.open({
       title: `Stop ${name}?`,
@@ -170,7 +196,9 @@ export class LabRunComponent {
   }
 
   private async call(kind: Busy, request: Observable<EnvironmentActionResult>, failed: string): Promise<boolean> {
-    this.busy.set(kind);
+    if (this.busy()) return false;
+    const labId = this.labId();
+    this.inFlight.begin(labId, kind);
     try {
       const result = await firstValueFrom(request);
       if (result.environment) this.changed.emit(result.environment);
@@ -186,7 +214,7 @@ export class LabRunComponent {
       this.toast.show(`${failed}: ${errorMessage(error) ?? 'try again.'}`, 'bad', 6000);
       return false;
     } finally {
-      this.busy.set(null);
+      this.inFlight.end(labId, kind);
     }
   }
 }

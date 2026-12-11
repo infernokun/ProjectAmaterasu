@@ -1,12 +1,13 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { SessionStore } from '../../../core/stores/session.store';
+import { WebsocketService } from '../../../services/websocket.service';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { ConsoleService } from './console.service';
@@ -21,6 +22,7 @@ class FakeRfb extends EventTarget {
   background = '';
   readonly disconnect = jasmine.createSpy('disconnect');
   readonly sendCtrlAltDel = jasmine.createSpy('sendCtrlAltDel');
+  readonly sendKey = jasmine.createSpy('sendKey');
   readonly focus = jasmine.createSpy('focus');
 
   constructor(readonly target: HTMLElement, readonly channel: WebSocket, readonly options: RfbOptions) {
@@ -39,6 +41,10 @@ describe('VmConsolePage', () => {
   let fixture: ComponentFixture<VmConsolePage>;
   let consoles: jasmine.SpyObj<ConsoleService>;
   let socket: FakeSocket;
+  let messages: Subject<unknown>;
+  /** The copy is one of the user's, so the trackers store has it. */
+  let stored: boolean;
+  beforeEach(() => (stored = true));
   const tracker = (labType = LabType.VIRTUAL_MACHINE, status = 'running') => new LabTracker({
     id: 'lt1', labStatus: LabStatus.ACTIVE, labStarted: { id: 'lab1', name: 'AD Forest Breach', labType },
     remoteServer: { name: 'pve-a' }, vms: [{ vmid: 101, name: 'kali', status }, { vmid: 102, name: 'dc01', status: 'running' }],
@@ -47,6 +53,7 @@ describe('VmConsolePage', () => {
   /** Inside a lab when `lab` is set: its id and the viewer's own copy. A player unless `runner`. */
   function render(current: LabTracker, vmid = '101', lab?: { own: string | null; copy?: string }, runner = false) {
     socket = new FakeSocket();
+    messages = new Subject();
     FakeRfb.last = null;
     consoles = jasmine.createSpyObj<ConsoleService>('ConsoleService', ['open', 'connect']);
     consoles.open.and.returnValue(of({ sessionId: 's1', path: '/socket-handler/console/s1', password: 'PVEVNC:t', vmid: 101, vmName: 'kali' }));
@@ -56,7 +63,8 @@ describe('VmConsolePage', () => {
       providers: [
         provideRouter([]),
         { provide: SessionStore, useValue: { canRun: () => runner } },
-        { provide: LabTrackersStore, useValue: { byId: () => new Map([['lt1', current]]) } },
+        { provide: LabTrackersStore, useValue: { byId: () => new Map(stored ? [['lt1', current]] : []) } },
+        { provide: WebsocketService, useValue: { getMessage: () => messages.asObservable() } },
         { provide: PlayApiService, useValue: { tracker: () => of(current) } },
         { provide: ConsoleService, useValue: consoles },
         { provide: RFB_LOADER, useValue: () => Promise.resolve(FakeRfb) },
@@ -98,6 +106,25 @@ describe('VmConsolePage', () => {
     expect(text()).not.toContain('Connecting to kali');
   });
 
+  it('types pasted text into the VM and offers what the VM copied', async () => {
+    render(tracker());
+    await settle();
+    FakeRfb.last!.dispatchEvent(new Event('connect'));
+    fixture.detectChanges();
+    (Array.from(fixture.nativeElement.querySelectorAll('button')) as HTMLButtonElement[])
+      .find(button => button.textContent?.includes('Paste text'))!.click();
+    fixture.detectChanges();
+    const box = fixture.nativeElement.querySelector('#paste-in') as HTMLTextAreaElement;
+    box.value = 'id';
+    (fixture.nativeElement.querySelector('#paste-box') as HTMLFormElement).requestSubmit();
+    expect(FakeRfb.last!.sendKey.calls.allArgs()).toEqual([[0x69, null], [0x64, null]]);
+    expect(box.value).toBe('');
+
+    FakeRfb.last!.dispatchEvent(new CustomEvent('clipboard', { detail: { text: 'FLAG{from-the-vm}' } }));
+    fixture.detectChanges();
+    expect(text()).toContain('Copied in the VM:FLAG{from-the-vm}');
+  });
+
   it('shows why the console dropped and offers to reconnect', async () => {
     render(tracker());
     await settle();
@@ -135,6 +162,19 @@ describe('VmConsolePage', () => {
     render(tracker(LabType.DOCKER_COMPOSE));
     await settle();
     expect(text()).toContain('This lab has no console. Use Details to get in.');
+  });
+
+  it('follows a copy it fetched on its own, and connects once its machine runs', async () => {
+    stored = false;
+    render(tracker(LabType.VIRTUAL_MACHINE, 'stopped'));
+    await settle();
+    expect(text()).toContain("This machine isn't running right now.");
+
+    messages.next({ type: 'labTracker', action: 'updated', labTracker: tracker() });
+    fixture.detectChanges();
+    await settle();
+    expect(consoles.open).toHaveBeenCalledWith('lt1', '101');
+    expect(text()).toContain('Connecting to kali');
   });
 
   it('shows a player no VMID or server', () => {

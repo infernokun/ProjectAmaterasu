@@ -158,9 +158,10 @@ load_images() {
 db_running() { [ -n "$(compose ps -q --status running amaterasu-db 2>/dev/null)" ]; }
 psql_() { compose exec -T amaterasu-db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -XAtq -v ON_ERROR_STOP=1'; }
 
-# Same check as ci/deploy.sh: an open lab action, or a VM whose guest agent has not answered
+# Same check as ci/deploy.sh: an open lab action, a VM whose guest agent has not answered, a running or
+# paused lab, an open session, or a stopped lab still tearing down its copies
 busy() {
-  psql_ <<'SQL'
+  psql_ <<'SQL' || return 1
 select 'a transaction open for ' || date_trunc('second', now() - xact_start)
   from pg_stat_activity
  where datname = current_database() and backend_type = 'client backend'
@@ -171,6 +172,23 @@ select 'lab tracker ' || t.id || ': VM ' || (vm->>'vmid') || ' is waiting for it
  cross join json_array_elements(coalesce(nullif(t.vms, ''), '[]')::json) vm
  where t.lab_status in ('ACTIVE', 'DEGRADED', 'ACTIVE_FAILED', 'FAILED_ACTIVE')
    and vm->>'status' = 'running' and vm->>'guestAgent' = 'true' and vm->>'ready' = 'false';
+SQL
+  # Labs' run state; skipped on a database from before lab sessions, which has no such columns
+  psql_ 2>/dev/null <<'SQL' || true
+select 'lab "' || r.name || '" is ' || lower(r.lab_state)
+  from room r
+ where r.lab_state in ('RUNNING', 'PAUSED')
+union all
+select 'lab "' || coalesce(r.name, s.room_id) || '" has an open session'
+  from lab_session s
+  left join room r on r.id = s.room_id
+ where s.ended_at is null
+union all
+select 'lab "' || r.name || '" is still stopping its copies'
+  from room r
+ where r.lab_state = 'STOPPED'
+   and exists (select 1 from lab_tracker t
+                where t.room_id = r.id and t.lab_status in ('ACTIVE', 'DEGRADED', 'PAUSED'));
 SQL
 }
 

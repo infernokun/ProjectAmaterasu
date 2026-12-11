@@ -64,6 +64,9 @@ public class Lab extends StoredObject {
      */
     private String securityOnionDataset;
 
+    /** On a shared copy, players may open the VMs' consoles too; off (null) keeps them to staff. */
+    private Boolean sharedConsolesForPlayers;
+
     public String toJsonString() throws JsonProcessingException {
         ObjectMapper objectMapper = new ObjectMapper();
         return objectMapper.writeValueAsString(this);

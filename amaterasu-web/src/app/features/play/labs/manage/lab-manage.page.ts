@@ -137,6 +137,13 @@ export class LabManagePage {
     } catch (error) {
       if ((error as { status?: number }).status === 403) {
         this.denied.set('Ask an admin to add you as a facilitator of this lab.');
+      } else if (id === this.labId()) {
+        // The overview tab fills these in; until then Reset all stays off
+        const room = this.lab?.overview()?.room;
+        if (room?.id === id) {
+          this.actions.roomName.set(room.name);
+          this.actions.teamCredit.set(room.teamCredit);
+        }
       }
     }
   }

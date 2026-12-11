@@ -23,7 +23,7 @@ import { ToastService } from '../../../shared/services/toast.service';
 import { ACCESS_VERSION } from './access-version';
 import { LifetimeWarnings } from './copy-lifetime';
 import { EnvironmentBarComponent } from './environment-bar.component';
-import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf } from './environment-status';
+import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, viewerStatus } from './environment-status';
 import { LabFileDownload, fileSize } from './lab-file-download';
 import { LabClockComponent } from './lab-clock.component';
 import { LabLeaderboardComponent } from './lab-leaderboard.component';
@@ -117,7 +117,7 @@ export class LabPage {
   protected readonly overview = computed(() => this.store.overview());
   protected readonly environment = computed(() => this.overview()?.environment ?? null);
   protected readonly envStatus = computed(() => environmentStatus(trackerOf(this.environment())));
-  protected readonly envMeta = computed(() => ENVIRONMENT_STATUS_META[this.envStatus()]);
+  protected readonly envMeta = computed(() => ENVIRONMENT_STATUS_META[viewerStatus(this.environment())]);
   protected readonly byline = computed(() => {
     const room = this.overview()?.room;
     if (!room) return '';
@@ -140,7 +140,7 @@ export class LabPage {
     // The viewer's copy, wherever they are in the lab: a warning before it pauses on its own, and when it did
     effect(() => {
       const tracker = trackerOf(this.environment());
-      const now = this.clock();
+      const now = this.clock() + this.store.clockOffset();
       untracked(() => this.lifetimeWarnings.check(tracker, now).forEach(message => this.toast.show(message, 'info', 10_000)));
     });
     this.sub.set(this.readSub());
