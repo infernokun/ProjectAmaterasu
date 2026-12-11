@@ -64,7 +64,7 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
 
         @if (environment()?.labRun) {
           <section class="card run-card" aria-label="Lab run">
-            <app-lab-run [labId]="o.roomId" [environment]="environment()!" (changed)="environmentChanged($event)" />
+            <app-lab-run [labId]="o.roomId" [roomName]="o.roomName" [environment]="environment()!" (changed)="environmentChanged($event)" />
           </section>
         }
 
@@ -84,9 +84,9 @@ const MODE_LABEL = { SITE: 'Site teams', NONE: 'No teams', LAB: 'Lab teams' } as
                   }
                   <span class="chip" [class]="'chip s-' + statusMeta[copy.status].tone">{{ statusMeta[copy.status].label }}</span>
                   @if (copy.server) {
-                    <button type="button" class="btn sm ghost" [disabled]="copy.serverOnline === false || rebuilding() === copy.target"
+                    <button type="button" class="btn sm ghost" [disabled]="copy.serverOnline === false || rebuilding().has(copy.target)"
                             [attr.aria-label]="'Rebuild ' + copy.label" (click)="rebuild(copy)">
-                      @if (rebuilding() === copy.target) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="refresh" size="sm" />}
+                      @if (rebuilding().has(copy.target)) {<app-icon name="spinner" size="sm" [spin]="true" />} @else {<app-icon name="refresh" size="sm" />}
                       Rebuild</button>
                   }
                 </span>
@@ -154,11 +154,21 @@ export class ManageOverviewComponent {
     });
   }
 
-  protected readonly rebuilding = signal<string | null>(null);
+  /** Copies being rebuilt, by target. */
+  protected readonly rebuilding = signal<ReadonlySet<string>>(new Set());
 
   protected rebuild(copy: EnvironmentCopy): void {
     this.actions.rebuild({ target: copy.target, label: copy.label, server: copy.server, members: copy.members },
-      running => this.rebuilding.set(running ? copy.target : null));
+      running => this.markRebuilding(copy.target, running));
+  }
+
+  private markRebuilding(target: string, running: boolean): void {
+    this.rebuilding.update(set => {
+      const next = new Set(set);
+      if (running) next.add(target);
+      else next.delete(target);
+      return next;
+    });
   }
 
   protected reload(): void {
@@ -185,6 +195,10 @@ export class ManageOverviewComponent {
       const overview = await firstValueFrom(this.api.overview(id));
       if (id === this.actions.labId()) {
         this.overview.set(overview);
+        if (!this.actions.roomName()) {
+          this.actions.roomName.set(overview.roomName);
+          this.actions.teamCredit.set(overview.teamCredit);
+        }
         this.error.set(null);
         if (overview.environmentMode !== 'NONE') void this.loadEnvironment(id);
         else this.environment.set(null);

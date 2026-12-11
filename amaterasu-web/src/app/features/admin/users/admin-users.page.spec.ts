@@ -76,4 +76,36 @@ describe('AdminUsersPage', () => {
     expect(api.changeRole).not.toHaveBeenCalled();
     expect(select.value).toBe(Role.MEMBER);
   });
+
+  it('asks before moving someone to another team, and keeps their team when cancelled', async () => {
+    api.setTeam = jasmine.createSpy('setTeam').and.returnValue(of({ id: 'u2', username: 'jmorales', role: Role.MEMBER, disabled: false,
+      team: null }));
+    confirm.open.and.returnValue(of('cancel'));
+    const select = rowFor('jmorales').querySelector('select[aria-label^="Team"]') as HTMLSelectElement;
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(confirm.open).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Take jmorales off Red Fox?' }));
+    expect(api.setTeam).not.toHaveBeenCalled();
+    expect(select.value).toBe('t1');
+
+    confirm.open.and.returnValue(of('confirm'));
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(api.setTeam).toHaveBeenCalledWith('u2', null);
+  });
+
+  it('asks before moving the selected accounts', async () => {
+    api.setTeamMany = jasmine.createSpy('setTeamMany').and.returnValue(of([]));
+    confirm.open.and.returnValue(of('cancel'));
+    (rowFor('nsantos').querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+    fixture.detectChanges();
+    const move = fixture.nativeElement.querySelector('select[aria-label="Move to team"]') as HTMLSelectElement;
+    move.value = 't1';
+    move.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    expect(confirm.open).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Move 1 account to Red Fox?' }));
+    expect(api.setTeamMany).not.toHaveBeenCalled();
+  });
 });

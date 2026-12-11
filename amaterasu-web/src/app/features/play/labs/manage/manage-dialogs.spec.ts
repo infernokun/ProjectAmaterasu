@@ -261,4 +261,12 @@ describe('Lab management dialogs', () => {
     await fixture.whenStable();
     expect(ref.close).toHaveBeenCalledWith('Reset progress for 4 players in Pivot');
   });
+
+  it('never resets all progress without a lab name to type', () => {
+    const fixture = create(ResetAllDialogComponent, { labId: 'r1', roomName: '' });
+    const el = fixture.nativeElement as HTMLElement;
+    type(el.querySelector<HTMLInputElement>('input.reason')!, 'Dry run');
+    fixture.detectChanges();
+    expect((el.querySelector('button[type=submit]') as HTMLButtonElement).disabled).toBeTrue();
+  });
 });

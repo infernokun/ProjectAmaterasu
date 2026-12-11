@@ -119,6 +119,10 @@ export class ServerResourcesComponent {
   readonly active = input(true);
 
   protected readonly view = signal<ServerResources | null>(null);
+  /** A new server object with the same id (the page reloads its list) is the same server. */
+  private readonly serverId = computed(() => this.server().id);
+  /** The last answer per server, shown at once when switching back. */
+  private readonly seen = new Map<string, ServerResources>();
   protected readonly poller = resourcePoller(() => this.load(), computed(() => this.active()));
   protected readonly units = computed(() => {
     const usage = this.view()?.summary.usage;
@@ -128,17 +132,18 @@ export class ServerResourcesComponent {
 
   constructor() {
     effect(() => {
-      this.server().id;
+      const id = this.serverId();
       untracked(() => {
-        this.view.set(null);
+        this.view.set(this.seen.get(id) ?? null);
         this.poller.refresh();
       });
     });
   }
 
   private async load(): Promise<void> {
-    const id = this.server().id;
+    const id = this.serverId();
     const view = await firstValueFrom(this.api.resources(id));
-    if (id === this.server().id) this.view.set(view);
+    this.seen.set(id, view);
+    if (id === this.serverId()) this.view.set(view);
   }
 }

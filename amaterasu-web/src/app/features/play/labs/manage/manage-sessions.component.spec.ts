@@ -67,6 +67,9 @@ describe('ManageSessionsComponent', () => {
     await render([]);
     expect(el().textContent).toContain('No sessions yet');
     const resetAll = spyOn(actions, 'resetAll').and.resolveTo();
+    expect(el().querySelector<HTMLButtonElement>('.reset-all')!.disabled).withContext('no lab name yet').toBeTrue();
+    actions.roomName.set('Pivot');
+    fixture.detectChanges();
     el().querySelector<HTMLButtonElement>('.reset-all')!.click();
     expect(resetAll).toHaveBeenCalled();
   });

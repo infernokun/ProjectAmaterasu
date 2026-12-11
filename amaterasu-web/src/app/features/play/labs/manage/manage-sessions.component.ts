@@ -83,7 +83,8 @@ export function byWhom(username: string | null): string {
         <h3 class="h3" id="dz-h">Danger zone</h3>
         <div class="row between">
           <p class="small muted">Clear every player's answers, points and hints and the team awards in this lab. Sessions stay.</p>
-          <button type="button" class="btn sm danger reset-all" (click)="actions.resetAll()"><app-icon name="alert" size="sm" />Reset all progress</button>
+          <button type="button" class="btn sm danger reset-all" [disabled]="!actions.roomName()"
+                  [attr.title]="actions.roomName() ? null : 'Waiting for the lab to load'" (click)="actions.resetAll()"><app-icon name="alert" size="sm" />Reset all progress</button>
         </div>
       </section>
     </div>
