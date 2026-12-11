@@ -20,6 +20,9 @@ import { RoleFilter, TeamCard, UsersAdminStore } from './users-admin.store';
 
 type Tab = 'users' | 'teams';
 
+const TEAM_MOVE_NOTE = 'In labs with a copy per team this changes which copy they work in, and in labs where teams share solves, '
+  + 'whose solves they see.';
+
 const ROLE_POWERS: Record<string, string> = {
   [Role.MEMBER]: 'They can play every published lab and use the environments an admin starts for them. Nothing else.',
   [Role.FACILITATOR]: 'They can start and stop the environments of the labs they are assigned to, run the live event and award points.',
@@ -135,6 +138,18 @@ export class AdminUsersPage {
   protected async changeTeam(user: AdminUser, event: Event): Promise<void> {
     const select = event.target as HTMLSelectElement;
     const teamId = select.value || null;
+    const team = teamId ? this.store.teams().find(t => t.id === teamId)?.name ?? 'that team' : null;
+    const answer = await firstValueFrom(this.confirm.open({
+      title: team ? `Move ${user.username} to ${team}?` : `Take ${user.username} off ${user.team?.name ?? 'their team'}?`,
+      message: TEAM_MOVE_NOTE,
+      confirmLabel: team ? 'Move' : 'Take off team',
+      tone: 'primary',
+      icon: 'users',
+    }));
+    if (answer !== 'confirm') {
+      select.value = user.team?.id ?? '';
+      return;
+    }
     try {
       const updated = await this.store.moveToTeam(user.id, teamId);
       this.toast.success(updated.team ? `${user.username} moved to ${updated.team.name}` : `${user.username} has no team now`);
@@ -190,7 +205,20 @@ export class AdminUsersPage {
       return;
     }
     const teamId = choice === 'none' ? null : choice;
-    const what = teamId ? `moved to ${this.store.teams().find(t => t.id === teamId)?.name}` : 'taken off their team';
+    const team = teamId ? this.store.teams().find(t => t.id === teamId)?.name : null;
+    const what = teamId ? `moved to ${team}` : 'taken off their team';
+    const count = this.store.selected().length;
+    const accounts = `${count} ${count === 1 ? 'account' : 'accounts'}`;
+    const answer = await firstValueFrom(this.confirm.open({
+      title: teamId ? `Move ${accounts} to ${team}?` : `Take ${accounts} off their team?`,
+      message: TEAM_MOVE_NOTE,
+      confirmLabel: teamId ? `Move ${count}` : 'Take off team',
+      tone: 'primary',
+      icon: 'users',
+    }));
+    if (answer !== 'confirm') {
+      return;
+    }
     this.moving.set(true);
     try {
       const moved = await this.store.moveSelected(teamId);
