@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { Subject, of, throwError } from 'rxjs';
+import { Subject, asyncScheduler, of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { SearchResults } from '../../models/search.model';
 import { AuthService } from '../../services/auth.service';
@@ -36,7 +36,8 @@ describe('SearchStore', () => {
 
   async function settle(): Promise<void> {
     TestBed.tick();
-    await new Promise(resolve => setTimeout(resolve));
+    // Queued behind the debounce on rxjs' own timer: Chrome 131 runs a later setTimeout(0) before an earlier setInterval(0)
+    await new Promise(resolve => asyncScheduler.schedule(resolve));
     TestBed.tick();
   }
 

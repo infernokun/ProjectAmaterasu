@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { asyncScheduler, of } from 'rxjs';
 import { SearchService } from '../core/services/search.service';
 import { SEARCH_DEBOUNCE_MS } from '../core/stores/search.store';
 import { AuthService } from '../services/auth.service';
@@ -47,7 +47,8 @@ describe('GlobalSearchComponent', () => {
     input().value = text;
     input().dispatchEvent(new Event('input'));
     fixture.detectChanges();
-    await new Promise(resolve => setTimeout(resolve));
+    // Queued behind the debounce on rxjs' own timer: Chrome 131 runs a later setTimeout(0) before an earlier setInterval(0)
+    await new Promise(resolve => asyncScheduler.schedule(resolve));
     fixture.detectChanges();
   }
 
