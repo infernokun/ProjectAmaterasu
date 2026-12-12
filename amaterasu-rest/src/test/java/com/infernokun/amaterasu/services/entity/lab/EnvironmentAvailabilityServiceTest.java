@@ -684,4 +684,36 @@ class EnvironmentAvailabilityServiceTest {
         when(trackers.findAllLabTrackers()).thenReturn(List.of(first, runningCopy("b", compose, docker2, LabStatus.ACTIVE)));
         assertThat(availability.reserve(compose, null).problem()).startsWith("Every Docker host taking new labs already runs");
     }
+
+    @Test
+    void copiesStillStartingHoldTheirSubnetsAndAFailedEmptyCopyDoesNot() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 4);
+        when(servers.findAllServers()).thenReturn(List.of(docker, docker2));
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\nnetworks:\n  lab:\n    ipam:\n"
+                + "      config:\n        - subnet: 10.210.5.0/24\n");
+        hostHas(docker, "nginx:1.27");
+        hostHas(docker2, "nginx:1.27");
+        when(trackers.findAllLabTrackers()).thenReturn(List.of());
+        availability.warm(compose);
+
+        // A join rush: each admission holds its host, and the next goes elsewhere or waits
+        EnvironmentAvailabilityService.Placement first = availability.admit(compose);
+        EnvironmentAvailabilityService.Placement second = availability.admit(compose);
+        assertThat(List.of(first.server(), second.server())).containsExactlyInAnyOrder(docker, docker2);
+        assertThat(availability.admit(compose).problem()).contains("is starting a copy using a subnet");
+
+        // A failed start gives its host back
+        availability.release(first, false, null);
+        assertThat(availability.admit(compose).server()).isEqualTo(first.server());
+
+        // A copy whose start is under way, stored but not yet up, holds its host too
+        LabTracker starting = runningCopy("c", compose, docker, LabStatus.NONE);
+        starting.setStartingSince(java.time.Instant.now());
+        LabTracker failedEmpty = runningCopy("d", compose, docker2, LabStatus.FAILED);
+        failedEmpty.setServices(new java.util.ArrayList<>());
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(starting, failedEmpty));
+        EnvironmentAvailabilityService fresh = new EnvironmentAvailabilityService(servers, labs, trackers, proxmox,
+                dockerHosts, java.time.Clock.systemUTC(), null, 1, true);
+        assertThat(fresh.reserve(compose, null).server()).isEqualTo(docker2);
+    }
 }
