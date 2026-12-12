@@ -35,6 +35,14 @@ def load(lab: Path) -> dict:
     return spec
 
 
+def copy_spec(spec: dict) -> dict:
+    """lab.json's optional "resources": {"memory_gb": 1.5, "cpu_cores": 2}, what one copy needs."""
+    resources = spec.get("resources") or {}
+    if not resources:
+        return {}
+    return {"copySpec": {"memoryGb": resources.get("memory_gb"), "cpuCores": resources.get("cpu_cores")}}
+
+
 def question(q: dict, room_id: str, author: str) -> dict:
     cost = HINT_COST.get(q["difficulty"], 10)
     return {
@@ -85,7 +93,8 @@ def create(lab: Path, spec: dict, server: dict, author: str) -> None:
         return
     environment = call("POST", "/labs", params={"remoteServerId": server["id"]}, json={
         "name": spec["name"], "description": spec["description"], "version": "1.0", "labType": "DOCKER_COMPOSE",
-        "capacity": spec["capacity"], "dockerFile": spec["compose"], "createdBy": author})
+        "capacity": spec["capacity"], "dockerFile": spec["compose"], "createdBy": author,
+        **copy_spec(spec)})
     call("PUT", f"/labs/{environment['id']}/publish")
     room = call("POST", "/room", json={
         "name": spec["name"], "surroundTag": spec["surroundTag"], "scenario": spec["scenario"],
@@ -111,7 +120,10 @@ def main() -> None:
     labs = [(lab, load(lab)) for lab in lab_dirs(args.labs)]
     if args.dry_run:
         for lab, spec in labs:
-            print(f"== {lab.name}: {spec['name']} ({spec['environmentMode']}, capacity {spec['capacity']})")
+            resources = spec.get("resources") or {}
+            per_copy = (f", each copy {resources.get('memory_gb', '-')} GB / {resources.get('cpu_cores', '-')} cores"
+                        if resources else "")
+            print(f"== {lab.name}: {spec['name']} ({spec['environmentMode']}, capacity {spec['capacity']}{per_copy})")
             for name in spec.get("files", []):
                 print(f"   file {name} ({(lab / 'files' / name).stat().st_size} bytes)")
             for q in spec["questions"]:

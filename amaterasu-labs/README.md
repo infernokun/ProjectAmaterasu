@@ -7,7 +7,7 @@ Demo labs that run on a Docker lab server (a Linux laptop with Docker and the Am
 | `compose.yml` | The environment. Saved as the lab's compose file |
 | `*/Dockerfile` | The images it uses, built by `make-images.sh` |
 | `scenario.md` | The scenario players read; `{{address}}`, `{{port}}`, `{{username}}`, `{{subnet}}` and `{{password}}` fill in from the running copy |
-| `lab.json` | Name, environment mode, questions with flags, hints and points, and the files to upload |
+| `lab.json` | Name, environment mode, questions with flags, hints and points, the files to upload, and optionally what one copy needs (`resources`) |
 | `files/` | Files players download from the lab |
 
 | Lab | Machines | Questions |
@@ -30,6 +30,19 @@ The flags in this repository are stand-ins (`AMATERASU{mock_...}`).
 - Images are never pulled at the event: every image is built here, from base images pinned by exact tag (`debian:trixie-20261123-slim`, `alpine:3.23.8`).
 
 `docker/bastion` is the shared bastion image (`amaterasu-labs/bastion:1.0`: sshd, `ssh`, `curl`, `ip`, `ping`, `nc`); `linux-box-hunt` builds on it.
+
+## What one copy needs
+
+`lab.json` may say what one copy of the lab needs, in GB of memory and CPU cores:
+
+```json
+"resources": {"memory_gb": 1.5, "cpu_cores": 2}
+```
+
+Either may be left out. Placement then reserves this much per copy instead of adding up the services' limits, and each
+service without a `mem_limit`/`cpus` (or `deploy.resources.limits`) of its own gets an equal share of what the explicit
+limits leave, so the copy stays within it (at least 64 MB and 0.1 CPU, at most 4 GB and 4 CPUs per container). The
+same two fields are in the environment builder under *Each copy needs*.
 
 ## Images
 
