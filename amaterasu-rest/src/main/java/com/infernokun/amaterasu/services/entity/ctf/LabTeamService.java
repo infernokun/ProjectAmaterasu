@@ -135,7 +135,10 @@ public class LabTeamService {
         return team;
     }
 
-    /** Puts users on the team, taking them off any other team in this lab. Returns who was added. */
+    /**
+     * Puts users on the team, taking them off any other team in this lab. What they already scored stays with their
+     * old team (see TeamResolver.Credits). Returns who was added.
+     */
     @Transactional
     public List<User> addMembers(Room room, String teamId, List<String> userIds) {
         Team team = requireLabTeam(room, teamId);

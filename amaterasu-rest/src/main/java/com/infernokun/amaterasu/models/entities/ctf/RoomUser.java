@@ -1,6 +1,7 @@
 package com.infernokun.amaterasu.models.entities.ctf;
 
 import com.infernokun.amaterasu.models.PointsHistoryEntry;
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
@@ -35,13 +36,14 @@ public class RoomUser extends StoredObject {
     @Builder.Default
     private List<PointsHistoryEntry> pointsHistory = new ArrayList<>();
 
-    public void updatePoints(Integer newPoints, String reason) {
+    /** {@code team} is the team the change counts for: see {@link TeamStamp}. */
+    public void updatePoints(Integer newPoints, String reason, TeamStamp team) {
         PointsHistoryEntry entry = new PointsHistoryEntry(
                 LocalDateTime.now(),
                 newPoints,
                 newPoints - this.points,
                 reason
-        );
+        ).stamped(team);
 
         this.pointsHistory.add(entry);
         this.points = newPoints;

@@ -57,7 +57,7 @@
     <section class="card flush" aria-labelledby="tbl-h">
       <div class="card-head">
         <div><h2 class="h2" id="tbl-h">{{ teams() ? 'All teams' : 'All players' }}</h2>
-          <span class="small muted">{{ teams() ? 'Team points are the sum of member points in this lab' : 'Ties go to whoever reached the score first' }}</span></div>
+          <span class="small muted">{{ teams() ? 'Team points are what members scored while on the team' : 'Ties go to whoever reached the score first' }}</span></div>
         <label class="search table-search"><app-icon name="search" size="sm" />
           <input type="search" [placeholder]="teams() ? 'Find a team' : 'Find a player or team'" aria-label="Filter the table" [value]="store.query()" (input)="store.setQuery($any($event.target).value)"></label>
       </div>

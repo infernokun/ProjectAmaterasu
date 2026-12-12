@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.datatype.jsr310.deser.LocalDateTimeDeserializer;
 import com.fasterxml.jackson.datatype.jsr310.ser.LocalDateTimeSerializer;
+import com.infernokun.amaterasu.models.enums.TeamMode;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -26,6 +27,9 @@ public class PointsHistoryEntry {
     private String awardedBy;
     /** AWARD, CREDIT or RESET for changes staff made; null for solves, hints and older awards. */
     private String kind;
+    /** The team the change counted for, and the lab's team mode then: see {@link TeamStamp}. */
+    private String teamId;
+    private TeamMode teamMode;
 
     public PointsHistoryEntry(LocalDateTime timestamp, Integer totalPoints, Integer pointsChange, String reason) {
         this(timestamp, totalPoints, pointsChange, reason, null, null);
@@ -34,5 +38,21 @@ public class PointsHistoryEntry {
     public PointsHistoryEntry(LocalDateTime timestamp, Integer totalPoints, Integer pointsChange, String reason,
                               String awardedBy) {
         this(timestamp, totalPoints, pointsChange, reason, awardedBy, null);
+    }
+
+    public PointsHistoryEntry(LocalDateTime timestamp, Integer totalPoints, Integer pointsChange, String reason,
+                              String awardedBy, String kind) {
+        this(timestamp, totalPoints, pointsChange, reason, awardedBy, kind, null, null);
+    }
+
+    public TeamStamp teamStamp() {
+        return new TeamStamp(teamId, teamMode);
+    }
+
+    public PointsHistoryEntry stamped(TeamStamp stamp) {
+        TeamStamp known = TeamStamp.orUnknown(stamp);
+        this.teamId = known.teamId();
+        this.teamMode = known.mode();
+        return this;
     }
 }

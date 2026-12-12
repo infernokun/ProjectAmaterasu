@@ -4,6 +4,7 @@ import com.infernokun.amaterasu.components.CurrentUser;
 import com.infernokun.amaterasu.components.TeamResolver;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.PointsHistoryEntry;
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
@@ -33,7 +34,9 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -86,7 +89,7 @@ public class RoomPointsService {
     @Transactional
     public RoomUser award(Room room, User user, int points, String reason) {
         RoomUser roomUser = roomUserService.seatFor(user, room);
-        change(roomUser, points, reason, AWARD);
+        change(roomUser, points, reason, AWARD, teamResolver.stamp(room, user));
         roomUser = roomUserService.save(roomUser);
         Team team = teamResolver.teamOf(room, user);
         auditService.record("POINTS_AWARDED", "USER", user.getId(), user.getUsername(), team != null ? team.getId() : null,
@@ -148,12 +151,10 @@ public class RoomPointsService {
         Team team = teamResolver.teamOf(room, user);
         boolean shared = room.effectiveTeamCredit() == TeamCredit.SHARED_SOLVES && team != null;
         if (shared) {
+            TeamResolver.Credits credits = teamResolver.credits(room);
             answerRepository.findByCtfEntityId(question.getId()).stream()
                     .filter(other -> Boolean.TRUE.equals(other.getCorrect()) && other.getRoomUser().getUser() != null)
-                    .filter(other -> {
-                        Team theirs = teamResolver.teamOf(room, other.getRoomUser().getUser());
-                        return theirs != null && theirs.getId().equals(team.getId());
-                    })
+                    .filter(other -> credits.countsFor(team, other.getRoomUser().getUser().getId(), other.teamStamp()))
                     .findFirst()
                     .ifPresent(other -> {
                         throw new IllegalStateException(other.getRoomUser().getUser().getUsername() + " already solved "
@@ -170,13 +171,15 @@ public class RoomPointsService {
             answer.setAnswers(new ArrayList<>(attempts));
         }
         LocalDateTime now = LocalDateTime.now();
+        TeamStamp stamp = teamResolver.stamp(room, user);
         answer.setCorrect(true);
         answer.setSolvedAt(now);
         answer.setScore(points);
         answer.setCreditedBy(actor);
+        answer.stamp(stamp);
         answerRepository.save(answer);
 
-        change(roomUser, points, "Credit for " + question.getQuestion() + ": " + reason, CREDIT);
+        change(roomUser, points, "Credit for " + question.getQuestion() + ": " + reason, CREDIT, stamp);
         roomUserService.save(roomUser);
         auditService.record("CREDIT_GIVEN", "CHALLENGE", question.getId(), question.getQuestion(),
                 team != null ? team.getId() : null,
@@ -278,17 +281,12 @@ public class RoomPointsService {
             answers = answerRepository.findByRoomUserId(roomUser.getId());
         }
         int before = value(roomUser.getPoints());
-        int change;
-        if (question != null) {
-            CTFEntityAnswer answer = answers.getFirst();
-            int hints = hintCost(answer);
-            change = -value(answer.getScore()) + hints;
-        } else {
-            change = -before;
-        }
+        TeamStamp now = teamResolver.stamp(room, user);
+        Map<TeamStamp, Integer> shares = question != null ? shares(answers.getFirst()) : shares(roomUser, now);
         answerRepository.deleteAll(answers);
         String what = question != null ? question.getQuestion() : "the whole lab";
-        change(roomUser, change, "Progress reset on " + what + ": " + reason, RESET);
+        takeBack(roomUser, shares, "Progress reset on " + what + ": " + reason, now);
+        int change = value(roomUser.getPoints()) - before;
         roomUserService.save(roomUser);
         Team team = teamResolver.teamOf(room, user);
         auditService.record("PROGRESS_RESET", "USER", user.getId(), user.getUsername(), team != null ? team.getId() : null,
@@ -331,9 +329,49 @@ public class RoomPointsService {
         return new ResetAll(players, removed, awards.size());
     }
 
-    private static int hintCost(CTFEntityAnswer answer) {
-        return answer.getHintUsages() == null ? 0 : answer.getHintUsages().stream().filter(Objects::nonNull)
-                .mapToInt(usage -> value(usage.getPointsDeducted())).sum();
+    /** What one answer brought each team: its score to the solving team, less its hints to the teams that paid. */
+    private static Map<TeamStamp, Integer> shares(CTFEntityAnswer answer) {
+        Map<TeamStamp, Integer> shares = new LinkedHashMap<>();
+        shares.merge(answer.teamStamp(), value(answer.getScore()), Integer::sum);
+        if (answer.getHintUsages() != null) {
+            answer.getHintUsages().stream().filter(Objects::nonNull)
+                    .forEach(usage -> shares.merge(usage.teamStamp(), -value(usage.getPointsDeducted()), Integer::sum));
+        }
+        return shares;
+    }
+
+    /** What the player's points history brought each team; anything it does not explain goes to {@code now}. */
+    private static Map<TeamStamp, Integer> shares(RoomUser roomUser, TeamStamp now) {
+        Map<TeamStamp, Integer> shares = new LinkedHashMap<>();
+        int explained = 0;
+        for (PointsHistoryEntry entry : roomUser.getPointsHistory() == null ? List.<PointsHistoryEntry>of() : roomUser.getPointsHistory()) {
+            if (entry != null) {
+                shares.merge(entry.teamStamp(), value(entry.getPointsChange()), Integer::sum);
+                explained += value(entry.getPointsChange());
+            }
+        }
+        int rest = value(roomUser.getPoints()) - explained;
+        if (rest != 0) {
+            shares.merge(now, rest, Integer::sum);
+        }
+        return shares;
+    }
+
+    /**
+     * Takes the shares back, one history entry per team they counted for, so each team loses only what it got
+     * from the player. With nothing to take back the reset is still recorded.
+     */
+    private void takeBack(RoomUser roomUser, Map<TeamStamp, Integer> shares, String reason, TeamStamp now) {
+        boolean any = false;
+        for (Map.Entry<TeamStamp, Integer> share : shares.entrySet()) {
+            if (share.getValue() != 0) {
+                change(roomUser, -share.getValue(), reason, RESET, share.getKey());
+                any = true;
+            }
+        }
+        if (!any) {
+            change(roomUser, 0, reason, RESET, now);
+        }
     }
 
     /** Resets one seat; the answer records removed, or null when there was nothing to reset. */
@@ -347,19 +385,21 @@ public class RoomPointsService {
         if (answers.isEmpty() && points == 0) {
             return null;
         }
+        TeamStamp now = teamResolver.stamp(seat.getRoom(), seat.getUser());
+        Map<TeamStamp, Integer> shares = shares(seat, now);
         answerRepository.deleteAll(answers);
-        change(seat, -points, "Progress reset for everyone: " + reason, RESET);
+        takeBack(seat, shares, "Progress reset for everyone: " + reason, now);
         roomUserService.save(seat);
         return answers.size();
     }
 
-    private void change(RoomUser roomUser, int points, String reason, String kind) {
+    private void change(RoomUser roomUser, int points, String reason, String kind, TeamStamp team) {
         int total = value(roomUser.getPoints()) + points;
         if (roomUser.getPointsHistory() == null) {
             roomUser.setPointsHistory(new ArrayList<>());
         }
         roomUser.getPointsHistory().add(new PointsHistoryEntry(LocalDateTime.now(), total, points, reason,
-                currentUser.username(), kind));
+                currentUser.username(), kind).stamped(team));
         roomUser.setPoints(total);
         roomUser.setUpdatedAt(LocalDateTime.now());
     }

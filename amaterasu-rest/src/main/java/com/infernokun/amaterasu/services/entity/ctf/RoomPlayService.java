@@ -102,7 +102,8 @@ public class RoomPlayService {
                 .orElse(Map.of());
 
         Team myTeam = teamResolver.teamOf(room, viewerUser);
-        Map<String, Team> teams = teamResolver.teamsByUser(room);
+        TeamResolver.Credits credits = teamResolver.credits(room);
+        Map<String, Team> teams = credits.current();
         RoomOverview.Me me = viewer.map(roomUser -> {
             List<RoomUser> ranked = rank(players, frozenAt);
             int rank = ranked.indexOf(ranked.stream()
@@ -113,15 +114,14 @@ public class RoomPlayService {
         }).orElse(new RoomOverview.Me(0, 0, 0, myTeam != null ? myTeam.getId() : null,
                 myTeam != null ? myTeam.getName() : null));
 
-        // Who else on the viewer's team solved each question
-        String myTeamId = myTeam != null ? myTeam.getId() : null;
+        // Who else solved each question for the viewer's team
         String myUserId = viewerUser != null ? viewerUser.getId() : null;
         Map<String, List<String>> teammates = new HashMap<>();
-        if (myTeamId != null) {
+        if (myTeam != null) {
             answers.stream()
                     .filter(answer -> Boolean.TRUE.equals(answer.correct())
                             && !answer.userId().equals(myUserId)
-                            && myTeamId.equals(teamId(answer.userId(), teams)))
+                            && credits.countsFor(myTeam, answer.userId(), answer.teamStamp()))
                     .forEach(answer -> teammates.computeIfAbsent(answer.questionId(), key -> new ArrayList<>())
                             .add(answer.username()));
         }
@@ -226,14 +226,14 @@ public class RoomPlayService {
             return List.of();
         }
         Instant frozenAt = isStaff(room) ? null : room.frozenAt(clock);
-        Map<String, Team> teamsByUser = teamResolver.teamsByUser(room);
+        TeamResolver.Credits credits = teamResolver.credits(room);
         List<AnswerFacts> solved = answerRepository.factsByRoomAndQuestion(roomId, challenge.getId()).stream()
                 .filter(answer -> solvedBy(answer, frozenAt) && answer.solvedAt() != null && answer.creditedBy() == null)
                 .sorted(Comparator.comparing(AnswerFacts::solvedAt))
                 .toList();
         List<RoomOverview.Solve> solves = new ArrayList<>();
         for (AnswerFacts answer : solved) {
-            Team team = teamsByUser.get(answer.userId());
+            Team team = credits.teamOf(answer.userId(), answer.teamStamp());
             solves.add(new RoomOverview.Solve(solves.size() + 1, answer.username(), team != null ? team.getName() : null,
                     toInstant(answer.solvedAt())));
         }
@@ -259,7 +259,8 @@ public class RoomPlayService {
         Map<String, String> categories = ctfEntityService.findCTFEntitiesByRoomId(roomId).stream()
                 .collect(Collectors.toMap(CTFEntity::getId, RoomPlayService::categoryOf, (a, b) -> a));
         Instant hourAgo = (cutoff != null ? cutoff : Instant.now()).minus(Duration.ofHours(1));
-        Map<String, Team> teamsByUser = teamResolver.teamsByUser(room);
+        TeamResolver.Credits credits = teamResolver.credits(room);
+        Map<String, Team> teamsByUser = credits.current();
 
         List<RoomStandings.Player> players = new ArrayList<>();
         for (int i = 0; i < ranked.size(); i++) {
@@ -291,9 +292,10 @@ public class RoomPlayService {
 
         List<TeamPointsAward> awards = teamAwards(room).stream()
                 .filter(award -> cutoff == null || !isAfter(award.getAwardedAt(), cutoff)).toList();
+        Scores scores = new Scores(seated, answersByPlayer, hintsByAnswer, credits, cutoff);
         return new RoomStandings(room.getId(), room.getName(),
                 room.getCreatedAt() != null ? toInstant(room.getCreatedAt()) : null, players,
-                teams(players, teamSizes(room), awards, hourAgo), cutoff);
+                teams(players, scores, teamSizes(room), awards, hourAgo), cutoff);
     }
 
     public RoomLive live(String roomId) {
@@ -306,7 +308,8 @@ public class RoomPlayService {
         List<AnswerFacts> answers = answerRepository.factsByRoom(roomId);
         Map<String, List<HintFacts>> hintsByAnswer = hintsByAnswer(roomId);
         LocalDateTime since = LocalDateTime.now().minus(RECENT);
-        Map<String, Team> teams = teamResolver.teamsByUser(room);
+        TeamResolver.Credits credits = teamResolver.credits(room);
+        Map<String, Team> teams = credits.current();
 
         int solvesRecent = 0;
         int solvesTotal = 0;
@@ -317,7 +320,7 @@ public class RoomPlayService {
         List<RoomLive.FeedItem> feed = new ArrayList<>();
 
         for (AnswerFacts answer : answers) {
-            String team = teamName(answer.userId(), teams);
+            String team = name(credits.teamOf(answer.userId(), answer.teamStamp()));
             String question = questionTitles.getOrDefault(answer.questionId(), "");
             if (Boolean.TRUE.equals(answer.correct())) {
                 solvesTotal++;
@@ -338,7 +341,7 @@ public class RoomPlayService {
                 hintsUnlocked++;
                 hintPoints += value(usage.pointsDeducted());
                 feed.add(new RoomLive.FeedItem(RoomLive.FeedKind.HINT, toInstant(usage.usedAt()), answer.username(),
-                        team, "unlocked hint " + value(usage.usageOrder()) + " on " + question, null,
+                        name(credits.teamOf(answer.userId(), usage.teamStamp())), "unlocked hint " + value(usage.usageOrder()) + " on " + question, null,
                         -value(usage.pointsDeducted())));
             }
         }
@@ -347,7 +350,8 @@ public class RoomPlayService {
             for (PointsHistoryEntry entry : orEmpty(player.getPointsHistory())) {
                 if (entry.getAwardedBy() != null) {
                     feed.add(new RoomLive.FeedItem(RoomLive.FeedKind.AWARD, toInstant(entry.getTimestamp()),
-                            entry.getAwardedBy(), teamName(player, teams), awardText(entry, player),
+                            entry.getAwardedBy(), name(credits.teamOf(player.getUser().getId(), entry.teamStamp())),
+                            awardText(entry, player),
                             entry.getReason(), value(entry.getPointsChange())));
                 }
             }
@@ -582,12 +586,7 @@ public class RoomPlayService {
     private static List<RoomStandings.Point> history(RoomUser player) {
         List<RoomStandings.Point> points = new ArrayList<>();
         List<PointsHistoryEntry> entries = orEmpty(player.getPointsHistory());
-        // History times are stored to the second, so the starting zero must not land after them
-        LocalDateTime start = player.getCreatedAt() != null ? player.getCreatedAt().truncatedTo(ChronoUnit.SECONDS) : null;
-        if (!entries.isEmpty() && entries.getFirst().getTimestamp() != null
-                && (start == null || entries.getFirst().getTimestamp().isBefore(start))) {
-            start = entries.getFirst().getTimestamp();
-        }
+        LocalDateTime start = startOf(player);
         if (start != null) {
             points.add(new RoomStandings.Point(toInstant(start), 0));
         }
@@ -595,6 +594,18 @@ public class RoomPlayService {
             points.add(new RoomStandings.Point(toInstant(entry.getTimestamp()), value(entry.getTotalPoints())));
         }
         return points;
+    }
+
+    /** Where the player's points chart starts, at zero. */
+    private static LocalDateTime startOf(RoomUser player) {
+        List<PointsHistoryEntry> entries = orEmpty(player.getPointsHistory());
+        // History times are stored to the second, so the starting zero must not land after them
+        LocalDateTime start = player.getCreatedAt() != null ? player.getCreatedAt().truncatedTo(ChronoUnit.SECONDS) : null;
+        if (!entries.isEmpty() && entries.getFirst().getTimestamp() != null
+                && (start == null || entries.getFirst().getTimestamp().isBefore(start))) {
+            start = entries.getFirst().getTimestamp();
+        }
+        return start;
     }
 
     private static int totalAt(List<RoomStandings.Point> history, Instant at) {
@@ -637,36 +648,106 @@ public class RoomPlayService {
         return "awarded " + player.getUser().getUsername();
     }
 
-    static List<RoomStandings.TeamRow> teams(List<RoomStandings.Player> players, Map<String, Integer> sizes,
+    /** What the Teams board reads: the seated players' points history, solves and hints, up to {@code cutoff}. */
+    record Scores(List<RoomUser> seated, Map<String, List<AnswerFacts>> answersByPlayer,
+                  Map<String, List<HintFacts>> hintsByAnswer, TeamResolver.Credits credits, Instant cutoff) {
+    }
+
+    /**
+     * Each team's row. Points, solves and hints count for the team the player was on when they made them (see
+     * {@link TeamResolver.Credits}), so a player who moves leaves what they scored with their old team.
+     * {@code members} are the seated players on the team now.
+     */
+    static List<RoomStandings.TeamRow> teams(List<RoomStandings.Player> players, Scores scores, Map<String, Integer> sizes,
                                              List<TeamPointsAward> awards, Instant hourAgo) {
-        Map<String, List<RoomStandings.Player>> byTeam = new LinkedHashMap<>();
-        Map<String, String> names = new HashMap<>();
-        players.stream().filter(player -> player.teamId() != null).forEach(player -> {
-            byTeam.computeIfAbsent(player.teamId(), key -> new ArrayList<>()).add(player);
-            names.putIfAbsent(player.teamId(), player.teamName());
-        });
-        Map<String, List<TeamPointsAward>> awardsByTeam = new LinkedHashMap<>();
+        record Change(Instant at, int points) { }
+        final class Tally {
+            final String name;
+            int members;
+            int solves;
+            int hints;
+            Instant lastSolveAt;
+            final List<Change> changes = new ArrayList<>();
+
+            Tally(String name) {
+                this.name = name;
+            }
+        }
+        Map<String, Tally> byTeam = new LinkedHashMap<>();
+        players.stream().filter(player -> player.teamId() != null)
+                .forEach(player -> byTeam.computeIfAbsent(player.teamId(), key -> new Tally(player.teamName())).members++);
+
+        Instant cutoff = scores.cutoff();
+        TeamResolver.Credits credits = scores.credits();
+        for (RoomUser seat : scores.seated()) {
+            String userId = seat.getUser().getId();
+            Set<String> touched = new java.util.HashSet<>();
+            Team now = credits.current(userId);
+            if (now != null) {
+                touched.add(now.getId());
+            }
+            for (PointsHistoryEntry entry : orEmpty(seat.getPointsHistory())) {
+                if (cutoff != null && isAfter(entry.getTimestamp(), cutoff)) {
+                    continue;
+                }
+                Team team = credits.teamOf(userId, entry.teamStamp());
+                if (team != null) {
+                    byTeam.computeIfAbsent(team.getId(), key -> new Tally(team.getName())).changes
+                            .add(new Change(toInstant(entry.getTimestamp()), value(entry.getPointsChange())));
+                    touched.add(team.getId());
+                }
+            }
+            // Each team's chart starts at zero where the player's does
+            LocalDateTime start = startOf(seat);
+            if (start != null && (cutoff == null || !isAfter(start, cutoff))) {
+                touched.stream().filter(byTeam::containsKey)
+                        .forEach(teamId -> byTeam.get(teamId).changes.add(new Change(toInstant(start), 0)));
+            }
+            for (AnswerFacts answer : scores.answersByPlayer().getOrDefault(seat.getId(), List.of())) {
+                if (solvedBy(answer, cutoff)) {
+                    Team team = credits.teamOf(userId, answer.teamStamp());
+                    if (team != null) {
+                        Tally tally = byTeam.computeIfAbsent(team.getId(), key -> new Tally(team.getName()));
+                        tally.solves++;
+                        Instant at = toInstant(answer.solvedAt());
+                        if (at != null && (tally.lastSolveAt == null || at.isAfter(tally.lastSolveAt))) {
+                            tally.lastSolveAt = at;
+                        }
+                    }
+                }
+                for (HintFacts usage : scores.hintsByAnswer().getOrDefault(answer.id(), List.of())) {
+                    if (cutoff != null && isAfter(usage.usedAt(), cutoff)) {
+                        continue;
+                    }
+                    Team team = credits.teamOf(userId, usage.teamStamp());
+                    if (team != null) {
+                        byTeam.computeIfAbsent(team.getId(), key -> new Tally(team.getName())).hints++;
+                    }
+                }
+            }
+        }
         for (TeamPointsAward award : awards) {
-            awardsByTeam.computeIfAbsent(award.getTeamId(), key -> new ArrayList<>()).add(award);
-            byTeam.computeIfAbsent(award.getTeamId(), key -> new ArrayList<>());
-            names.putIfAbsent(award.getTeamId(), award.getTeamName());
+            byTeam.computeIfAbsent(award.getTeamId(), key -> new Tally(award.getTeamName())).changes
+                    .add(new Change(toInstant(award.getAwardedAt()), value(award.getPoints())));
         }
 
         List<RoomStandings.TeamRow> rows = byTeam.entrySet().stream().map(entry -> {
-            List<RoomStandings.Player> members = entry.getValue();
-            List<TeamPointsAward> extra = awardsByTeam.getOrDefault(entry.getKey(), List.of());
-            int bonus = extra.stream().mapToInt(award -> value(award.getPoints())).sum();
-            int bonusLastHour = extra.stream().filter(award -> award.getAwardedAt() != null
-                    && toInstant(award.getAwardedAt()).isAfter(hourAgo)).mapToInt(award -> value(award.getPoints())).sum();
-            return new RoomStandings.TeamRow(0, entry.getKey(), names.get(entry.getKey()), members.size(),
-                    Math.max(members.size(), sizes.getOrDefault(entry.getKey(), 0)),
-                    members.stream().mapToInt(RoomStandings.Player::points).sum() + bonus,
-                    members.stream().mapToInt(RoomStandings.Player::solves).sum(),
-                    members.stream().mapToInt(RoomStandings.Player::hintsUsed).sum(),
-                    members.stream().map(RoomStandings.Player::lastSolveAt).filter(Objects::nonNull)
-                            .max(Comparator.naturalOrder()).orElse(null),
-                    members.stream().mapToInt(RoomStandings.Player::lastHourChange).sum() + bonusLastHour,
-                    teamHistory(members, extra));
+            Tally tally = entry.getValue();
+            List<Change> changes = tally.changes.stream()
+                    .sorted(Comparator.comparing(Change::at, Comparator.nullsFirst(Comparator.naturalOrder()))).toList();
+            List<RoomStandings.Point> history = new ArrayList<>();
+            int running = 0;
+            int lastHour = 0;
+            for (Change change : changes) {
+                running += change.points();
+                if (change.at() != null && change.at().isAfter(hourAgo)) {
+                    lastHour += change.points();
+                }
+                history.add(new RoomStandings.Point(change.at(), running));
+            }
+            return new RoomStandings.TeamRow(0, entry.getKey(), tally.name, tally.members,
+                    Math.max(tally.members, sizes.getOrDefault(entry.getKey(), 0)), running, tally.solves, tally.hints,
+                    tally.lastSolveAt, lastHour, history);
         }).sorted(Comparator.comparingInt(RoomStandings.TeamRow::points).reversed()
                 .thenComparing(row -> row.history().isEmpty() ? null : row.history().getLast().at(),
                         Comparator.nullsLast(Comparator.naturalOrder()))).toList();
@@ -678,31 +759,6 @@ public class RoomPlayService {
                     row.solves(), row.hintsUsed(), row.lastSolveAt(), row.lastHourChange(), row.history()));
         }
         return ranked;
-    }
-
-    /** The team's total after every change by any member, and every award to the team as a whole. */
-    private static List<RoomStandings.Point> teamHistory(List<RoomStandings.Player> members, List<TeamPointsAward> awards) {
-        record Change(Instant at, String member, int total) { }
-        List<Change> changes = new ArrayList<>();
-        for (RoomStandings.Player member : members) {
-            for (RoomStandings.Point point : member.history()) {
-                changes.add(new Change(point.at(), member.userId(), point.total()));
-            }
-        }
-        int running = 0;
-        for (TeamPointsAward award : awards) {
-            running += value(award.getPoints());
-            changes.add(new Change(toInstant(award.getAwardedAt()), "team-award", running));
-        }
-        changes.sort(Comparator.comparing(Change::at, Comparator.nullsFirst(Comparator.naturalOrder())));
-        Map<String, Integer> current = new HashMap<>();
-        List<RoomStandings.Point> history = new ArrayList<>();
-        for (Change change : changes) {
-            current.put(change.member(), change.total());
-            history.add(new RoomStandings.Point(change.at(),
-                    current.values().stream().mapToInt(Integer::intValue).sum()));
-        }
-        return history;
     }
 
     private static int wrongAttempts(AnswerFacts answer) {
@@ -736,8 +792,7 @@ public class RoomPlayService {
         return team != null ? team.getId() : null;
     }
 
-    private static String teamName(String userId, Map<String, Team> teams) {
-        Team team = userId != null ? teams.get(userId) : null;
+    private static String name(Team team) {
         return team != null ? team.getName() : null;
     }
 

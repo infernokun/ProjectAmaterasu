@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -43,18 +42,20 @@ public class CTFAnswerService {
                         .build());
     }
 
-    /** A teammate's correct answer to the question, if one of them solved it. Teams are the lab's: see TeamResolver. */
+    /**
+     * Another correct answer to the question that counts for the player's team, if there is one: a solve stays with
+     * the team the solver was on (see {@link TeamResolver.Credits}).
+     */
     public Optional<AnswerFacts> solvedByTeammate(RoomUser roomUser, CTFEntity ctfEntity) {
         Room room = roomUser.getRoom() != null ? roomUser.getRoom() : ctfEntity.getRoom();
         Team team = teamResolver.teamOf(room, roomUser.getUser());
         if (team == null) {
             return Optional.empty();
         }
-        Map<String, Team> teams = teamResolver.teamsByUser(room);
+        TeamResolver.Credits credits = teamResolver.credits(room);
         return ctfAnswerRepository.factsByRoomAndQuestion(room.getId(), ctfEntity.getId()).stream()
                 .filter(answer -> Boolean.TRUE.equals(answer.correct()) && !Objects.equals(answer.roomUserId(), roomUser.getId())
-                        && teams.get(answer.userId()) != null
-                        && teams.get(answer.userId()).getId().equals(team.getId()))
+                        && credits.countsFor(team, answer.userId(), answer.teamStamp()))
                 .findFirst();
     }
 
@@ -70,12 +71,9 @@ public class CTFAnswerService {
         if (room.effectiveTeamCredit() == TeamCredit.SHARED_SOLVES) {
             Team team = teamResolver.teamOf(room, roomUser.getUser());
             if (team != null) {
-                Map<String, Team> teams = teamResolver.teamsByUser(room);
+                TeamResolver.Credits credits = teamResolver.credits(room);
                 correct.stream()
-                        .filter(answer -> {
-                            Team other = teams.get(answer.userId());
-                            return other != null && other.getId().equals(team.getId());
-                        })
+                        .filter(answer -> credits.countsFor(team, answer.userId(), answer.teamStamp()))
                         .forEach(answer -> solved.add(answer.questionId()));
             }
         }

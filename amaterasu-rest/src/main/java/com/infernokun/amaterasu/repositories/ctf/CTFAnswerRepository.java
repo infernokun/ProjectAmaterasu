@@ -22,17 +22,17 @@ public interface CTFAnswerRepository extends JpaRepository<CTFEntityAnswer, Stri
     List<CTFEntityAnswer> findByCtfEntityId(String ctfEntityId);
 
     /** Every answer record in the lab, without the attempts' text, code and output. */
-    @Query("SELECT new com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts(a.id, ru.id, u.id, u.username, c.id, a.correct, a.solvedAt, a.attempts, a.score, a.creditedBy, a.attemptTimes) FROM CTFEntityAnswer a JOIN a.roomUser ru JOIN ru.user u JOIN a.ctfEntity c"
+    @Query("SELECT new com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts(a.id, ru.id, u.id, u.username, c.id, a.correct, a.solvedAt, a.attempts, a.score, a.creditedBy, a.attemptTimes, a.teamId, a.teamMode) FROM CTFEntityAnswer a JOIN a.roomUser ru JOIN ru.user u JOIN a.ctfEntity c"
             + " WHERE ru.room.id = :roomId")
     List<AnswerFacts> factsByRoom(@Param("roomId") String roomId);
 
     /** The lab's answer records for one question, without the attempts' text, code and output. */
-    @Query("SELECT new com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts(a.id, ru.id, u.id, u.username, c.id, a.correct, a.solvedAt, a.attempts, a.score, a.creditedBy, a.attemptTimes) FROM CTFEntityAnswer a JOIN a.roomUser ru JOIN ru.user u JOIN a.ctfEntity c"
+    @Query("SELECT new com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts(a.id, ru.id, u.id, u.username, c.id, a.correct, a.solvedAt, a.attempts, a.score, a.creditedBy, a.attemptTimes, a.teamId, a.teamMode) FROM CTFEntityAnswer a JOIN a.roomUser ru JOIN ru.user u JOIN a.ctfEntity c"
             + " WHERE ru.room.id = :roomId AND c.id = :questionId")
     List<AnswerFacts> factsByRoomAndQuestion(@Param("roomId") String roomId, @Param("questionId") String questionId);
 
     /** Hints unlocked in the lab. */
-    @Query("SELECT new com.infernokun.amaterasu.models.entities.ctf.dto.play.HintFacts(a.id, h.usedAt, h.pointsDeducted, h.usageOrder)"
+    @Query("SELECT new com.infernokun.amaterasu.models.entities.ctf.dto.play.HintFacts(a.id, h.usedAt, h.pointsDeducted, h.usageOrder, h.teamId, h.teamMode)"
             + " FROM CTFEntityHintUsage h JOIN h.ctfEntityAnswer a JOIN a.roomUser ru WHERE ru.room.id = :roomId")
     List<HintFacts> hintFactsByRoom(@Param("roomId") String roomId);
 

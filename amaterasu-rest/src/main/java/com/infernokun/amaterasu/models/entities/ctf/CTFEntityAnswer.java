@@ -1,7 +1,9 @@
 package com.infernokun.amaterasu.models.entities.ctf;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.entities.ctf.dto.CTFEntityAnswerRequest;
+import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.helper.FlagAnswerListConverter;
 import com.infernokun.amaterasu.models.helper.LocalDateTimeListConverter;
@@ -79,6 +81,24 @@ public class CTFEntityAnswer extends StoredObject {
     /** Attempts staff gave back on top of the question's limit. */
     @Column(name = "extra_attempts")
     private Integer extraAttempts;
+
+    /** The team the solve counted for, and the lab's team mode then: see {@link com.infernokun.amaterasu.models.TeamStamp}. */
+    @Column(name = "team_id")
+    private String teamId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "team_mode")
+    private TeamMode teamMode;
+
+    public TeamStamp teamStamp() {
+        return new TeamStamp(teamId, teamMode);
+    }
+
+    public void stamp(TeamStamp stamp) {
+        TeamStamp known = TeamStamp.orUnknown(stamp);
+        this.teamId = known.teamId();
+        this.teamMode = known.mode();
+    }
 
     @PrePersist
     protected void onCreate() {

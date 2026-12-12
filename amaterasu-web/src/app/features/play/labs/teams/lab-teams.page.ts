@@ -48,7 +48,8 @@ const MAX_MATCHES = 8;
         <header class="head">
           <h2 class="h2">Teams</h2>
           <p class="small muted">Who plays together in {{ v.roomName }}: the scoreboard's Teams board,
-            {{ v.teamCredit === 'SHARED_SOLVES' ? 'shared solves' : 'teammates\\' solves' }}{{ v.environmentMode === 'PER_TEAM' ? ' and each team\\'s copy of the environment' : '' }}.</p>
+            {{ v.teamCredit === 'SHARED_SOLVES' ? 'shared solves' : 'teammates\\' solves' }}{{ v.environmentMode === 'PER_TEAM' ? ' and each team\\'s copy of the environment' : '' }}.
+            Moving someone leaves the points they scored with their old team.</p>
         </header>
 
         <section class="card stack tight" aria-labelledby="mode-h">

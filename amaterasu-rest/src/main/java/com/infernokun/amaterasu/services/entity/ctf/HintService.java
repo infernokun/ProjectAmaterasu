@@ -1,6 +1,8 @@
 package com.infernokun.amaterasu.services.entity.ctf;
 
 import com.infernokun.amaterasu.components.CurrentUser;
+import com.infernokun.amaterasu.components.TeamResolver;
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.enums.RoomUserStatus;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.User;
@@ -34,6 +36,7 @@ public class HintService {
     private final ApplicationEventPublisher events;
     private final CurrentUser currentUser;
     private final FlagService flagService;
+    private final TeamResolver teamResolver;
 
     public Hint getHintById(String hintId) {
         return hintRepository.findById(hintId).orElseThrow(()
@@ -120,7 +123,8 @@ public class HintService {
 
     private CTFEntityHintResponse processHintUsage(RoomUser roomUser, Hint hint, CTFEntityAnswer ctfEntityAnswer) {
         // Deduct points from user
-        roomUser.updatePoints(roomUser.getPoints() - cost(hint), "hint used");
+        TeamStamp stamp = teamResolver.stamp(roomUser.getRoom(), roomUser.getUser());
+        roomUser.updatePoints(roomUser.getPoints() - cost(hint), "hint used", stamp);
         roomUser = roomUserService.save(roomUser);
 
         CTFEntityHintUsage hintUsage = CTFEntityHintUsage.builder()
@@ -130,6 +134,7 @@ public class HintService {
                 .usageOrder(ctfEntityAnswer.getHintUsages().size() + 1)
                 .usedAt(LocalDateTime.now())
                 .build();
+        hintUsage.stamp(stamp);
 
         ctfEntityAnswer.getHintUsages().add(hintUsage);
 
