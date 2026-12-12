@@ -77,7 +77,7 @@ export class TeamLabCardComponent {
 
   protected readonly confirming = signal(false);
 
-  protected consoleLink(vmid: number): LabLink {
+  protected consoleLink(vmid: number | undefined): LabLink {
     const { id, roomId } = this.tracker();
     return roomId ? labConsoleLink(roomId, vmid, id) : { commands: ['/environments', id, 'console', vmid], queryParams: {} };
   }
