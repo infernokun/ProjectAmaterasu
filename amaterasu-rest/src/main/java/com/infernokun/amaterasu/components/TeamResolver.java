@@ -63,15 +63,16 @@ public class TeamResolver {
 
     /**
      * A score counts for the team stamped on it when it was made, so moving a player leaves what they scored with
-     * their old team. A team since deleted has nothing on the boards. Scores stamped under another team mode, or
-     * never stamped, count for the player's team now: switching the mode regroups everything.
+     * their old team. A team since deleted has nothing on the boards. Scores made on no team, stamped under another
+     * team mode, or never stamped count for the player's team now: switching the mode regroups everything.
      */
     public record Credits(TeamMode mode, Map<String, Team> current, Map<String, Team> playing) {
         public Team teamOf(String userId, TeamStamp stamp) {
             if (stamp == null || stamp.mode() == null || stamp.mode() != mode) {
                 return current(userId);
             }
-            return stamp.teamId() == null ? null : playing.get(stamp.teamId());
+            // Scored on no team: nothing to stay with, so it counts for their team now
+            return stamp.teamId() == null ? current(userId) : playing.get(stamp.teamId());
         }
 
         /** The user's team in the lab now. */
