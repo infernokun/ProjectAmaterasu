@@ -6,6 +6,7 @@ import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.LabType;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService;
 
 import java.time.Instant;
 import java.util.List;
@@ -23,7 +24,8 @@ import java.util.List;
  * place in the waiting line from 1 (null when not waiting) and {@code lineLength} how many wait; those who run the lab
  * also get {@code line}, in order. {@code labState} and {@code labStartedAt} say whether staff started the lab and
  * when; {@code labRun} has the rest for those who run it. {@code joined}: the viewer joined the lab's current
- * session; until they do, a player sees no copy.
+ * session; until they do, a player sees no copy. {@code capacity}, for those who run it: what one copy needs and
+ * about how many more fit on the servers now.
  */
 public record EnvironmentView(
         String labId,
@@ -49,7 +51,8 @@ public record EnvironmentView(
         LabRunState labState,
         Instant labStartedAt,
         LabRunView labRun,
-        boolean joined) {
+        boolean joined,
+        EnvironmentAvailabilityService.Estimate capacity) {
 
     /** One copy in the waiting line: a team's (named for it) or a player's. */
     public record WaitingCopy(String target, String label, String userId, String teamId, Instant since) {

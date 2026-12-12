@@ -56,6 +56,20 @@ describe('ManageResourcesComponent', () => {
     expect(text(rows[0].querySelector('summary'))).toContain('64 MB / 512 MB');
   });
 
+  it('says what one copy needs and about how many more fit', async () => {
+    await render({ ...LAB, capacity: { memoryGb: 1.5, cpuCores: 2, declared: true, moreCopies: 4 } });
+    const strip = text(el().querySelector('.strip'));
+    expect(strip).toContain('About 4 more copies fit');
+    expect(strip).toContain('Each copy: 1.5 GB, 2 cores');
+  });
+
+  it('leaves the estimate out when it cannot be told', async () => {
+    await render({ ...LAB, capacity: { memoryGb: 2.25, cpuCores: null, declared: false, moreCopies: null } });
+    const strip = text(el().querySelector('.strip'));
+    expect(strip).not.toContain('more cop');
+    expect(strip).toContain('Each copy: 2.3 GB');
+  });
+
   it('opening a copy shows its containers, and a mixed copy its VMs too', async () => {
     await render();
     const rows = el().querySelectorAll<HTMLDetailsElement>('app-copy-row details');

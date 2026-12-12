@@ -78,10 +78,10 @@
     </div>
         @if (ownedCopies()) {
           <label class="field copy-limit-field">
-            <span class="label">Copies running at once</span>
+            <span class="label">Max copies at once (optional)</span>
             <input class="input num copy-limit" type="number" inputmode="numeric" min="1" max="500" step="1" placeholder="No limit"
                    [value]="copyLimit()" (input)="copyLimit.set(value($event))" aria-describedby="copy-limit-help" />
-            <span class="help" id="copy-limit-help">A team's copy counts once, however many play in it. Paused copies do not count. When all are in use, the next copies wait in line and start when one frees up. Empty: only the servers limit it.</span>
+            <span class="help" id="copy-limit-help">A team's copy counts once, however many play in it. Paused copies do not count. When all are in use, the next copies wait in line and start when one frees up. Empty: no cap; copies start while the servers have room and wait in line when they are full.</span>
           </label>
         }
         @if (envMode() !== 'NONE') {

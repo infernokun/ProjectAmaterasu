@@ -22,9 +22,15 @@ public class LabRequest {
     private String securityOnionDataset;
     /** Players may open VM consoles on the shared copy; left out keeps the setting. */
     private Boolean sharedConsolesForPlayers;
+    /** What one copy needs; when set, replaces both figures (null or 0 derives one). Left out, an edit keeps them. */
+    private CopySpec copySpec;
 
     /** How long copies run: the lifetime, the idle pause, and Extend's step and limit. */
     public record CopyLifetime(Integer lifetimeMinutes, Integer idlePauseMinutes, Integer extendMinutes,
                                Integer maxExtensions) {
+    }
+
+    /** Memory in GB and CPU cores for one copy. */
+    public record CopySpec(Double memoryGb, Double cpuCores) {
     }
 }

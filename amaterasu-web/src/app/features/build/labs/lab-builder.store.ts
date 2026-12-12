@@ -9,7 +9,7 @@ import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
 import { serverHealth } from '../../admin/servers/server-health';
 import { CheckResult, analyzeCompose } from './compose-analysis';
-import { CatalogLab, CopyLifetimeLimits, LabBuilderService, LabRequest, NO_LIMITS, NodeNetwork, VmTemplate } from './lab-builder.service';
+import { CatalogLab, CopyLifetimeLimits, CopySpec, LabBuilderService, LabRequest, NO_LIMITS, NO_SPEC, NodeNetwork, VmTemplate } from './lab-builder.service';
 
 export type BuilderType = LabType.DOCKER_COMPOSE | LabType.VIRTUAL_MACHINE | LabType.MIXED;
 type Load = 'idle' | 'loading' | 'loaded' | 'error';
@@ -33,6 +33,8 @@ interface BuilderState extends RequestState {
   dataset: string;
   /** Players may open VM consoles on a shared copy. */
   sharedConsoles: boolean;
+  /** What one copy needs; null figures are derived. */
+  spec: CopySpec;
   servers: Server[];
   serverId: string | null;
   compose: string;
@@ -53,7 +55,7 @@ interface BuilderState extends RequestState {
 }
 
 const initial: BuilderState = {
-  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS, dataset: '', sharedConsoles: false,
+  labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS, dataset: '', sharedConsoles: false, spec: NO_SPEC,
   servers: [], serverId: null, compose: STARTER_COMPOSE, savedCompose: null, composeLoad: 'idle', composeError: '',
   templates: [], templatesLoad: 'idle', templatesError: '', networks: [], picked: [], validation: 'idle', results: [],
   saving: false, dirty: false, savedAt: null, ...initialRequestState,
@@ -70,6 +72,16 @@ export function datasetProblem(name: string): string | null {
   const trimmed = name.trim();
   return !trimmed || DATASET.test(trimmed) ? null
     : 'Use 2 to 63 lowercase letters, digits and dashes, starting with a letter or digit';
+}
+
+export const MAX_SPEC_MEMORY_GB = 1024;
+export const MAX_SPEC_CPU_CORES = 256;
+
+/** A per-copy figure typed into the builder: empty or 0 is derived, else at least 0.1, two decimals at most. */
+export function specValue(text: string, max: number): number | null {
+  const value = Number(text);
+  if (text.trim() === '' || !Number.isFinite(value) || value <= 0) return null;
+  return Math.min(max, Math.max(0.1, Math.round(value * 100) / 100));
 }
 
 /** A limit typed into the builder: empty or below 1 is off, anything else a whole number up to `max`. */
@@ -94,7 +106,8 @@ export const LabBuilderStore = signalStore(
     const server = computed(() => serversForType().find(s => s.id === store.serverId()) ?? null);
     const analysis = computed(() => analyzeCompose(store.compose()));
     const selectedTemplates = computed(() => store.templates().filter(t => store.picked().includes(t.vmid)));
-    const perCopy = computed(() => {
+    /** What the machines are configured for: the templates, and the services' declared limits. */
+    const derived = computed(() => {
       const containers = hasCompose() ? analysis().perCopy : { cpus: 0, memoryGb: 0 };
       const vms = hasVms() ? selectedTemplates() : [];
       return {
@@ -102,6 +115,11 @@ export const LabBuilderStore = signalStore(
         memoryGb: Math.round((containers.memoryGb + vms.reduce((sum, t) => sum + t.maxmem, 0) / GB) * 10) / 10,
       };
     });
+    /** What one copy reserves: the author's figures where set. */
+    const perCopy = computed(() => ({
+      cpus: store.spec().cpuCores ?? derived().cpus,
+      memoryGb: store.spec().memoryGb ?? derived().memoryGb,
+    }));
     const problems = computed(() => store.results().filter(r => r.tone === 'bad').length);
     const warnings = computed(() => store.results().filter(r => r.tone === 'warn').length);
     const sourceReady = computed(() => (!hasCompose() || analysis().ok) && (!hasVms() || store.picked().length > 0));
@@ -116,7 +134,9 @@ export const LabBuilderStore = signalStore(
       server,
       analysis,
       selectedTemplates,
+      derived,
       perCopy,
+      hasSpec: computed(() => store.spec().memoryGb !== null || store.spec().cpuCores !== null),
       problems,
       warnings,
       sourceReady,
@@ -345,6 +365,7 @@ export const LabBuilderStore = signalStore(
           labType: store.type(),
           capacity: store.capacity(),
           copyLifetime: store.lifetime(),
+          copySpec: store.spec(),
           ...(store.hasCompose() ? { dockerFile: store.compose() } : {}),
           ...(store.hasVms() ? { vms: store.picked(), sharedConsolesForPlayers: store.sharedConsoles() } : {}),
         };
@@ -392,6 +413,7 @@ export const LabBuilderStore = signalStore(
               name: lab.name, version: lab.version, capacity: lab.capacity, description: lab.description,
               picked: [...lab.vmIds], compose: '', lifetime: { ...NO_LIMITS, ...lab.copyLifetime },
               dataset: lab.securityOnionDataset ?? '', sharedConsoles: !!lab.sharedConsolesForPlayers,
+              spec: { ...NO_SPEC, ...lab.copySpec },
             });
           }
           const serverId = pickServer();
@@ -419,6 +441,9 @@ export const LabBuilderStore = signalStore(
       },
       setDataset(dataset: string): void {
         patchState(store, { dataset, dirty: true });
+      },
+      setSpec(patch: Partial<CopySpec>): void {
+        patchState(store, { spec: { ...store.spec(), ...patch }, dirty: true });
       },
       setSharedConsoles(sharedConsoles: boolean): void {
         patchState(store, { sharedConsoles, dirty: true });

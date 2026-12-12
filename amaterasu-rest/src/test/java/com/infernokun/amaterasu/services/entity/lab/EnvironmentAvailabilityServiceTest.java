@@ -716,4 +716,178 @@ class EnvironmentAvailabilityServiceTest {
                 dockerHosts, java.time.Clock.systemUTC(), null, 1, true);
         assertThat(fresh.reserve(compose, null).server()).isEqualTo(docker2);
     }
+
+    // --- CPU and the per-copy spec --------------------------------------------------------------------------------
+
+    private static void cores(RemoteServer server, int cpus) {
+        server.getRemoteServerStats().setCpu(cpus);
+    }
+
+    private static ProxmoxVM template(int vmid, String name, double gib, int cpus) {
+        ProxmoxVM template = template(vmid, name, gib);
+        template.setCpus(cpus);
+        return template;
+    }
+
+    private static final String THREE_CORES = "services:\n  web:\n    image: nginx:1.27\n    mem_limit: 2g\n    cpus: 3\n";
+
+    /** docker-01: 16 GB free and 2 cores (8 counted); docker-02: 8 GB free and 8 cores (32 counted). */
+    private RemoteServer twoHosts() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 8);
+        cores(docker, 2);
+        cores(docker2, 8);
+        when(servers.findAllServers()).thenReturn(List.of(docker, docker2));
+        compose.setComposeContent(THREE_CORES);
+        hostHas(docker, "nginx:1.27");
+        hostHas(docker2, "nginx:1.27");
+        return docker2;
+    }
+
+    @Test
+    void aCopyGoesWhereBothMemoryAndCpuFitAndAFailedStartGivesItsCoresBack() {
+        RemoteServer docker2 = twoHosts();
+        List<EnvironmentAvailabilityService.Placement> placed = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            placed.add(availability.reserve(compose, null));
+        }
+        // docker-01 has the most memory, but after two copies only 2 of its 8 counted cores are left
+        assertThat(placed).extracting(placement -> placement.server().getName())
+                .containsExactly("docker-01", "docker-01", "docker-02");
+
+        availability.release(placed.getFirst(), false, null);
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker);
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+    }
+
+    @Test
+    void memoryWithoutTheCpuIsRefusedWithWhyUnlessTheCpuCheckIsOff() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 30);
+        cores(docker2, 1);
+        when(servers.findAllServers()).thenReturn(List.of(docker2));
+        compose.setComposeContent(THREE_CORES);
+        hostHas(docker2, "nginx:1.27");
+
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+        assertThat(availability.reserve(compose, null).problem()).isEqualTo("No Docker host has the CPU for Web shop: it needs"
+                + " 3 cores, the most free is 1 core on docker-02 (each core counts 4 times; lab machines are mostly idle)."
+                + " 1 start in progress or just finished still holds memory; try again in a minute.");
+        assertThat(availability.reserve(compose, docker2).problem()).startsWith("docker-02 does not have the CPU for Web shop:"
+                + " it needs 3 cores and docker-02 has 1 core free");
+
+        availability.cpu(4, false, 0.5);
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+    }
+
+    @Test
+    void aStartedCopyCountsItsCoresOnceAsUpNotAlsoAsAHold() {
+        RemoteServer docker2 = server("s4", "docker-02", ServerType.DOCKER_HOST, LabStatus.ACTIVE, 30);
+        cores(docker2, 2);
+        when(servers.findAllServers()).thenReturn(List.of(docker2));
+        compose.setComposeContent(THREE_CORES);
+        hostHas(docker2, "nginx:1.27");
+
+        EnvironmentAvailabilityService.Placement first = availability.reserve(compose, null);
+        availability.release(first, true, List.of());
+        now.set(now.get().plusSeconds(10));
+        LabTracker up = runningCopy("a", compose, docker2, LabStatus.ACTIVE);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(up));
+        // 8 counted, 3 for the copy that is up: one more fits, not none
+        assertThat(availability.reserve(compose, null).server()).isEqualTo(docker2);
+        assertThat(availability.whyNoServer(compose)).contains("the most free is 2 cores on docker-02");
+
+        // A paused copy's containers are stopped and count nothing
+        up.setLabStatus(LabStatus.PAUSED);
+        assertThat(availability.whyNoServer(compose)).isNull();
+    }
+
+    @Test
+    void theSpecReplacesWhatTheMachinesAreConfiguredFor() {
+        compose.setComposeContent("services:\n  web:\n    image: nginx:1.27\n    mem_limit: 2g\n  bastion:\n    image: b\n");
+        assertThat(availability.memoryNeed(compose, null)).isEqualTo(2.25);
+        assertThat(availability.cpuNeed(compose, null)).isEqualTo(1.0);
+        compose.setMemoryGb(1.5);
+        compose.setCpuCores(2.0);
+        assertThat(availability.memoryNeed(compose, null)).isEqualTo(1.5);
+        assertThat(availability.cpuNeed(compose, null)).isEqualTo(2.0);
+        assertThat(availability.containerGb(compose)).isEqualTo(1.5);
+
+        when(proxmox.getVMs(mock)).thenReturn(List.of(template(9003, "tpl-bastion", 1, 1), template(9004, "tpl-linux-hunt", 2, 2)));
+        EnvironmentAvailabilityService.Templates found = availability.templates(mock);
+        assertThat(availability.memoryNeed(hunt, found)).isEqualTo(3.0);
+        assertThat(availability.cpuNeed(hunt, found)).isEqualTo(3.0);
+        hunt.setCpuCores(1.0);
+        assertThat(availability.memoryNeed(hunt, found)).isEqualTo(3.0);
+        assertThat(availability.cpuNeed(hunt, found)).isEqualTo(1.0);
+    }
+
+    @Test
+    void aSpecLargerThanTheMachinesIsWhatPlacementReserves() {
+        proxmox2.setNoNewLabs(true);
+        when(proxmox.getVMs(mock)).thenReturn(List.of(template(9003, "tpl-bastion", 1, 1), template(9004, "tpl-linux-hunt", 2, 2)));
+        free(mock, 6);
+        hunt.setMemoryGb(4.0);
+        assertThat(availability.reserve(hunt, null).server()).isEqualTo(mock);
+        assertThat(availability.whyNoServer(hunt)).startsWith("No Proxmox node has room for Linux Box Hunt: it needs 4 GB, the most"
+                + " free is 1 GB on proxmox-mock");
+    }
+
+    @Test
+    void theEstimateAddsUpTheFewestCopiesEachServerHasMemoryAndCpuFor() {
+        RemoteServer docker2 = twoHosts();
+        availability.warm(compose);
+        // docker-01: 15 GB usable fits 7, 8 cores fit 2; docker-02: 7 GB fits 3, 32 cores fit 10
+        EnvironmentAvailabilityService.Estimate estimate = availability.estimate(compose);
+        assertThat(estimate.memoryGb()).isEqualTo(2.0);
+        assertThat(estimate.cpuCores()).isEqualTo(3.0);
+        assertThat(estimate.declared()).isFalse();
+        assertThat(estimate.moreCopies()).isEqualTo(5);
+
+        EnvironmentAvailabilityService.Placement held = availability.reserve(compose, docker);
+        assertThat(availability.estimate(compose).moreCopies()).isEqualTo(4);
+        availability.release(held, false, null);
+        // The start's end drops the host's images until they are read again
+        assertThat(availability.estimate(compose).moreCopies()).isNull();
+        availability.warm(compose);
+
+        // A host that takes no new labs adds nothing
+        docker2.setNoNewLabs(true);
+        assertThat(availability.estimate(compose).moreCopies()).isEqualTo(2);
+        docker2.setNoNewLabs(false);
+
+        // Without the CPU check only memory counts
+        availability.cpu(4, false, 0.5);
+        assertThat(availability.estimate(compose).moreCopies()).isEqualTo(10);
+
+        compose.setMemoryGb(1.5);
+        compose.setCpuCores(1.0);
+        assertThat(availability.estimate(compose)).isEqualTo(new EnvironmentAvailabilityService.Estimate(1.5, 1.0, true, 14));
+    }
+
+    @Test
+    void theEstimateIsUnknownUntilTheImagesAreKnownAndOnePerHostWithAFixedSubnet() {
+        twoHosts();
+        assertThat(availability.estimate(compose).moreCopies()).isNull();
+        assertThat(availability.estimate(compose).memoryGb()).isEqualTo(2.0);
+
+        compose.setComposeContent(THREE_CORES + "networks:\n  lab:\n    ipam:\n      config:\n        - subnet: 10.210.5.0/24\n");
+        availability.warm(compose);
+        assertThat(availability.estimate(compose).moreCopies()).isEqualTo(2);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(runningCopy("a", compose, docker, LabStatus.ACTIVE)));
+        assertThat(availability.estimate(compose).moreCopies()).isEqualTo(1);
+    }
+
+    @Test
+    void theEstimateForVmCopiesCountsTheirTemplatesVcpus() {
+        when(proxmox.getVMs(mock)).thenReturn(List.of(template(9003, "tpl-bastion", 1, 1), template(9004, "tpl-linux-hunt", 2, 2)));
+        when(proxmox.getVMs(proxmox2)).thenReturn(List.of(template(9003, "tpl-bastion", 1, 1), template(9004, "tpl-linux-hunt", 2, 2)));
+        cores(mock, 4);
+        cores(proxmox2, 2);
+        availability.warm(hunt);
+        // proxmox-mock: 7 GB usable fits 2, 16 cores fit 5; proxmox2: 29 GB fits 9, 8 cores fit 2
+        assertThat(availability.estimate(hunt)).isEqualTo(new EnvironmentAvailabilityService.Estimate(3.0, 3.0, false, 4));
+
+        // A copy up on proxmox2 counts its templates' vCPUs there
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(runningCopy("a", hunt, proxmox2, LabStatus.ACTIVE)));
+        assertThat(availability.estimate(hunt).moreCopies()).isEqualTo(3);
+    }
 }

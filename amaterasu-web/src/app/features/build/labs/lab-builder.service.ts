@@ -25,7 +25,17 @@ export interface CatalogLab {
   securityOnionDataset?: string | null;
   /** On a shared copy, players may open the VMs' consoles too; off keeps them to staff. */
   sharedConsolesForPlayers?: boolean;
+  /** What one copy needs, set by its author; null figures are derived from the machines. */
+  copySpec?: CopySpec;
 }
+
+/** Memory in GB and CPU cores for one copy; null derives it from the templates or the services' limits. */
+export interface CopySpec {
+  memoryGb: number | null;
+  cpuCores: number | null;
+}
+
+export const NO_SPEC: CopySpec = { memoryGb: null, cpuCores: null };
 
 /** In minutes, except maxExtensions; null is off. */
 export interface CopyLifetimeLimits {
@@ -50,6 +60,8 @@ export interface LabRequest {
   securityOnionDataset?: string;
   /** Left out keeps it. */
   sharedConsolesForPlayers?: boolean;
+  /** Replaces both figures; a null one is derived. */
+  copySpec?: CopySpec;
 }
 
 export interface VmTemplate {
@@ -194,5 +206,6 @@ function toLab(raw: any): CatalogLab {
     },
     securityOnionDataset: raw.securityOnionDataset ?? null,
     sharedConsolesForPlayers: raw.sharedConsolesForPlayers === true,
+    copySpec: { memoryGb: raw.memoryGb ?? null, cpuCores: raw.cpuCores ?? null },
   };
 }

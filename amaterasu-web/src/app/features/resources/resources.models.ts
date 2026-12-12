@@ -1,4 +1,4 @@
-import { EnvironmentStatus } from '../play/data/play.models';
+import { CopyEstimate, EnvironmentStatus } from '../play/data/play.models';
 
 /** One container. CPU in cores, memory in bytes; null when not running or not measured. */
 export interface ResourceContainer {
@@ -86,6 +86,8 @@ export interface LabResources {
   summary: ResourceSummary;
   copies: ResourceCopy[];
   servers: ResourceReach[];
+  /** What one copy needs and about how many more fit now; null without an environment. */
+  capacity?: CopyEstimate | null;
 }
 
 export interface LabOnServer {

@@ -121,6 +121,24 @@
         </div>
       </section>
 
+      <section class="card stack" aria-labelledby="spec-h">
+        <div>
+          <h2 class="h2" id="spec-h">Each copy needs</h2>
+          <div class="small muted">Optional. New copies start only on a server with this much memory and CPU free. Empty counts what the {{ store.isCompose() ? 'services' : store.isMixed() ? 'templates and services' : 'templates' }} are configured for{{ derivedNote() }}.</div>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span class="label">Memory (GB)</span>
+            <input class="input num" type="number" min="0.1" [max]="maxSpecMemory" step="0.1" placeholder="From the machines" name="specMemoryGb"
+                   [value]="store.spec().memoryGb ?? ''" (change)="setSpec('memoryGb', $event)">
+          </label>
+          <label class="field"><span class="label">CPU cores</span>
+            <input class="input num" type="number" min="0.1" [max]="maxSpecCpu" step="0.1" placeholder="From the machines" name="specCpuCores"
+                   [value]="store.spec().cpuCores ?? ''" (change)="setSpec('cpuCores', $event)">
+          </label>
+        </div>
+        <span class="help">{{ specHelp() }}</span>
+      </section>
+
       <section class="card stack" aria-labelledby="so-h">
         <div>
           <h2 class="h2" id="so-h">Security Onion</h2>

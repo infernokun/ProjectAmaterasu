@@ -207,6 +207,18 @@ export interface EnvironmentView {
   labRun?: LabRunView | null;
   /** The viewer joined the lab's current session; until then a player sees no copy. */
   joined?: boolean;
+  /** For those who run the lab: what one copy needs and about how many more fit now. */
+  capacity?: CopyEstimate | null;
+}
+
+/** What one copy reserves (GB, cores; null when unknown) and about how many more fit on the servers now. */
+export interface CopyEstimate {
+  memoryGb: number | null;
+  cpuCores: number | null;
+  /** The environment's author set the figures, rather than its machines' configuration giving them. */
+  declared: boolean;
+  /** Null when it cannot be told. */
+  moreCopies: number | null;
 }
 
 /** One lab in the Labs list, from GET /api/room/cards. */

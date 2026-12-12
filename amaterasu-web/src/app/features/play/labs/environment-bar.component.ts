@@ -13,6 +13,7 @@ import { EnvironmentAction, PlayApiService } from '../data/play-api.service';
 import { rebuildConfirm } from './copy-rebuild';
 import { EnvironmentActionResult, EnvironmentCopy, EnvironmentStatus, EnvironmentView, WaitingCopy } from '../data/play.models';
 import { CopyLifetimeComponent } from './copy-lifetime.component';
+import { copyNeedText, moreCopiesText } from './copy-estimate';
 import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, windingDown, withTrackerChange } from './environment-status';
 import { LabAccessComponent } from './lab-access.component';
 import { LabRunComponent } from './lab-run.component';
@@ -182,7 +183,7 @@ let nextUid = 0;
                   <app-icon name="clock" size="sm" />
                   <div class="stack tight">
                     <strong>{{ lineLine(place) }}</strong>
-                    <span class="small dim">Your copy starts by itself when one frees up, and you get a notification.</span>
+                    <span class="small dim">Your copy starts by itself when {{ atCap() ? 'one' : 'room' }} frees up, and you get a notification.</span>
                   </div>
                   <button type="button" class="btn sm" [disabled]="!!busy()[own]" (click)="leaveLine()">
                     @if (busy()[own]) {<app-icon name="spinner" size="sm" [spin]="true" />}Leave line</button>
@@ -249,6 +250,9 @@ let nextUid = 0;
             } @else if (environment().startsOn; as server) {
               <div class="small dim placement" role="status"><app-icon name="server" size="sm" />New copies start on <strong class="mono">{{ server }}</strong></div>
             }
+          }
+          @if (capacityLine(); as line) {
+            <div class="small dim capacity"><app-icon name="layers" size="sm" />{{ line }}</div>
           }
           @if (environment().mode !== 'SHARED') {
             <div class="row filters">
@@ -433,7 +437,7 @@ let nextUid = 0;
     .tight-row { gap: 8px; align-items: center; }
     .actions, .copy-actions { gap: 8px; }
     .note { display: flex; gap: 6px; align-items: center; }
-    .placement { display: flex; gap: 6px; align-items: center; }
+    .placement, .capacity { display: flex; gap: 6px; align-items: center; }
     .runs { gap: 6px; flex-wrap: wrap; align-items: center; }
     .chip-note { font-weight: 500; opacity: .85; }
     .on { color: var(--text-3); }
@@ -949,10 +953,24 @@ export class EnvironmentBarComponent {
     await this.lineAction(`line:${wait.target}`, wait.target, wait.label);
   }
 
-  /** "All 6 copies are in use, you're 2nd in line". */
+  /** "About 4 more copies fit · Each copy: 1.5 GB, 2 cores", for those who run the lab. */
+  protected readonly capacityLine = computed(() => {
+    const capacity = this.environment().capacity;
+    const parts = [moreCopiesText(capacity), copyNeedText(capacity)].filter(part => !!part);
+    return parts.length ? parts.join(' · ') : null;
+  });
+
+  /** The copy waits for the lab's cap on copies, not for room on the servers. */
+  protected readonly atCap = computed(() => {
+    const { copyLimit, copiesRunning } = this.environment();
+    return !!copyLimit && copiesRunning >= copyLimit;
+  });
+
+  /** "All 6 copies are in use, you're 2nd in line", or the servers are full. */
   protected lineLine(place: number): string {
-    const limit = this.environment().copyLimit;
-    return `All ${limit ? `${limit} ` : ''}copies are in use, you're ${ordinal(place)} in line`;
+    return this.atCap()
+      ? `All ${this.environment().copyLimit} copies are in use, you're ${ordinal(place)} in line`
+      : `The lab's servers are full, you're ${ordinal(place)} in line`;
   }
 
   private async lineAction(key: string, target: string | undefined, label: string): Promise<void> {
