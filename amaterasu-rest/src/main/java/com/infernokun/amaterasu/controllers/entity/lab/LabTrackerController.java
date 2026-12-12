@@ -4,6 +4,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.infernokun.amaterasu.components.CurrentUser;
 import com.infernokun.amaterasu.exceptions.ResourceNotFoundException;
 import com.infernokun.amaterasu.models.entities.Team;
+import com.infernokun.amaterasu.models.entities.User;
+import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
+import com.infernokun.amaterasu.services.entity.lab.LabSessionService;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.infernokun.amaterasu.controllers.BaseController;
@@ -40,14 +43,18 @@ public class LabTrackerController extends BaseController {
     private final CurrentUser currentUser;
     private final AESUtil aesUtil;
     private final LabAccountService labAccountService;
+    private final RoomRepository roomRepository;
+    private final LabSessionService labSessionService;
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<LabTracker>>> getAllLabTrackers(@RequestParam(required = false) HashMap<String, String> params) {
         if (!currentUser.isAdmin() || params.containsKey("mine")) {
-            // Everyone else only sees the copies they work in: their team's, or the solo copies without a team
+            // Everyone else only sees the copies they work in: their team's, their own, and the shared copies of labs
+            // whose current session they joined
+            User viewer = currentUser.user();
             List<LabTracker> mine = labTrackerService.findAllLabTrackers().stream()
-                    .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && !tracker.isShared())
-                    .filter(currentUser::canAccess)
+                    .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
+                    .filter(tracker -> tracker.isShared() ? joinedShared(tracker, viewer) : currentUser.canAccess(tracker))
                     .toList();
             return ResponseEntity.ok(ApiResponse.<List<LabTracker>>builder()
                     .code(HttpStatus.OK.value())
@@ -76,6 +83,18 @@ public class LabTrackerController extends BaseController {
                 .message("Lab trackers retrieved successfully.")
                 .data(labTrackerService.findAllLabTrackers())
                 .build());
+    }
+
+    /** A shared copy the viewer works in: its lab's, whose current session they joined and were not removed from. */
+    private boolean joinedShared(LabTracker tracker, User viewer) {
+        if (tracker.getRoomId() == null || viewer == null) {
+            return false;
+        }
+        return roomRepository.findById(tracker.getRoomId())
+                .filter(room -> room.getEnvironment() != null && tracker.getLabStarted() != null
+                        && room.getEnvironment().getId().equals(tracker.getLabStarted().getId()))
+                .map(room -> !currentUser.isOut(viewer, room) && labSessionService.joined(room, viewer))
+                .orElse(false);
     }
 
     public record MoveRequest(String remoteServerId, boolean startFresh) {
