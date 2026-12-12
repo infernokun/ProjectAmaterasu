@@ -28,6 +28,7 @@ import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -52,7 +53,7 @@ class CopyLifetimeJanitorTest {
         guard = new LabActionGuard();
         activity = mock(CopyActivityService.class);
         when(activity.lastActivity(any())).thenAnswer(call -> ((LabTracker) call.getArgument(0)).getLastActivityAt());
-        when(labService.autoPause(any(), any())).thenReturn(new LabActionResult(true, null, "paused"));
+        when(labService.autoPause(any(), any(), anyBoolean())).thenReturn(new LabActionResult(true, null, "paused"));
         sessions = mock(CopySessions.class);
         janitor = new CopyLifetimeJanitor(trackers, labService, guard, activity, List.of(sessions), Clock.fixed(NOW, ZoneOffset.UTC));
     }
@@ -111,7 +112,7 @@ class CopyLifetimeJanitorTest {
         when(trackers.findAllLabTrackers()).thenReturn(List.of(tracker));
         guard.tryAcquire("t1", LabActionGuard.STARTING);
         janitor.pauseDueCopies();
-        verify(labService, never()).autoPause(any(), any());
+        verify(labService, never()).autoPause(any(), any(), anyBoolean());
     }
 
     @Test
@@ -149,8 +150,8 @@ class CopyLifetimeJanitorTest {
         janitor.pauseDueCopies();
 
         ArgumentCaptor<Function<LabTracker, String>> recheck = ArgumentCaptor.forClass(Function.class);
-        verify(labService).autoPause(eq("due"), recheck.capture());
-        verify(labService, never()).autoPause(eq("fine"), any());
+        verify(labService).autoPause(eq("due"), recheck.capture(), anyBoolean());
+        verify(labService, never()).autoPause(eq("fine"), any(), anyBoolean());
         assertThat(recheck.getValue().apply(due)).isEqualTo("Paused after 1 h");
         // Extended between the sweep and the pause
         LabTracker extended = copy("due", lab(60, null, 15, 1), LabStatus.ACTIVE, NOW.plusSeconds(900), NOW);
@@ -165,7 +166,7 @@ class CopyLifetimeJanitorTest {
         janitor.pauseDueCopies();
 
         verify(activity).touch("t1");
-        verify(labService, never()).autoPause(any(), any());
+        verify(labService, never()).autoPause(any(), any(), anyBoolean());
     }
 
     @Test
@@ -173,11 +174,65 @@ class CopyLifetimeJanitorTest {
         LabTracker first = copy("a", lab(60, null, null, null), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW);
         LabTracker second = copy("b", lab(60, null, null, null), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW);
         when(trackers.findAllLabTrackers()).thenReturn(List.of(first, second));
-        when(labService.autoPause(eq("a"), any())).thenThrow(new IllegalStateException("node gone"));
+        when(labService.autoPause(eq("a"), any(), anyBoolean())).thenThrow(new IllegalStateException("node gone"));
 
         janitor.pauseDueCopies();
 
-        verify(labService).autoPause(eq("b"), any());
+        verify(labService).autoPause(eq("b"), any(), anyBoolean());
+    }
+
+    @Test
+    void aPauseThatKeepsFailingIsTriedLaterAndLaterAndReportedOncePerStreak() {
+        Instant[] now = {NOW};
+        Clock clock = new Clock() {
+            @Override
+            public java.time.ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now[0];
+            }
+        };
+        janitor = new CopyLifetimeJanitor(trackers, labService, guard, activity, List.of(sessions), clock);
+        LabTracker stuck = copy("stuck", lab(60, null, null, null), LabStatus.ACTIVE, NOW.minusSeconds(5), NOW);
+        when(trackers.findAllLabTrackers()).thenReturn(List.of(stuck));
+        when(labService.autoPause(eq("stuck"), any(), anyBoolean())).thenReturn(new LabActionResult(false, stuck, "VM 105 is locked"));
+
+        janitor.pauseDueCopies();
+        verify(labService).autoPause(eq("stuck"), any(), eq(true));
+
+        // Not again within a minute, then after 1 and 2 more minutes, without reporting it again
+        now[0] = NOW.plusSeconds(30);
+        janitor.pauseDueCopies();
+        verify(labService, org.mockito.Mockito.times(1)).autoPause(eq("stuck"), any(), anyBoolean());
+        now[0] = NOW.plusSeconds(60);
+        janitor.pauseDueCopies();
+        now[0] = NOW.plusSeconds(150);
+        janitor.pauseDueCopies();
+        verify(labService, org.mockito.Mockito.times(2)).autoPause(eq("stuck"), any(), anyBoolean());
+        now[0] = NOW.plusSeconds(180);
+        janitor.pauseDueCopies();
+        verify(labService, org.mockito.Mockito.times(2)).autoPause(eq("stuck"), any(), eq(false));
+
+        // Once it pauses the streak ends; a later failure is reported again
+        when(labService.autoPause(eq("stuck"), any(), anyBoolean())).thenReturn(new LabActionResult(true, stuck, "paused"));
+        now[0] = NOW.plusSeconds(600);
+        janitor.pauseDueCopies();
+        when(labService.autoPause(eq("stuck"), any(), anyBoolean())).thenReturn(new LabActionResult(false, stuck, "VM 105 is locked"));
+        now[0] = NOW.plusSeconds(601);
+        janitor.pauseDueCopies();
+        verify(labService, org.mockito.Mockito.times(2)).autoPause(eq("stuck"), any(), eq(true));
+
+        assertThat(CopyLifetimeJanitor.backoff(1)).isEqualTo(Duration.ofMinutes(1));
+        assertThat(CopyLifetimeJanitor.backoff(3)).isEqualTo(Duration.ofMinutes(4));
+        assertThat(CopyLifetimeJanitor.backoff(40)).isEqualTo(Duration.ofMinutes(30));
     }
 
     @Test
@@ -190,13 +245,13 @@ class CopyLifetimeJanitorTest {
         janitor.pauseDueCopies();
 
         verify(activity).touch("ssh");
-        verify(labService, never()).autoPause(any(), any());
+        verify(labService, never()).autoPause(any(), any(), anyBoolean());
 
         // Nobody logged in, or sessions that cannot be read: it pauses as before
         when(sessions.open(idle)).thenReturn(OptionalInt.of(0), OptionalInt.empty());
         janitor.pauseDueCopies();
         janitor.pauseDueCopies();
-        verify(labService, org.mockito.Mockito.times(2)).autoPause(eq("ssh"), any());
+        verify(labService, org.mockito.Mockito.times(2)).autoPause(eq("ssh"), any(), anyBoolean());
     }
 
     @Test
@@ -208,7 +263,7 @@ class CopyLifetimeJanitorTest {
 
         janitor.pauseDueCopies();
 
-        verify(labService).autoPause(eq("old"), any());
+        verify(labService).autoPause(eq("old"), any(), anyBoolean());
         verify(sessions, never()).open(any());
     }
 

@@ -74,6 +74,16 @@ public class LabService extends BaseService {
     /** What placement counts for a Compose service without a memory limit. */
     @Value("${amaterasu.placement.docker-service-default-mb:256}")
     private long dockerServiceDefaultMb = 256;
+    private ServerStarts serverStarts = new ServerStarts();
+    /** What a player sees on a copy whose pause stopped only some of its machines. */
+    public static final String PAUSE_UNFINISHED = "Pausing your copy did not finish";
+    public static final String BUSY = "Another action is already running for this lab";
+    public static final String NOTHING_TO_PAUSE = "Nothing to pause";
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setServerStarts(ServerStarts serverStarts) {
+        this.serverStarts = serverStarts;
+    }
 
     public LabService(
             LabRepository labRepository, UserService userService,
@@ -490,7 +500,9 @@ public class LabService extends BaseService {
         }
 
         LabTracker starting = labTracker;
-        LabActionResult labActionResult = remote(starting, () -> labActionService.startLab(starting, server));
+        // A place on the server first, so starts from every path together never flood one node
+        LabActionResult labActionResult = serverStarts.around(server.getId(),
+                () -> remote(starting, () -> labActionService.startLab(starting, server)));
         if (labActionResult.getLabTracker() == null) {
             labActionResult.setLabTracker(labTracker);
         }
@@ -607,8 +619,14 @@ public class LabService extends BaseService {
      */
     @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public LabActionResult autoPause(String labTrackerId, Function<LabTracker, String> reasonFor) {
+        return autoPause(labTrackerId, reasonFor, true);
+    }
+
+    /** {@code reportFailure} false: a failure is not audited again, as when the last try failed the same way. */
+    @Transactional(Transactional.TxType.NOT_SUPPORTED)
+    public LabActionResult autoPause(String labTrackerId, Function<LabTracker, String> reasonFor, boolean reportFailure) {
         if (!labActionGuard.tryAcquire(labTrackerId, LabActionGuard.PAUSING)) {
-            return new LabActionResult(false, null, "Another action is already running for this lab");
+            return new LabActionResult(false, null, BUSY);
         }
         String reason = null;
         LabActionResult result = null;
@@ -618,7 +636,7 @@ public class LabService extends BaseService {
                     .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED).orElse(null);
             reason = labTracker == null || labTracker.getRemoteServer() == null ? null : reasonFor.apply(labTracker);
             if (reason == null) {
-                return new LabActionResult(false, labTracker, "Nothing to pause");
+                return new LabActionResult(false, labTracker, NOTHING_TO_PAUSE);
             }
             announceBusy(labTrackerId);
             LOGGER.info("Pausing lab tracker {}: {}", labTrackerId, reason);
@@ -630,7 +648,9 @@ public class LabService extends BaseService {
             labActionGuard.release(labTrackerId);
             if (reason != null) {
                 announceBusy(labTrackerId);
-                auditAutoPause(result, labTracker, reason);
+                if (reportFailure || (result != null && result.isSuccessful())) {
+                    auditAutoPause(result, labTracker, reason);
+                }
             }
         }
     }
@@ -882,7 +902,8 @@ public class LabService extends BaseService {
             moved = labTrackerService.updateLabTracker(moved);
 
             LabTracker fresh = moved;
-            LabActionResult started = remote(fresh, () -> labActionService.startLab(fresh, target));
+            LabActionResult started = serverStarts.around(target.getId(),
+                    () -> remote(fresh, () -> labActionService.startLab(fresh, target)));
             LabTracker result = started.getLabTracker() != null ? started.getLabTracker() : moved;
             result.setStartingSince(null);
             result.setRemoteServer(target);
@@ -993,15 +1014,46 @@ public class LabService extends BaseService {
         LabTracker tracker = result.getLabTracker();
         tracker.setUpdatedBy(userId);
         if (!result.isSuccessful() && onSuccess == LabStatus.PAUSED && CopyLifetimes.RUNNING.contains(tracker.getLabStatus())) {
-            // A pause that did not finish leaves the copy as it was, still holding its slot and memory; the failure is
-            // in the answer and the audit log, and the copy can be paused again or resumed by its players
-            labTrackerService.updateLabTracker(tracker);
-            return result;
+            return savePauseFailure(result, tracker, autoPauseReason);
         }
         tracker.setLabStatus(result.isSuccessful() ? onSuccess : LabStatus.FAILED);
         CopyLifetimes.stopped(tracker, result.isSuccessful() ? autoPauseReason : null);
         labTrackerService.updateLabTracker(tracker);
         return result;
+    }
+
+    /**
+     * A pause that failed, saved as what it left: a copy whose machines all still run (or cannot be read) keeps running,
+     * holding its slot and memory, and can be paused again; one whose machines are all down is paused after all; one
+     * with only some down is paused with a note for its players, so Join or Resume brings it back whole.
+     */
+    private LabActionResult savePauseFailure(LabActionResult result, LabTracker tracker, String autoPauseReason) {
+        LabActionService.Machines machines = tracker.getRemoteServer() == null ? null
+                : labActionService.machines(tracker, tracker.getRemoteServer());
+        switch (machines != null ? machines : LabActionService.Machines.UNKNOWN) {
+            case DOWN -> {
+                tracker.setLabStatus(LabStatus.PAUSED);
+                CopyLifetimes.stopped(tracker, autoPauseReason);
+                result.setSuccessful(true);
+                result.setOutput(appended(result.getOutput(), "Every machine is down, so the copy is paused."));
+            }
+            case PARTLY -> {
+                tracker.setLabStatus(LabStatus.PAUSED);
+                CopyLifetimes.stopped(tracker, PAUSE_UNFINISHED);
+                result.setOutput(appended(result.getOutput(), "Some machines are still running; the copy is marked"
+                        + " paused so its players' Join or Resume brings it back."));
+            }
+            default -> {
+                // Still running as it was; the failure is in the answer and the audit log
+            }
+        }
+        LabTracker saved = labTrackerService.updateLabTracker(tracker);
+        result.setLabTracker(saved);
+        return result;
+    }
+
+    private static String appended(String output, String note) {
+        return output == null || output.isBlank() ? note : output.trim() + "\n" + note;
     }
 
     /** True while the tracker still owns containers or VMs on its server. */
@@ -1060,6 +1112,12 @@ public class LabService extends BaseService {
         ComposeFacts.memory(compose, dockerServiceDefaultMb * 1024 * 1024).unlimited().forEach(service ->
                 warnings.add("service " + service + ": no memory limit; placement counts it as " + dockerServiceDefaultMb
                         + " MB. Set mem_limit or deploy.resources.limits.memory"));
+        List<String> fixed = FixedSubnets.of(compose);
+        if (!fixed.isEmpty()) {
+            warnings.add("Fixes the subnet" + (fixed.size() == 1 ? " " : "s ") + String.join(", ", fixed)
+                    + ": Docker runs only one copy using " + (fixed.size() == 1 ? "it" : "them") + " per host, so each"
+                    + " copy needs a Docker host of its own. Leave the subnet out to let Docker pick one per copy");
+        }
         if (ComposeFacts.bastionService(compose).isPresent() && !RemoteServer.usesAgent(server)) {
             warnings.add("The amaterasu.bastion service is only published by the Docker agent; over SSH, "
                     + server.getName() + " gives it no port and no login");
