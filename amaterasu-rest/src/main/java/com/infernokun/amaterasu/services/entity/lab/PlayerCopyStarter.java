@@ -16,10 +16,12 @@ import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
 import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService.PlayerSlotFreedEvent;
 import com.infernokun.amaterasu.services.notification.NotificationService;
 import com.infernokun.amaterasu.websocket.LabTrackerChangedEvent;
+import com.infernokun.amaterasu.websocket.RoomActivityEvent;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -54,12 +56,17 @@ public class PlayerCopyStarter {
     private final NotificationService notifications;
     private final ExecutorService executor;
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
+    private final CopyLaunches launches;
+    private final ApplicationEventPublisher events;
 
     public PlayerCopyStarter(RoomRepository roomRepository, UserRepository userRepository, TeamRepository teamRepository,
                              TeamResolver teamResolver, CurrentUser currentUser,
                              PlayerCopyLine line, LabEnvironmentService labEnvironmentService,
                              EnvironmentAvailabilityService availability, NotificationService notifications,
+                             CopyLaunches launches, ApplicationEventPublisher events,
                              @Value("${amaterasu.player-copies.async:true}") boolean async) {
+        this.launches = launches;
+        this.events = events;
         this.roomRepository = roomRepository;
         this.userRepository = userRepository;
         this.teamRepository = teamRepository;
@@ -145,32 +152,32 @@ public class PlayerCopyStarter {
         if (!room.isLive() || !room.isRunning() || !LabService.isPublished(room.getEnvironment())) {
             return;
         }
+        String sessionId = labEnvironmentService.sessionOf(room);
         while (line.waiting(room)) {
             // Each admitted copy has its slot and its memory held; with neither left the line waits for the next try
             PlayerCopyLine.Admitted admitted = line.admitNext(room, wait -> true, wait -> ownerOf(room, wait));
             if (admitted == null) {
                 return;
             }
-            Runnable start = () -> start(room, admitted);
-            if (executor != null) {
-                try {
-                    executor.execute(start);
-                } catch (RuntimeException e) {
-                    line.abandon(admitted.ticket());
-                    throw e;
-                }
-            } else {
-                start.run();
+            // Everyone behind moves up now
+            events.publishEvent(new RoomActivityEvent(room.getId()));
+            try {
+                // Takes its turn with the lab's other starts, and waits for a place on its server
+                launches.run(room.getEnvironmentId(), LabEnvironmentService.serverOf(admitted.ticket()),
+                        () -> start(room, admitted, sessionId));
+            } catch (RuntimeException e) {
+                line.abandon(admitted.ticket());
+                throw e;
             }
         }
     }
 
-    private void start(Room room, PlayerCopyLine.Admitted admitted) {
+    private void start(Room room, PlayerCopyLine.Admitted admitted, String sessionId) {
         LabTracker tracker = admitted.ticket().tracker();
         String userId = admitted.queuedBy();
         LabActionResult result;
         try {
-            result = labEnvironmentService.startFromLine(room, admitted);
+            result = labEnvironmentService.startFromLine(room, admitted, sessionId);
         } catch (RuntimeException e) {
             line.release(tracker.getId());
             result = new LabActionResult(false, tracker, e.getMessage());
