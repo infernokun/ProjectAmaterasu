@@ -11,6 +11,7 @@ import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.enums.Role;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.services.BaseService;
+import com.infernokun.amaterasu.services.accounts.HubDirectorySync;
 import com.infernokun.amaterasu.services.accounts.HubSyncEvent;
 import com.infernokun.amaterasu.services.accounts.PlayerAccessChangedEvent;
 import org.springframework.beans.factory.annotation.Value;
@@ -52,9 +53,12 @@ public class AuthenticationService extends BaseService {
     private final LoginAttemptService loginAttemptService;
     private final AuditService auditService;
     private final ApplicationEventPublisher events;
+    private final HubDirectorySync hubDirectorySync;
     @Value("${amaterasu.registration-open:true}")
     private boolean registrationOpen = true;
 
+    // No transaction of its own: the directory lookup must not hold a database connection
+    @jakarta.transaction.Transactional(jakarta.transaction.Transactional.TxType.SUPPORTS)
     public boolean registerUser(RegistrationRequest request) {
         if (!registrationOpen) {
             throw new AccessDeniedException("Accounts here are made by staff");
@@ -69,6 +73,9 @@ public class AuthenticationService extends BaseService {
         validatePassword(request.getPassword());
         if (userService.existsByUsernameIgnoreCase(username)) {
             throw new AuthFailedException("Username already exists!");
+        }
+        if (hubDirectorySync.takenInDirectory(username)) {
+            throw new AuthFailedException("That username is taken.");
         }
 
         // Self-registration always creates a plain member; roles are granted by an admin

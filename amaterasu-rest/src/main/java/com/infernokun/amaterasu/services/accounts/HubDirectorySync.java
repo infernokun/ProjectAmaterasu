@@ -128,6 +128,33 @@ public class HubDirectorySync {
         return enabled;
     }
 
+    /**
+     * Whether the directory already has an entry by this name that it does not manage (made by hand, or one of its
+     * own), so a new account must not take the name. False when the sync is off, and when the directory cannot be
+     * asked: the sync never adopts such an entry, so the account just stays out of the directory.
+     */
+    public boolean takenInDirectory(String username) {
+        if (!enabled) {
+            return false;
+        }
+        String id = username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
+        if (RESERVED.contains(id)) {
+            return true;
+        }
+        if (!ID.matcher(id).matches() || Instant.now().isBefore(downUntil)) {
+            return false;
+        }
+        try {
+            return client.user(id).filter(entry -> !owned(entry)).isPresent();
+        } catch (HubLdapException e) {
+            if (e.unreachable()) {
+                downUntil = Instant.now().plus(DOWN_FOR);
+            }
+            LOGGER.warn("Could not ask the directory whether {} is free: {}", id, e.getMessage());
+            return false;
+        }
+    }
+
     // --- Triggers ------------------------------------------------------------------------------------------------
 
     @TransactionalEventListener(fallbackExecution = true)
