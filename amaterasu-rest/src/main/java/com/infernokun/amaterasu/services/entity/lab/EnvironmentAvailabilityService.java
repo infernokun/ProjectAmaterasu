@@ -64,6 +64,14 @@ import java.util.stream.Collectors;
  * <p>
  * A rebuild tears a copy down and starts it again on the same server before that server's numbers are read again;
  * its start alone is given a {@link Credit} for what the torn-down copy still counts there.
+ * <p>
+ * CPU counts too, in cores: a server offers its cores times amaterasu.placement.cpu-overcommit (lab machines idle
+ * most of the time), less the cores of the copies up there and of starts in progress. A VM copy needs its templates'
+ * vCPUs, a Compose copy its services' CPU limits (amaterasu.placement.docker-service-default-cpus for one without).
+ * A server that reports no cores is not checked for CPU. A copy goes only where both memory and CPU fit;
+ * amaterasu.placement.check-memory and check-cpu turn either check off.
+ * <p>
+ * An environment's own per-copy spec ({@link Lab#getMemoryGb()}, {@link Lab#getCpuCores()}) replaces either need.
  */
 @Service
 public class EnvironmentAvailabilityService {
@@ -93,6 +101,12 @@ public class EnvironmentAvailabilityService {
     private final boolean checkMemory;
     /** What a Compose service without a memory limit counts for, in bytes. */
     private long dockerServiceDefaultBytes = 256L * 1024 * 1024;
+    /** Cores a server offers per physical core. */
+    private double cpuOvercommit = 4;
+    /** Off: nothing is refused for lack of CPU. */
+    private boolean checkCpu = true;
+    /** What a Compose service without a CPU limit counts for, in cores. */
+    private double dockerServiceDefaultCpus = 0.5;
     /** Starts in progress, by server id. Guarded by itself. */
     private final Map<String, List<Reservation>> reservations = new HashMap<>();
 
@@ -101,10 +115,11 @@ public class EnvironmentAvailabilityService {
      * may still claim (maxmem - mem) and what its process holds on the host (memhost, else maxmem), all in bytes;
      * or why they could not be read.
      */
-    record Templates(Map<Integer, String> byId, Map<Integer, Long> memory, Map<Integer, Long> used,
-                     Map<Integer, Long> unclaimed, Map<Integer, Long> onHost, String problem, Instant readAt) {
+    record Templates(Map<Integer, String> byId, Map<Integer, Long> memory, Map<Integer, Integer> cpus,
+                     Map<Integer, Long> used, Map<Integer, Long> unclaimed, Map<Integer, Long> onHost, String problem,
+                     Instant readAt) {
         Templates(Map<Integer, String> byId, String problem, Instant readAt) {
-            this(byId, Map.of(), Map.of(), Map.of(), Map.of(), problem, readAt);
+            this(byId, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), problem, readAt);
         }
     }
 
@@ -112,10 +127,12 @@ public class EnvironmentAvailabilityService {
     record Images(Map<String, Boolean> present, String problem, Instant readAt) {
     }
 
-    /** Memory held on a server for a copy that is starting there, and the subnets its compose file fixes. */
+    /** Memory and CPU held on a server for a copy that is starting there, and the subnets its compose file fixes. */
     public static final class Reservation {
         final String serverId;
         final double gb;
+        /** Cores: held until the start ends, after which the copy counts as up. */
+        double cpus;
         final Instant at;
         /** When the start itself began; null while an admitted copy waits its turn to start. */
         Instant begunAt;
@@ -170,8 +187,15 @@ public class EnvironmentAvailabilityService {
         }
     }
 
-    /** One environment's need on one server and that server's free memory, in GiB. Need is null when unknown. */
-    record FreeMemory(Double need, double free, int starting) {
+    /**
+     * One environment's need on one server and that server's free memory, in GiB, and CPU, in cores. A need is null
+     * when unknown; {@code cpuFree} is null when the server reports no cores.
+     */
+    record Free(Double need, double free, int starting, Double cpuNeed, Double cpuFree) {
+    }
+
+    /** What one copy reserves, and about how many more fit on the servers taking new labs now; null when unknown. */
+    public record Estimate(Double memoryGb, Double cpuCores, boolean declared, Integer moreCopies) {
     }
 
     @Autowired
@@ -180,14 +204,24 @@ public class EnvironmentAvailabilityService {
                                           DockerHosts dockerHosts, PlatformTransactionManager transactionManager,
                                           @Value("${amaterasu.placement.headroom-gb:1}") double headroomGb,
                                           @Value("${amaterasu.placement.check-memory:true}") boolean checkMemory,
-                                          @Value("${amaterasu.placement.docker-service-default-mb:256}") long dockerServiceDefaultMb) {
+                                          @Value("${amaterasu.placement.docker-service-default-mb:256}") long dockerServiceDefaultMb,
+                                          @Value("${amaterasu.placement.cpu-overcommit:4}") double cpuOvercommit,
+                                          @Value("${amaterasu.placement.check-cpu:true}") boolean checkCpu,
+                                          @Value("${amaterasu.placement.docker-service-default-cpus:0.5}") double dockerServiceDefaultCpus) {
         this(remoteServerService, labService, labTrackerService, proxmoxService, dockerHosts, Clock.systemUTC(),
                 notSupported(transactionManager), headroomGb, checkMemory);
         dockerServiceDefault(dockerServiceDefaultMb);
+        cpu(cpuOvercommit, checkCpu, dockerServiceDefaultCpus);
     }
 
     void dockerServiceDefault(long megabytes) {
         this.dockerServiceDefaultBytes = Math.max(0, megabytes) * 1024 * 1024;
+    }
+
+    void cpu(double overcommit, boolean check, double serviceDefaultCpus) {
+        this.cpuOvercommit = overcommit > 0 ? overcommit : 1;
+        this.checkCpu = check;
+        this.dockerServiceDefaultCpus = Math.max(0, serviceDefaultCpus);
     }
 
     EnvironmentAvailabilityService(RemoteServerService remoteServerService, LabService labService,
@@ -355,7 +389,7 @@ public class EnvironmentAvailabilityService {
             }
         } else if (environment.getLabType() == LabType.DOCKER_COMPOSE && EnvironmentStatuses.isUp(tracker)) {
             // A paused copy's containers are stopped and use nothing
-            Double need = composeNeed(environment);
+            Double need = containerGb(environment);
             statsGb = need != null ? need : 0;
         }
         Instant upSince;
@@ -417,7 +451,8 @@ public class EnvironmentAvailabilityService {
         }
         // Copies starting after this moment are seen by their holds below
         Instant snapshot = clock.instant();
-        Map<String, List<LabTracker>> onHosts = wanted == ServerType.DOCKER_HOST ? containersByHost() : Map.of();
+        List<LabTracker> copies = labTrackerService.findAllLabTrackers();
+        Map<String, List<LabTracker>> onHosts = wanted == ServerType.DOCKER_HOST ? containersByHost(copies) : Map.of();
         List<String> fixed = wanted == ServerType.DOCKER_HOST ? FixedSubnets.of(environment.getComposeContent()) : List.of();
         if (!fixed.isEmpty()) {
             Map<RemoteServer, String> clashes = new LinkedHashMap<>();
@@ -457,7 +492,8 @@ public class EnvironmentAvailabilityService {
                     fits.get(requested).missingImages()) + ", which " + environment.getName() + " needs. Load "
                     + (fits.get(requested).missingImages().size() == 1 ? "it" : "them") + " on the host; hosts never pull.");
         }
-        Map<String, Set<Integer>> labVms = found.isEmpty() ? Map.of() : labVmsByServer();
+        Map<String, Set<Integer>> labVms = found.isEmpty() ? Map.of() : labVmsByServer(copies);
+        Map<String, Double> cpusUp = cpusUp(copies, self);
         List<RemoteServer> candidates = open;
 
         synchronized (reservations) {
@@ -484,16 +520,22 @@ public class EnvironmentAvailabilityService {
                 }
                 candidates = candidates.stream().filter(server -> !starting.containsKey(server)).toList();
             }
-            Map<RemoteServer, FreeMemory> rooms = new LinkedHashMap<>();
+            Map<RemoteServer, Free> rooms = new LinkedHashMap<>();
             candidates.forEach(server -> rooms.put(server, room(environment, server, found.get(server),
                     labVms.getOrDefault(server.getId(), Set.of()), credit,
-                    committedGb(onHosts.getOrDefault(server.getId(), List.of()), self))));
+                    committedGb(onHosts.getOrDefault(server.getId(), List.of()), self),
+                    cpusUp.getOrDefault(server.getId(), 0d), snapshot)));
             if (requested != null) {
-                FreeMemory room = rooms.get(requested);
-                if (!fits(room)) {
+                Free room = rooms.get(requested);
+                if (!memoryFits(room)) {
                     return Placement.refused(requested.getName() + " does not have room for " + environment.getName()
                             + ": it needs " + gb(room.need()) + " and " + requested.getName() + " has "
                             + gb(usable(room)) + " free" + keptFree("") + "." + starting(rooms));
+                }
+                if (!cpuFits(room)) {
+                    return Placement.refused(requested.getName() + " does not have the CPU for " + environment.getName()
+                            + ": it needs " + cores(room.cpuNeed()) + " and " + requested.getName() + " has "
+                            + cores(Math.max(0, room.cpuFree())) + " free" + overcommitted() + "." + starting(rooms));
                 }
                 return held(requested, room, hold, environment, fixed, self, queued);
             }
@@ -502,6 +544,14 @@ public class EnvironmentAvailabilityService {
             if (!roomy.isEmpty()) {
                 RemoteServer best = roomy.stream().min(order(roomy, rooms)).orElseThrow();
                 return held(best, rooms.get(best), hold, environment, fixed, self, queued);
+            }
+            List<RemoteServer> enoughMemory = ready.stream().filter(server -> memoryFits(rooms.get(server))).toList();
+            if (!enoughMemory.isEmpty()) {
+                RemoteServer most = enoughMemory.stream()
+                        .max(Comparator.comparingDouble(server -> rooms.get(server).cpuFree())).orElseThrow();
+                return Placement.refused("No " + kind + " has the CPU for " + environment.getName() + ": it needs "
+                        + cores(rooms.get(most).cpuNeed()) + ", the most free is " + cores(Math.max(0, rooms.get(most).cpuFree()))
+                        + " on " + most.getName() + overcommitted() + "." + starting(rooms));
             }
             if (!ready.isEmpty()) {
                 RemoteServer most = ready.stream().max(Comparator.comparingDouble(server -> rooms.get(server).free())).orElseThrow();
@@ -530,28 +580,109 @@ public class EnvironmentAvailabilityService {
                 + server.getName() + " is missing " + ids(closest.missing()) + ".");
     }
 
+    /**
+     * What one copy reserves and about how many more fit: on each server taking new labs that has what the environment
+     * needs, the fewer of its free memory and CPU over the copy's need, added up (one at most where the compose file
+     * fixes a subnet, none where it clashes). Uses what is already known of the servers and never calls one; moreCopies
+     * is null when a need, or whether a server has the templates or images, is not known.
+     */
+    public Estimate estimate(Lab environment) {
+        ServerType wanted = serverTypeFor(environment);
+        List<RemoteServer> open = remoteServerService.findAllServers().stream()
+                .filter(server -> server.getServerType() == wanted && online(server) && !RemoteServerService.takesNoNewLabs(server))
+                .toList();
+        Instant snapshot = clock.instant();
+        List<LabTracker> copies = labTrackerService.findAllLabTrackers();
+        Map<String, List<LabTracker>> onHosts = wanted == ServerType.DOCKER_HOST ? containersByHost(copies) : Map.of();
+        List<String> fixed = wanted == ServerType.DOCKER_HOST ? FixedSubnets.of(environment.getComposeContent()) : List.of();
+        Map<String, Set<Integer>> labVms = labVmsByServer(copies);
+        Map<String, Double> cpusUp = cpusUp(copies, null);
+        Double memory = null;
+        Double cpus = null;
+        boolean known = true;
+        long more = 0;
+        synchronized (reservations) {
+            prune(open);
+            for (RemoteServer server : open) {
+                Templates found = needsTemplates(environment, server) ? knownTemplates(server) : null;
+                Images loaded = needsImages(environment, server) ? knownImages(server, composeImages(environment)) : null;
+                EnvironmentFit fit = fit(environment, server, found, loaded).fit();
+                if (fit != EnvironmentFit.READY) {
+                    known &= fit == EnvironmentFit.MISSING_TEMPLATES || fit == EnvironmentFit.MISSING_IMAGES;
+                    continue;
+                }
+                Free room = room(environment, server, found, labVms.getOrDefault(server.getId(), Set.of()), null,
+                        committedGb(onHosts.getOrDefault(server.getId(), List.of()), null),
+                        cpusUp.getOrDefault(server.getId(), 0d), snapshot);
+                memory = memory != null ? memory : room.need();
+                cpus = cpus != null ? cpus : room.cpuNeed();
+                long fits = copiesFit(room);
+                if (!fixed.isEmpty()) {
+                    boolean clash = FixedSubnets.clash(environment, server, onHosts.getOrDefault(server.getId(), List.of()), null) != null
+                            || heldClash(server, fixed, null, snapshot) != null;
+                    fits = clash ? 0 : Math.min(fits, 1);
+                }
+                if (fits == Long.MAX_VALUE) {
+                    known = false;
+                } else {
+                    more += fits;
+                }
+            }
+        }
+        if (memory == null || cpus == null) {
+            Templates any = open.stream().map(server -> templates.get(server.getId()))
+                    .filter(found -> found != null && found.problem() == null).findFirst().orElse(null);
+            memory = memory != null ? memory : memoryNeed(environment, any);
+            cpus = cpus != null ? cpus : cpuNeed(environment, any);
+        }
+        return new Estimate(round(memory), round(cpus), positive(environment.getMemoryGb()) || positive(environment.getCpuCores()),
+                known ? (int) Math.min(more, Integer.MAX_VALUE) : null);
+    }
+
+    /** How many copies the server's free memory and CPU take; Long.MAX_VALUE when neither limits them. */
+    long copiesFit(Free room) {
+        long byMemory = !checkMemory || room.need() == null || room.need() <= 0 ? Long.MAX_VALUE
+                : (long) Math.floor(usable(room) / room.need() + 1e-9);
+        long byCpu = !checkCpu || room.cpuNeed() == null || room.cpuNeed() <= 0 || room.cpuFree() == null ? Long.MAX_VALUE
+                : (long) Math.floor(Math.max(0, room.cpuFree()) / room.cpuNeed() + 1e-9);
+        return Math.min(byMemory, byCpu);
+    }
+
+    private static Double round(Double value) {
+        return value == null ? null : Math.round(value * 100) / 100d;
+    }
+
     /** Most free memory first; when the need is unknown, fewest starts in progress first. */
-    private static Comparator<RemoteServer> order(List<RemoteServer> servers, Map<RemoteServer, FreeMemory> rooms) {
+    private static Comparator<RemoteServer> order(List<RemoteServer> servers, Map<RemoteServer, Free> rooms) {
         Comparator<RemoteServer> byFree = Comparator.comparingDouble(server -> -rooms.get(server).free());
         boolean sized = servers.stream().allMatch(server -> rooms.get(server).need() != null);
         return sized ? byFree : Comparator.<RemoteServer>comparingInt(server -> rooms.get(server).starting()).thenComparing(byFree);
     }
 
-    private boolean fits(FreeMemory room) {
+    private boolean fits(Free room) {
+        return memoryFits(room) && cpuFits(room);
+    }
+
+    private boolean memoryFits(Free room) {
         return !checkMemory || room.need() == null || usable(room) >= room.need();
     }
 
-    private double usable(FreeMemory room) {
+    private boolean cpuFits(Free room) {
+        return !checkCpu || room.cpuNeed() == null || room.cpuFree() == null || room.cpuFree() >= room.cpuNeed() - 1e-9;
+    }
+
+    private double usable(Free room) {
         return Math.max(0, room.free() - headroomGb);
     }
 
-    private Placement held(RemoteServer server, FreeMemory room, boolean hold, Lab environment, List<String> subnets,
+    private Placement held(RemoteServer server, Free room, boolean hold, Lab environment, List<String> subnets,
                            String self, boolean queued) {
         if (!hold) {
             return new Placement(server, null, null);
         }
         Reservation reservation = new Reservation(server.getId(),
                 room.need() != null ? room.need() : 0, clock.instant());
+        reservation.cpus = room.cpuNeed() != null ? room.cpuNeed() : 0;
         reservation.subnets = subnets;
         reservation.environmentName = environment.getName();
         reservation.trackerId = self;
@@ -587,31 +718,21 @@ public class EnvironmentAvailabilityService {
         return reservations.computeIfAbsent(serverId, id -> new ArrayList<>());
     }
 
-    /** One environment's need on one server, and that server's free memory after starts in progress. */
-    FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms, Credit credit) {
-        return room(environment, server, found, labVms, credit, 0);
-    }
-
-    /** {@code committedGb}: the memory limits of the copies whose containers run on a Docker host. */
-    FreeMemory room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms, Credit credit,
-                    double committedGb) {
+    /**
+     * One environment's need on one server, and that server's free memory and CPU after starts in progress.
+     * {@code committedGb}: the memory limits of the copies whose containers run on a Docker host. {@code cpusUp}: the
+     * cores of the copies up there. Holds of starts that ended before {@code snapshot} count no CPU: their copies are up.
+     */
+    Free room(Lab environment, RemoteServer server, Templates found, Set<Integer> labVms, Credit credit,
+              double committedGb, double cpusUp, Instant snapshot) {
         RemoteServerStats stats = server.getRemoteServerStats();
         double free = stats != null ? stats.getAvailableRam() : 0;
         if (server.getServerType() == ServerType.DOCKER_HOST && stats != null && stats.getTotalRam() > 0 && committedGb > 0) {
             // Running containers grow toward their limits; available memory only shows what they use now
             free = Math.min(free, stats.getTotalRam() - committedGb);
         }
-        Double need = null;
         if (found != null && found.problem() == null) {
             free -= labVms.stream().mapToLong(vmid -> found.unclaimed().getOrDefault(vmid, 0L)).sum() / GIB;
-            List<Integer> vmIds = environment.getVmIds() != null ? environment.getVmIds() : List.of();
-            List<Long> sizes = vmIds.stream().map(id -> found.memory().getOrDefault(id, 0L)).toList();
-            if (onProxmox(environment) && !sizes.isEmpty() && sizes.stream().allMatch(size -> size > 0)) {
-                need = sizes.stream().mapToLong(Long::longValue).sum() / GIB;
-            }
-        }
-        if (environment.getLabType() == LabType.DOCKER_COMPOSE) {
-            need = composeNeed(environment);
         }
         boolean credited = active(credit, server);
         List<Reservation> held = reservations.getOrDefault(server.getId(), List.of()).stream()
@@ -620,7 +741,104 @@ public class EnvironmentAvailabilityService {
         if (credited) {
             free += credited(credit, server, found, labVms);
         }
-        return new FreeMemory(need, free, held.size());
+        Double cpuFree = null;
+        if (stats != null && stats.getCpu() > 0) {
+            cpuFree = stats.getCpu() * cpuOvercommit - cpusUp - held.stream()
+                    .filter(reservation -> reservation.finishedAt == null || reservation.finishedAt.isAfter(snapshot))
+                    .mapToDouble(reservation -> reservation.cpus).sum();
+        }
+        return new Free(memoryNeed(environment, found), free, held.size(), cpuNeed(environment, found), cpuFree);
+    }
+
+    /** GiB one copy reserves: its spec, else its templates' memory or its services' limits. Null when unknown. */
+    Double memoryNeed(Lab environment, Templates found) {
+        if (positive(environment.getMemoryGb())) {
+            return environment.getMemoryGb();
+        }
+        if (environment.getLabType() == LabType.DOCKER_COMPOSE) {
+            return composeNeed(environment);
+        }
+        return onProxmox(environment) ? templateSum(environment, found, Templates::memory, GIB) : null;
+    }
+
+    /** Cores one copy reserves: its spec, else its templates' vCPUs or its services' CPU limits. Null when unknown. */
+    Double cpuNeed(Lab environment, Templates found) {
+        if (positive(environment.getCpuCores())) {
+            return environment.getCpuCores();
+        }
+        if (environment.getLabType() == LabType.DOCKER_COMPOSE) {
+            return composeCpus(environment);
+        }
+        return onProxmox(environment) ? templateSum(environment, found, Templates::cpus, 1) : null;
+    }
+
+    /** The templates' figures added up, when the node lists every one with a figure. */
+    private static Double templateSum(Lab environment, Templates found,
+                                      java.util.function.Function<Templates, Map<Integer, ? extends Number>> figures,
+                                      double unit) {
+        if (found == null || found.problem() != null) {
+            return null;
+        }
+        List<Integer> vmIds = environment.getVmIds() != null ? environment.getVmIds() : List.of();
+        List<Double> sizes = vmIds.stream().map(id -> {
+            Number size = figures.apply(found).get(id);
+            return size != null ? size.doubleValue() : 0d;
+        }).toList();
+        return !sizes.isEmpty() && sizes.stream().allMatch(size -> size > 0)
+                ? sizes.stream().mapToDouble(Double::doubleValue).sum() / unit : null;
+    }
+
+    private static boolean positive(Double value) {
+        return value != null && value > 0;
+    }
+
+    /** GiB a copy's containers count on their Docker host: a Compose environment's spec, else its services' limits. */
+    Double containerGb(Lab environment) {
+        return environment.getLabType() == LabType.DOCKER_COMPOSE && positive(environment.getMemoryGb())
+                ? environment.getMemoryGb() : composeNeed(environment);
+    }
+
+    /** Cores a copy's containers count on their Docker host, as {@link #containerGb}. */
+    Double containerCpus(Lab environment) {
+        return environment.getLabType() == LabType.DOCKER_COMPOSE && positive(environment.getCpuCores())
+                ? environment.getCpuCores() : composeCpus(environment);
+    }
+
+    /** A Compose copy's cores: its services' CPU limits, a service without one at the configured default. */
+    Double composeCpus(Lab environment) {
+        String compose = environment.getComposeContent();
+        if (compose == null || compose.isBlank()) {
+            return null;
+        }
+        ComposeFacts.Cpus cpus = ComposeFacts.cpus(compose, dockerServiceDefaultCpus);
+        return cpus.perService().isEmpty() ? null : cpus.total();
+    }
+
+    /**
+     * Cores of the copies up on each server, by server id, except {@code self}: a VM or mixed copy's VMs on its node,
+     * a Compose or mixed copy's containers on their Docker host. Paused copies count nothing.
+     */
+    private Map<String, Double> cpusUp(List<LabTracker> copies, String self) {
+        Map<String, Double> byServer = new HashMap<>();
+        for (LabTracker copy : copies) {
+            Lab lab = copy.getLabStarted();
+            if (lab == null || !EnvironmentStatuses.isUp(copy) || java.util.Objects.equals(copy.getId(), self)) {
+                continue;
+            }
+            if (onProxmox(lab) && copy.getRemoteServer() != null) {
+                Double cpus = cpuNeed(lab, templates.get(copy.getRemoteServer().getId()));
+                if (cpus == null && copy.getVms() != null) {
+                    cpus = (double) copy.getVms().stream().mapToInt(ProxmoxVM::getCpus).sum();
+                }
+                byServer.merge(copy.getRemoteServer().getId(), cpus != null ? cpus : 0, Double::sum);
+            }
+            RemoteServer host = FixedSubnets.containersOn(copy);
+            if (host != null) {
+                Double cpus = containerCpus(lab);
+                byServer.merge(host.getId(), cpus != null ? cpus : 0, Double::sum);
+            }
+        }
+        return byServer;
     }
 
     private boolean active(Credit credit, RemoteServer server) {
@@ -667,9 +885,9 @@ public class EnvironmentAvailabilityService {
     }
 
     /** Copies whose containers are deployed on each Docker host: a compose copy's server, a mixed copy's Docker host. */
-    private Map<String, List<LabTracker>> containersByHost() {
+    private static Map<String, List<LabTracker>> containersByHost(List<LabTracker> copies) {
         Map<String, List<LabTracker>> byHost = new HashMap<>();
-        for (LabTracker tracker : labTrackerService.findAllLabTrackers()) {
+        for (LabTracker tracker : copies) {
             RemoteServer host = FixedSubnets.containersOn(tracker);
             if (host != null) {
                 byHost.computeIfAbsent(host.getId(), id -> new ArrayList<>()).add(tracker);
@@ -683,7 +901,7 @@ public class EnvironmentAvailabilityService {
         double total = 0;
         for (LabTracker copy : copies) {
             if (EnvironmentStatuses.isUp(copy) && !java.util.Objects.equals(copy.getId(), self)) {
-                Double need = composeNeed(copy.getLabStarted());
+                Double need = containerGb(copy.getLabStarted());
                 total += need != null ? need : 0;
             }
         }
@@ -691,9 +909,9 @@ public class EnvironmentAvailabilityService {
     }
 
     /** The VMIDs of lab copies on each server: only their unclaimed memory counts against a node. */
-    private Map<String, Set<Integer>> labVmsByServer() {
+    private static Map<String, Set<Integer>> labVmsByServer(List<LabTracker> copies) {
         Map<String, Set<Integer>> byServer = new HashMap<>();
-        for (LabTracker tracker : labTrackerService.findAllLabTrackers()) {
+        for (LabTracker tracker : copies) {
             if (tracker.getRemoteServer() != null && tracker.getVms() != null && tracker.getLabStatus() != LabStatus.DELETED) {
                 tracker.getVms().forEach(vm -> byServer.computeIfAbsent(tracker.getRemoteServer().getId(), id -> new HashSet<>())
                         .add(vm.getVmid()));
@@ -739,10 +957,23 @@ public class EnvironmentAvailabilityService {
         return headroomGb > 0 ? " (keeping " + gb(headroomGb) + " free" + where + ")" : "";
     }
 
-    private static String starting(Map<RemoteServer, FreeMemory> rooms) {
-        int count = rooms.values().stream().mapToInt(FreeMemory::starting).sum();
+    private static String starting(Map<RemoteServer, Free> rooms) {
+        int count = rooms.values().stream().mapToInt(Free::starting).sum();
         return count == 0 ? "" : " " + count + (count == 1 ? " start in progress or just finished still holds"
                 : " starts in progress or just finished still hold") + " memory; try again in a minute.";
+    }
+
+    private String overcommitted() {
+        return " (each core counts " + number(cpuOvercommit) + " times; lab machines are mostly idle)";
+    }
+
+    static String cores(double cores) {
+        return number(cores) + (cores == 1 ? " core" : " cores");
+    }
+
+    private static String number(double value) {
+        String text = String.format(Locale.ROOT, "%.1f", value);
+        return text.endsWith(".0") ? text.substring(0, text.length() - 2) : text;
     }
 
     static String gb(double gb) {
@@ -880,6 +1111,7 @@ public class EnvironmentAvailabilityService {
         try {
             Map<Integer, String> byId = new LinkedHashMap<>();
             Map<Integer, Long> memory = new HashMap<>();
+            Map<Integer, Integer> cpus = new HashMap<>();
             Map<Integer, Long> used = new HashMap<>();
             Map<Integer, Long> unclaimed = new HashMap<>();
             Map<Integer, Long> onHost = new HashMap<>();
@@ -890,6 +1122,7 @@ public class EnvironmentAvailabilityService {
                 if (vm.isTemplate()) {
                     byId.put(vm.getVmid(), vm.getName());
                     memory.put(vm.getVmid(), vm.getMaxmem());
+                    cpus.put(vm.getVmid(), vm.getCpus());
                 } else if ("running".equals(vm.getStatus())) {
                     used.put(vm.getVmid(), vm.getMem());
                     unclaimed.put(vm.getVmid(), Math.max(0, vm.getMaxmem() - vm.getMem()));
@@ -897,7 +1130,7 @@ public class EnvironmentAvailabilityService {
                     onHost.put(vm.getVmid(), vm.getMemhost() > 0 ? vm.getMemhost() : vm.getMaxmem());
                 }
             }
-            read = new Templates(byId, memory, used, unclaimed, onHost, null, now);
+            read = new Templates(byId, memory, cpus, used, unclaimed, onHost, null, now);
         } catch (RuntimeException e) {
             LOGGER.warn("Could not read the templates on {}: {}", server.getName(), e.getMessage());
             read = new Templates(Map.of(), e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), now);

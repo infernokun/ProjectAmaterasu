@@ -66,4 +66,32 @@ class ComposeFactsTest {
         assertThat(ComposeFacts.bytes("2048")).isEqualTo(2048L);
         assertThat(ComposeFacts.bytes("lots")).isNull();
     }
+
+    @Test
+    void cpusSumLimitsQuotasAndCountTheDefaultForTheRest() {
+        String compose = """
+                services:
+                  web:
+                    image: x
+                    cpus: 0.5
+                  db:
+                    image: y
+                    deploy:
+                      replicas: 2
+                      resources:
+                        limits:
+                          cpus: "1.5"
+                  quota:
+                    image: q
+                    cpu_quota: 50000
+                    cpu_period: 200000
+                  bastion:
+                    image: b
+                """;
+        ComposeFacts.Cpus cpus = ComposeFacts.cpus(compose, 0.5);
+        assertThat(cpus.perService()).containsEntry("web", 0.5).containsEntry("db", 3.0).containsEntry("quota", 0.25)
+                .containsEntry("bastion", 0.5);
+        assertThat(cpus.unlimited()).containsExactly("bastion");
+        assertThat(cpus.total()).isEqualTo(4.25);
+    }
 }

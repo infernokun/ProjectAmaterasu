@@ -4,6 +4,7 @@ import com.infernokun.amaterasu.components.CurrentUser;
 import com.infernokun.amaterasu.components.LabActionGuard;
 import com.infernokun.amaterasu.components.TeamResolver;
 import com.infernokun.amaterasu.models.LabActionResult;
+import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.ctf.dto.play.EnvironmentView.EnvironmentCopy;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
@@ -11,6 +12,7 @@ import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
+import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
@@ -88,6 +90,31 @@ class LabEnvironmentServiceTest {
                 .remoteServerStats(RemoteServerStats.builder().status(status).availableRam(8f).build()).build();
         server.setId(id);
         return server;
+    }
+
+    /** A player's join that lands in line, with the lab's cap and how many copies run. */
+    private String lineMessage(Integer limit, int running, boolean noRoom) {
+        Room perPlayer = Room.builder().name("Hunt").environment(room.getEnvironment())
+                .environmentMode(EnvironmentMode.PER_PLAYER).labState(LabRunState.RUNNING).maxPlayerCopies(limit).build();
+        perPlayer.setId("r2");
+        User ana = User.builder().username("ana").build();
+        ana.setId("u1");
+        Placement refused = noRoom ? new Placement(null, "full", null) : null;
+        when(line.admit(eq(perPlayer), any(), any(), anyBoolean()))
+                .thenReturn(new PlayerCopyLine.Ticket(PlayerCopyLine.Outcome.WAITING, null, 2, limit, running, refused));
+        return service.bringUp(perPlayer, ana).getOutput();
+    }
+
+    @Test
+    void aPlayerInLineIsToldWhetherTheCapOrTheServersHoldThemBack() {
+        String serversFull = LabEnvironmentService.NO_ROOM + " You are 2nd in line; your copy starts when room frees up.";
+        // No cap: only the servers make a line
+        assertThat(lineMessage(null, 5, false)).isEqualTo(serversFull);
+        assertThat(lineMessage(null, 5, true)).isEqualTo(serversFull);
+        // Under the cap, behind others waiting for room
+        assertThat(lineMessage(6, 3, false)).isEqualTo(serversFull);
+        assertThat(lineMessage(3, 3, false)).isEqualTo("All 3 copies are in use. You are 2nd in line; your copy starts when one frees up.");
+        assertThat(lineMessage(3, 3, true)).isEqualTo(serversFull);
     }
 
     @Test

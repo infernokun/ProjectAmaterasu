@@ -62,6 +62,7 @@ public class ResourceUsageService extends BaseService {
     private final ProxmoxService proxmox;
     private final AgentDockerClient agent;
     private final DockerService ssh;
+    private final EnvironmentAvailabilityService availability;
     private final ExecutorService pool = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "resource-usage");
         thread.setDaemon(true);
@@ -72,7 +73,8 @@ public class ResourceUsageService extends BaseService {
 
     public ResourceUsageService(LabEnvironmentService environments, LabTrackerRepository trackers,
                                 RemoteServerService servers, UserRepository users, RoomRepository rooms,
-                                ProxmoxService proxmox, AgentDockerClient agent, DockerService ssh) {
+                                ProxmoxService proxmox, AgentDockerClient agent, DockerService ssh,
+                                EnvironmentAvailabilityService availability) {
         this.environments = environments;
         this.trackers = trackers;
         this.servers = servers;
@@ -81,6 +83,7 @@ public class ResourceUsageService extends BaseService {
         this.proxmox = proxmox;
         this.agent = agent;
         this.ssh = ssh;
+        this.availability = availability;
     }
 
     @PreDestroy
@@ -109,7 +112,13 @@ public class ResourceUsageService extends BaseService {
         copies.stream().flatMap(ResourceUsageService::serversOf).forEach(server -> wanted.putIfAbsent(server.getId(), server));
         Map<String, Snapshot> snapshots = gather(wanted);
         List<Copy> views = copies.stream().map(tracker -> copy(tracker, label(tracker, false), snapshots)).toList();
-        return new ResourceView.LabResources(Instant.now(), summary(views), views, reach(wanted, snapshots));
+        EnvironmentAvailabilityService.Estimate capacity = null;
+        if (room.getEnvironment() != null) {
+            // Templates and images are read at most once a minute, shared with placement
+            availability.warm(room.getEnvironment());
+            capacity = availability.estimate(room.getEnvironment());
+        }
+        return new ResourceView.LabResources(Instant.now(), summary(views), views, reach(wanted, snapshots), capacity);
     }
 
     /** Every copy on a server by lab, and the containers or VMs there that no copy owns. */

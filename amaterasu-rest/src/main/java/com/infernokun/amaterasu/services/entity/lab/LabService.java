@@ -202,6 +202,10 @@ public class LabService extends BaseService {
             applyDataset(created, labRequest.getSecurityOnionDataset());
             created = labRepository.save(created);
         }
+        if (labRequest.getCopySpec() != null) {
+            applyCopySpec(created, labRequest.getCopySpec());
+            created = labRepository.save(created);
+        }
         auditService.record("LAB_CREATED", "LAB", created.getId(), created.getName(), null,
                 created.getLabType() + (remoteServer != null ? " on " + remoteServer.getName() : ""));
         return created;
@@ -227,6 +231,29 @@ public class LabService extends BaseService {
             throw new IllegalArgumentException("The compose file is empty");
         }
         requireValidLifetime(labRequest.getCopyLifetime());
+        applyCopySpec(new Lab(), labRequest.getCopySpec());
+    }
+
+    static final double MAX_COPY_MEMORY_GB = 1024;
+    static final double MAX_COPY_CPU_CORES = 256;
+
+    /** null keeps the spec; a null or 0 figure derives it from the copy's machines. */
+    static void applyCopySpec(Lab lab, LabRequest.CopySpec spec) {
+        if (spec == null) {
+            return;
+        }
+        lab.setMemoryGb(specValue(spec.memoryGb(), 0.1, MAX_COPY_MEMORY_GB, "Memory per copy goes from 0.1 to 1024 GB"));
+        lab.setCpuCores(specValue(spec.cpuCores(), 0.1, MAX_COPY_CPU_CORES, "CPU per copy goes from 0.1 to 256 cores"));
+    }
+
+    private static Double specValue(Double value, double min, double max, String problem) {
+        if (value == null || value == 0) {
+            return null;
+        }
+        if (value.isNaN() || value < min || value > max) {
+            throw new IllegalArgumentException(problem + "; leave it empty to count what the machines are configured for");
+        }
+        return Math.round(value * 100) / 100d;
     }
 
     static final int MAX_LIFETIME_MINUTES = 7 * 24 * 60;
@@ -295,6 +322,7 @@ public class LabService extends BaseService {
         requireValidLifetime(changes.getCopyLifetime());
         applyLifetime(lab, changes.getCopyLifetime());
         applyDataset(lab, changes.getSecurityOnionDataset());
+        applyCopySpec(lab, changes.getCopySpec());
         if (changes.getSharedConsolesForPlayers() != null) {
             lab.setSharedConsolesForPlayers(changes.getSharedConsolesForPlayers());
         }

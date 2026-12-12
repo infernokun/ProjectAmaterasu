@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import com.infernokun.amaterasu.models.enums.EnvironmentStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
+import com.infernokun.amaterasu.services.entity.lab.EnvironmentAvailabilityService;
 
 import java.time.Instant;
 import java.util.List;
@@ -64,9 +65,12 @@ public final class ResourceView {
     public record Summary(int copies, int running, int paused, Usage usage) {
     }
 
-    /** A lab's copies and what they use, for the lab's Resources tab. */
+    /**
+     * A lab's copies and what they use, for the lab's Resources tab. {@code capacity}: what one copy needs and about how
+     * many more fit now; null without an environment.
+     */
     public record LabResources(@JsonFormat(shape = JsonFormat.Shape.STRING) Instant at, Summary summary, List<Copy> copies,
-                               List<Reach> servers) {
+                               List<Reach> servers, EnvironmentAvailabilityService.Estimate capacity) {
     }
 
     /** The host's totals at its last stats check: CPUs, memory in bytes. */

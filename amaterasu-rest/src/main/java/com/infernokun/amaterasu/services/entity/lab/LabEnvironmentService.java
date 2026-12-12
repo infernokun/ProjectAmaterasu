@@ -168,12 +168,14 @@ public class LabEnvironmentService {
         String startsOn = null;
         String cannotStart = null;
         List<ServerAvailability> servers = List.of();
+        EnvironmentAvailabilityService.Estimate capacity = null;
         if (canRun && published && withCopies) {
             // One look at placement gives both where a copy would start and why none can
             Placement preview = availability.preview(environment);
             startsOn = preview.server() != null ? preview.server().getName() : null;
             cannotStart = startsOn == null ? preview.problem() : null;
             servers = availability.forEnvironment(environment);
+            capacity = availability.estimate(environment);
         }
         List<EnvironmentCopy> copies = canRun && withCopies ? copies(room, startsOn) : List.of();
         Integer position = null;
@@ -196,7 +198,7 @@ public class LabEnvironmentService {
         return new EnvironmentView(environment.getId(), environment.getName(), environment.getLabType(), mode,
                 status, tracker != null ? tracker.getId() : null, tracker, copyLabel, canRun && published, note,
                 running, copies, startsOn, cannotStart, servers, owned, owned ? room.playerCopyLimit() : null,
-                position, waiting, waitingCopies, state, room.getLabStartedAt(), run, joined);
+                position, waiting, waitingCopies, state, room.getLabStartedAt(), run, joined, capacity);
     }
 
     /** What a player waits for, or why their copy is not up; null when nothing needs saying. */
@@ -409,10 +411,10 @@ public class LabEnvironmentService {
             case BUSY -> new LabActionResult(true, ticket.tracker(), "Your copy is starting");
             case WAITING, FULL -> {
                 events.publishEvent(new RoomActivityEvent(room.getId()));
-                yield new LabActionResult(true, ticket.tracker(), ticket.noRoom()
-                        ? NO_ROOM + " You are " + ordinal(ticket.position()) + " in line; your copy starts when room frees up."
-                        : "All " + ticket.limit() + " copies are in use. You are " + ordinal(ticket.position())
-                        + " in line; your copy starts when one frees up.");
+                yield new LabActionResult(true, ticket.tracker(), atCap(ticket)
+                        ? "All " + ticket.limit() + " copies are in use. You are " + ordinal(ticket.position())
+                        + " in line; your copy starts when one frees up."
+                        : NO_ROOM + " You are " + ordinal(ticket.position()) + " in line; your copy starts when room frees up.");
             }
             case ADMITTED -> {
                 try {
@@ -425,6 +427,11 @@ public class LabEnvironmentService {
                 yield new LabActionResult(true, ticket.tracker(), "Your copy is starting");
             }
         };
+    }
+
+    /** The copy waits for the lab's cap on copies, not for room on the servers. */
+    static boolean atCap(Ticket ticket) {
+        return !ticket.noRoom() && ticket.limit() != null && ticket.running() >= ticket.limit();
     }
 
     /** What bringing one copy up came to. */

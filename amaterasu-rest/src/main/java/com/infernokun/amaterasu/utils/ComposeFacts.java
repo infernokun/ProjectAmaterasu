@@ -13,7 +13,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** What the app reads from a lab's compose file itself: its bastion service and its memory limits. */
+/** What the app reads from a lab's compose file itself: its bastion service and its memory and CPU limits. */
 public final class ComposeFacts {
     public static final String BASTION_LABEL = "amaterasu.bastion";
     public static final String ACCOUNTS_LABEL = "amaterasu.accounts";
@@ -28,6 +28,12 @@ public final class ComposeFacts {
     /** Each service's memory per copy in bytes; services without a limit count {@code defaultBytes} each. */
     public record Memory(long totalBytes, Map<String, Long> perService, List<String> unlimited) {
     }
+
+    /** CPU cores per copy; services without a limit count {@code defaultCpus} each. */
+    public record Cpus(double total, Map<String, Double> perService, List<String> unlimited) {
+    }
+
+    static final long DEFAULT_CPU_PERIOD = 100_000;
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> services(String compose) {
@@ -153,6 +159,71 @@ public final class ComposeFacts {
             total += limit * copies;
         }
         return new Memory(total, perService, unlimited);
+    }
+
+    /**
+     * CPU cores per copy from {@code deploy.resources.limits.cpus}, {@code cpus} or {@code cpu_quota}/{@code cpu_period},
+     * times {@code scale} or {@code deploy.replicas}.
+     */
+    public static Cpus cpus(String compose, double defaultCpus) {
+        Map<String, Double> perService = new LinkedHashMap<>();
+        List<String> unlimited = new ArrayList<>();
+        double total = 0;
+        for (Map.Entry<String, Object> entry : services(compose).entrySet()) {
+            Map<?, ?> service = map(entry.getValue());
+            Double limit = cpuLimit(service);
+            if (limit == null) {
+                unlimited.add(entry.getKey());
+                limit = defaultCpus;
+            }
+            long copies = replicas(service);
+            perService.put(entry.getKey(), limit * copies);
+            total += limit * copies;
+        }
+        return new Cpus(total, perService, unlimited);
+    }
+
+    /** A service's own memory limit in bytes, or null without one. */
+    static Long memoryLimit(Map<?, ?> service) {
+        Long limit = bytes(limits(service).get("memory"));
+        if (limit == null) {
+            limit = bytes(service.get("mem_limit"));
+        }
+        return limit == null || limit <= 0 ? null : limit;
+    }
+
+    /** A service's own CPU limit in cores, or null without one. */
+    static Double cpuLimit(Map<?, ?> service) {
+        Double cpus = number(limits(service).get("cpus"));
+        if (cpus == null) {
+            cpus = number(service.get("cpus"));
+        }
+        if (cpus == null && service.get("cpu_quota") != null) {
+            Double quota = number(service.get("cpu_quota"));
+            Double period = service.get("cpu_period") != null ? number(service.get("cpu_period")) : (double) DEFAULT_CPU_PERIOD;
+            cpus = quota != null && period != null && period > 0 ? quota / period : null;
+        }
+        return cpus == null || cpus <= 0 ? null : cpus;
+    }
+
+    static Map<?, ?> limits(Map<?, ?> service) {
+        return map(map(map(service.get("deploy")).get("resources")).get("limits"));
+    }
+
+    /** How many containers a service runs per copy. */
+    static long replicas(Map<?, ?> service) {
+        return Math.max(1, count(service.get("scale") != null ? service.get("scale") : map(service.get("deploy")).get("replicas")));
+    }
+
+    static Double number(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        try {
+            return value != null ? Double.parseDouble(String.valueOf(value).trim()) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /** Compose's byte values: a number of bytes, or an amount with b, k, m, g or t (binary units). */

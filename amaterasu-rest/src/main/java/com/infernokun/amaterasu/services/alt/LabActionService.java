@@ -15,6 +15,7 @@ import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
 import com.infernokun.amaterasu.services.entity.lab.FixedSubnets;
 import com.infernokun.amaterasu.services.BaseService;
 import com.infernokun.amaterasu.utils.ComposeFacts;
+import com.infernokun.amaterasu.utils.ComposeLimits;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -63,7 +64,10 @@ public class LabActionService extends BaseService {
         if (compose.isEmpty()) {
             return noCompose(labTracker);
         }
-        return dockerHosts.client(remoteServer).start(labTracker, remoteServer, compose.get());
+        Lab lab = labTracker.getLabStarted();
+        // Services without their own limits share what the lab's per-copy spec leaves
+        String limited = ComposeLimits.fit(compose.get(), lab.getMemoryGb(), lab.getCpuCores());
+        return dockerHosts.client(remoteServer).start(labTracker, remoteServer, limited);
     }
 
     public LabActionResult startLab(LabTracker labTracker, RemoteServer remoteServer) {

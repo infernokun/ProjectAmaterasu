@@ -67,6 +67,13 @@ public class Lab extends StoredObject {
     /** On a shared copy, players may open the VMs' consoles too; off (null) keeps them to staff. */
     private Boolean sharedConsolesForPlayers;
 
+    /**
+     * What one copy needs, set by its author: placement reserves this instead of what its machines are configured
+     * for, and a Compose copy's services are limited to fit it. Null derives it. On a mixed lab it covers the VMs.
+     */
+    private Double memoryGb;
+    private Double cpuCores;
+
     public String toJsonString() throws JsonProcessingException {
         ObjectMapper objectMapper = new ObjectMapper();
         return objectMapper.writeValueAsString(this);
