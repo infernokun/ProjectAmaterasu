@@ -6,7 +6,7 @@ import { catchError, filter, firstValueFrom, map, merge, of, throttleTime } from
 import { isRoomActivity } from '../../../core/room-activity';
 import { isLabTrackerMessage } from '../../../core/stores/lab-trackers.store';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
-import { WebsocketService } from '../../../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../../../services/websocket.service';
 import { Room } from '../../../models/ctf/room.model';
 import { RoomService } from '../../../services/ctf/room.service';
 import { CrumbsService } from '../../../core/crumbs.service';
@@ -92,6 +92,8 @@ export class LivePage {
     merge(
       socket.getMessage().pipe(filter(isLabTrackerMessage), filter(message => this.ours(message.labTracker))),
       socket.getMessage().pipe(filter(isRoomActivity), filter(message => message.roomId === this.roomId())),
+      // Changes may have been missed while the socket was down
+      socket.getMessage().pipe(filter(isSocketResync)),
     ).pipe(throttleTime(1000, undefined, { leading: true, trailing: true }), takeUntilDestroyed())
       .subscribe(() => {
         const id = this.roomId();

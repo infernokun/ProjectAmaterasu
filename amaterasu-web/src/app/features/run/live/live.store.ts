@@ -8,7 +8,7 @@ import { isLabTrackerMessage } from '../../../core/stores/lab-trackers.store';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { Team } from '../../../models/team.model';
-import { WebsocketService } from '../../../services/websocket.service';
+import { WebsocketService, isSocketResync } from '../../../services/websocket.service';
 import { labStateMeta } from '../../../shared/lab-status';
 import { PlayApiService } from '../../play/data/play-api.service';
 import { FeedKind, RoomLive } from '../../play/data/play.models';
@@ -132,8 +132,17 @@ export const LiveStore = signalStore(
         patchState(store, { error: errorMessage(error) ?? 'The live view could not be loaded.' });
       }
     }
+    async function reloadTrackers(): Promise<void> {
+      if (!store.roomId()) return;
+      try {
+        patchState(store, { trackers: await firstValueFrom(api.allTrackers()), updatedAt: Date.now() });
+      } catch {
+        // The last list stays; the next change or reconnect reads it again
+      }
+    }
     return {
       reloadLive,
+      reloadTrackers,
       async load(roomId: string): Promise<void> {
         patchState(store, { roomId, live: null, loading: true, error: null });
         try {
@@ -169,6 +178,9 @@ export const LiveStore = signalStore(
       roomActivity(socket.getMessage(), roomId => roomId === store.roomId())
         .pipe(takeUntilDestroyed())
         .subscribe(() => store.reloadLive());
+      // Tracker changes may have been missed while the socket was down
+      socket.getMessage().pipe(filter(isSocketResync), takeUntilDestroyed())
+        .subscribe(() => void store.reloadTrackers());
     },
   }),
 );

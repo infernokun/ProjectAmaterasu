@@ -162,6 +162,8 @@ describe('LivePage room picker', () => {
       socket.next({ type: 'roomActivity', roomId: 'r2' });
       jasmine.clock().tick(2000);
       expect(api.labEnvironment.calls.count()).toBe(1);
+      socket.next({ type: 'resync' });
+      expect(api.labEnvironment.calls.count()).toBe(2);
     } finally {
       jasmine.clock().uninstall();
     }
