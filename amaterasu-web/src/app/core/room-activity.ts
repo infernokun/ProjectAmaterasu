@@ -1,4 +1,4 @@
-import { Observable, asyncScheduler, filter, map, throttleTime } from 'rxjs';
+import { Observable, asyncScheduler, filter, groupBy, map, mergeMap, throttleTime } from 'rxjs';
 import { isSocketResync } from '../services/websocket.service';
 
 /** A room's points or attempts changed (sent by the API over the socket). */
@@ -14,7 +14,7 @@ export function isRoomActivity(message: unknown): message is RoomActivityMessage
 }
 
 /**
- * Activity in the rooms `watching` accepts: the first change at once, then at most one per `wait` while
+ * Activity in the rooms `watching` accepts, per room: the first change at once, then at most one per `wait` while
  * changes keep coming, and always one after the last. After the socket reconnects it fires for every
  * watcher (with an empty room id), since changes may have been missed.
  */
@@ -22,6 +22,8 @@ export function roomActivity(messages: Observable<unknown>, watching: (roomId: s
   return messages.pipe(
     filter(message => isSocketResync(message) || (isRoomActivity(message) && watching(message.roomId))),
     map(message => (isRoomActivity(message) ? message.roomId : '')),
-    throttleTime(wait, asyncScheduler, { leading: true, trailing: true }),
+    // A burst in one room must not swallow a change in another
+    groupBy(roomId => roomId),
+    mergeMap(room => room.pipe(throttleTime(wait, asyncScheduler, { leading: true, trailing: true }))),
   );
 }
