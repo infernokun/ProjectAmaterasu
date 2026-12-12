@@ -10,7 +10,7 @@ import { IconComponent } from '../../../shared/ui/icon.component';
 import { sentence } from '../../admin/servers/server-health';
 import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
-import { LabRunAction, LabRunBusy, serverBusy } from './manage/lab-run-busy';
+import { LabRunAction, LabRunBusy, serverBusy, serverResuming } from './manage/lab-run-busy';
 import { EnvironmentActionResult, EnvironmentView, LabRunView, LabState, SecurityOnionState, SecurityOnionStatus } from '../data/play.models';
 
 const STATE_META: Record<LabState, { label: string; tone: string; verb: string }> = {
@@ -62,7 +62,7 @@ const BUSY_META: Record<Busy, { label: string; note: string | null }> = {
         <div class="row run-head">
           <span class="kpi-label">Lab</span>
           @if (busy(); as b) {
-            <span class="chip state s-work" role="status"><app-icon name="spinner" size="sm" [spin]="true" />{{ busyMeta[b].label }}…</span>
+            <span class="chip state s-work" role="status"><app-icon name="spinner" size="sm" [spin]="true" />{{ busyLabel() }}…</span>
           } @else {
             <span [class]="'chip state ' + meta().tone"><span class="dot"></span>{{ meta().label }}</span>
           }
@@ -144,6 +144,12 @@ export class LabRunComponent {
   protected readonly busyMeta = BUSY_META;
   /** A start, pause or stop in flight from any view of this lab on the page, or still running on the server. */
   protected readonly busy = computed<Busy | null>(() => this.inFlight.of(this.labId()) ?? serverBusy(this.run()));
+  protected readonly busyLabel = computed(() => {
+    const busy = this.busy();
+    if (!busy) return '';
+    const resuming = busy === 'start' && (serverResuming(this.run()) || (!serverBusy(this.run()) && this.run()?.state === 'PAUSED'));
+    return resuming ? 'Resuming' : BUSY_META[busy].label;
+  });
   protected readonly name = computed(() => {
     const room = this.lab?.overview()?.room;
     return this.roomName() || (room?.id === this.labId() ? room.name : null) || this.environment().labName;

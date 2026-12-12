@@ -22,7 +22,7 @@ import { StatusBadgeComponent } from '../../../shared/ui/status-badge.component'
 import { coalesced } from '../data/coalesced';
 import { PlayApiService } from '../data/play-api.service';
 import { EnvironmentMode, EnvironmentView, LabCard } from '../data/play.models';
-import { ENVIRONMENT_STATUS_META, canJoin, viewerStatus, withTrackerChange } from './environment-status';
+import { canJoin, viewerMeta, viewerStatus, withTrackerChange } from './environment-status';
 
 /**
  * Every lab: its scenario in a line, whether its environment runs, and how far you got. Anyone can open
@@ -218,7 +218,7 @@ export class LabsPage {
       .map(card => {
         // A player who has not joined sees whether the lab runs, with a nudge to join
         const status = card.environment ? viewerStatus(card.environment) : null;
-        const meta = status ? ENVIRONMENT_STATUS_META[status] : null;
+        const meta = card.environment ? viewerMeta(card.environment) : null;
         return {
           ...card,
           view: {

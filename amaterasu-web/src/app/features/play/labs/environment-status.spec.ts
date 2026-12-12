@@ -1,7 +1,7 @@
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { EnvironmentView } from '../data/play.models';
-import { canJoin, environmentStatus, viewerStatus, withTrackerChange } from './environment-status';
+import { canJoin, environmentStatus, viewerMeta, viewerStatus, windingDown, withTrackerChange } from './environment-status';
 
 describe('environmentStatus', () => {
   const tracker = (labStatus: LabStatus, extra: object = {}) => new LabTracker({ id: 't1', labStatus, ...extra });
@@ -96,6 +96,18 @@ describe('viewerStatus', () => {
     expect(canJoin(view({}))).toBeTrue();
     expect(viewerStatus(view({ labState: 'PAUSED' }))).toBe('PAUSED');
     expect(viewerStatus(view({ labState: 'STOPPED' }))).toBe('NOT_RUNNING');
+  });
+
+  it('reads a lab-wide pause or stop from a player copy still up, and never for staff', () => {
+    const copy = (labStatus: LabStatus) => ({ id: 'p1', labStatus, labStarted: { id: 'def1' } });
+    expect(windingDown(view({ joined: true, labState: 'PAUSED', tracker: copy(LabStatus.ACTIVE) }))).toBe('pause');
+    expect(viewerMeta(view({ joined: true, labState: 'PAUSED', tracker: copy(LabStatus.ACTIVE) })).label).toBe('Pausing');
+    expect(windingDown(view({ joined: true, labState: 'PAUSED', tracker: copy(LabStatus.PAUSED) }))).toBeNull();
+    expect(windingDown(view({ joined: true, labState: 'STOPPED', tracker: copy(LabStatus.PAUSED) }))).toBe('stop');
+    expect(windingDown(view({ joined: true, labState: 'STOPPED', tracker: copy(LabStatus.STOPPED) }))).toBeNull();
+    expect(windingDown(view({ joined: true, labState: 'RUNNING', tracker: copy(LabStatus.ACTIVE) }))).toBeNull();
+    expect(windingDown(view({ canControl: true, labState: 'PAUSED', tracker: copy(LabStatus.ACTIVE) }))).toBeNull();
+    expect(viewerMeta(view({ joined: true, labState: 'STOPPED', tracker: copy(LabStatus.STOPPED) })).label).toBe('Not running');
   });
 
   it('shows the copy itself once joined, and to those who run the lab', () => {

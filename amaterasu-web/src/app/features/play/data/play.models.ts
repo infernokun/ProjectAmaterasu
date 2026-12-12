@@ -161,6 +161,10 @@ export interface LabRunView {
   session: LabSessionSummary | null;
   /** Null when the environment names no dataset; missing from older APIs. */
   securityOnion?: SecurityOnionStatus | null;
+  /** The lab-wide action still running: "STARTING", "PAUSING", "RESUMING" or "STOPPING"; null when none is. */
+  busy?: string | null;
+  /** The same as busy. */
+  job?: string | null;
 }
 
 /** A lab's environment as the viewer sees it: the shared copy, their team's, or their own. */

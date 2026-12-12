@@ -40,6 +40,30 @@ export function viewerStatus(environment: EnvironmentView | null | undefined): E
   return environment.labState === 'RUNNING' ? 'RUNNING' : environment.labState === 'PAUSED' ? 'PAUSED' : status;
 }
 
+/**
+ * Players are not told about lab-wide jobs, so this reads one from their copy: the lab was paused while the copy is
+ * still up, or stopped while it is still deployed. Null otherwise, and for those who run the lab (they see the job).
+ */
+export function windingDown(environment: EnvironmentView | null | undefined): 'pause' | 'stop' | null {
+  if (!environment || environment.canControl) return null;
+  const status = environmentStatus(trackerOf(environment));
+  const up = status === 'RUNNING' || status === 'STARTING';
+  if (environment.labState === 'PAUSED' && up) return 'pause';
+  if (environment.labState === 'STOPPED' && (up || status === 'PAUSED')) return 'stop';
+  return null;
+}
+
+const WINDING_META = {
+  pause: { label: 'Pausing', tone: 'work' as StatusTone, working: true },
+  stop: { label: 'Stopping', tone: 'work' as StatusTone, working: true },
+};
+
+/** The badge for a lab's environment as the viewer sees it. */
+export function viewerMeta(environment: EnvironmentView | null | undefined): { label: string; tone: StatusTone; working: boolean } {
+  const winding = windingDown(environment);
+  return winding ? WINDING_META[winding] : ENVIRONMENT_STATUS_META[viewerStatus(environment)];
+}
+
 /** A running lab the player has not joined yet. */
 export function canJoin(environment: EnvironmentView | null | undefined): boolean {
   return !!environment && !environment.canControl && !environment.joined && environment.labState === 'RUNNING';

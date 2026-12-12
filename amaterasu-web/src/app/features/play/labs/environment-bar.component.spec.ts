@@ -290,6 +290,25 @@ describe('EnvironmentBarComponent', () => {
       expect(buttons()).toEqual([]);
     });
 
+    it('says the lab is pausing while the instructor pauses it and the copy is still up, with no buttons', () => {
+      render(player({ labState: 'PAUSED', trackerId: 'p1', tracker: mine, status: 'RUNNING' }));
+      expect(el().querySelector('.lab-state')!.textContent).toContain('Your instructor is pausing this lab.');
+      expect(el().querySelector('app-status-badge')!.textContent).toContain('Pausing');
+      expect(buttons()).toEqual([]);
+      expect(labels()).toEqual(['Details']);
+    });
+
+    it('says the lab is stopping while its copies are taken down, with no Join or Resume', () => {
+      render(player({ labState: 'STOPPED', trackerId: 'p1', tracker: { ...mine, labStatus: LabStatus.PAUSED }, status: 'PAUSED' }));
+      expect(el().querySelector('.lab-state')!.textContent).toContain('Your instructor stopped this lab. Your copy is shutting down.');
+      expect(el().querySelector('app-status-badge')!.textContent).toContain('Stopping');
+      expect(buttons()).toEqual([]);
+
+      TestBed.resetTestingModule();
+      render(player({ labState: 'STOPPED', trackerId: 'p1', tracker: { ...mine, labStatus: LabStatus.STOPPED }, status: 'NOT_RUNNING' }));
+      expect(el().querySelector('.lab-state')!.textContent).toContain(WAITING_NOTE);
+    });
+
     it('offers Join in a running lab, and opening it starts nothing', async () => {
       render(player({ joined: false }));
       expect(api.join).not.toHaveBeenCalled();
