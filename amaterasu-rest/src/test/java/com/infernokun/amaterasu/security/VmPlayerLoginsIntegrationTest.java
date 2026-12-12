@@ -40,6 +40,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -50,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -257,21 +259,83 @@ class VmPlayerLoginsIntegrationTest extends IntegrationSupport {
     }
 
     @Test
-    void aWindowsServerStillBootingHoldsTheFirstLoginBack() throws Exception {
+    void aWindowsServerStillBootingGetsTheLoginOnceItIsUp() throws Exception {
         LabTracker copy = vmCopy(red);
         copy.getVms().get(1).setReady(false);
         copy = labTrackerRepository.save(copy);
-        User ana = user(Role.MEMBER, red);
+        String token = token(user(Role.MEMBER, red));
 
-        String body = call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(ana)).andExpect(status().isConflict())
+        String body = call(get("/api/lab-tracker/" + copy.getId() + "/access"), token).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
-        assertThat(body).contains("pmg-fs01 is still starting up");
-        assertThat(execs).isEmpty();
+        assertThat(body).contains("Your login works on the machines that are up now; pmg-fs01 is still starting up")
+                .doesNotContain("302");
+        JsonNode first = access(copy, token);
+        String password = first.get("password").asText();
+        assertThat(first.get("personal").asBoolean()).isTrue();
+        assertThat(first.get("waiting").asText()).contains("pmg-fs01 is still starting up");
+        // Asked twice before the server is up: the jump box is not asked again
+        assertThat(execs("add")).extracting(Exec::vmid).containsExactly(301);
+        assertThat(account(copy, red).isApplied()).isFalse();
 
-        copy.getVms().get(1).setReady(true);
-        labTrackerRepository.save(copy);
-        assertThat(access(copy, token(ana)).get("personal").asBoolean()).isTrue();
-        assertThat(execs("add")).hasSize(2);
+        LabTracker booted = labTrackerRepository.findById(copy.getId()).orElseThrow();
+        booted.getVms().get(1).setReady(true);
+        labTrackerRepository.save(booted);
+        labAccountService.sync(copy.getId());
+
+        assertThat(execs("add")).filteredOn(exec -> exec.vmid() == 302).singleElement()
+                .satisfies(exec -> assertThat(exec.stdin()).isEqualTo(password + "\n"));
+        assertThat(account(copy, red).isApplied()).isTrue();
+        JsonNode after = access(copy, token);
+        assertThat(after.get("password").asText()).isEqualTo(password);
+        assertThat(after.get("waiting").isNull()).isTrue();
+    }
+
+    @Test
+    void noMachineUpYetHoldsTheFirstLoginBack() throws Exception {
+        LabTracker copy = vmCopy(red);
+        copy.getVms().forEach(vm -> vm.setReady(false));
+        copy = labTrackerRepository.save(copy);
+
+        String body = call(get("/api/lab-tracker/" + copy.getId() + "/access"), token(user(Role.MEMBER, red)))
+                .andExpect(status().isConflict()).andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("pmg-jump, pmg-fs01 are still starting up");
+        assertThat(execs).isEmpty();
+    }
+
+    @Test
+    void aLockReachesTheMachinesThatAreUpAndTheRestWhenTheyStart() throws Exception {
+        Lab lab = lab(LabType.VIRTUAL_MACHINE, true);
+        Room room = roomRepository.save(Room.builder().name(unique("room")).environment(lab)
+                .environmentMode(EnvironmentMode.SHARED).teamMode(TeamMode.SITE).labState(LabRunState.RUNNING).build());
+        running.add(room);
+        LabTracker copy = LabTracker.builder().labStarted(lab).roomId(room.getId()).labStatus(LabStatus.ACTIVE)
+                .remoteServer(node).build();
+        copy.setVms(new ArrayList<>(List.of(vm(321, "pmg-jump", true, true, false), vm(322, "pmg-fs01", false, true, true))));
+        copy.getVms().get(1).setReady(false);
+        copy.setAccessPassword(aesUtil.encrypt(SHARED));
+        copy.newDeployment();
+        copy = labTrackerRepository.save(copy);
+        User ana = user(Role.MEMBER, red);
+        join(ana, room);
+
+        JsonNode login = access(copy, token(ana));
+        assertThat(login.get("waiting").asText()).contains("pmg-fs01");
+        assertThat(execs("add")).extracting(Exec::vmid).containsExactly(321);
+
+        send(put("/api/room/" + room.getId() + "/manage/players/" + ana.getId() + "/status"),
+                Map.of("status", "KICKED", "reason", "Shared answers"), admin()).andExpect(status().isOk());
+        LabAccount locked = accounts.findByTrackerIdAndUserId(copy.getId(), ana.getId()).orElseThrow();
+        assertThat(locked.getState()).isEqualTo(LabAccountState.LOCKED);
+        assertThat(locked.isApplied()).isFalse();
+        assertThat(execs("lock")).extracting(Exec::vmid).containsExactly(321);
+
+        LabTracker booted = labTrackerRepository.findById(copy.getId()).orElseThrow();
+        booted.getVms().get(1).setReady(true);
+        labTrackerRepository.save(booted);
+        labAccountService.sync(copy.getId());
+        assertThat(execs("lock")).extracting(Exec::vmid).containsExactly(321, 321, 322);
+        assertThat(accounts.findByTrackerIdAndUserId(copy.getId(), ana.getId()).orElseThrow().isApplied()).isTrue();
+        assertThat(execs("add")).extracting(Exec::vmid).containsExactly(321);
     }
 
     @Test

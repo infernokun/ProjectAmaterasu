@@ -71,6 +71,16 @@ public final class PinnedTls {
         }
     }
 
+    /** The mismatch behind a failed call, or null when it failed for another reason. */
+    public static Mismatch mismatchIn(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause() == t ? null : t.getCause()) {
+            if (t instanceof Mismatch found) {
+                return found;
+            }
+        }
+        return null;
+    }
+
     /** Runs a blocking call with this expectation bound for every handshake it makes on this thread. */
     public static <T> T with(Expectation expectation, Supplier<T> call) {
         Expectation previous = CURRENT.get();

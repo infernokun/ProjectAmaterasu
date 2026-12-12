@@ -10,6 +10,7 @@ import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.Session;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayInputStream;
@@ -19,6 +20,8 @@ import java.text.Normalizer;
 import java.time.Duration;
 
 @Service
+// SSH only: no transaction of its own, which would hold a database connection for the whole command
+@jakarta.transaction.Transactional(jakarta.transaction.Transactional.TxType.SUPPORTS)
 public class RemoteCommandService extends BaseService {
     public static final Duration DEFAULT_TIMEOUT = Duration.ofMinutes(15);
     private static final int CONNECT_TIMEOUT_MS = 30_000;
@@ -29,7 +32,7 @@ public class RemoteCommandService extends BaseService {
         this.aesUtil = aesUtil;
     }
 
-    @Transactional(noRollbackFor = RemoteCommandException.class)
+    @Transactional(propagation = Propagation.SUPPORTS, noRollbackFor = RemoteCommandException.class)
     public RemoteCommandResponse handleRemoteCommand(String cmd, RemoteServer remoteServer) throws RemoteCommandException {
         return handleRemoteCommand(cmd, remoteServer, null, DEFAULT_TIMEOUT);
     }

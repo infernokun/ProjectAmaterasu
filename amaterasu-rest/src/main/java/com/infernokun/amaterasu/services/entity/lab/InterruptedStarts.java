@@ -1,5 +1,6 @@
 package com.infernokun.amaterasu.services.entity.lab;
 
+import com.infernokun.amaterasu.components.LabActionGuard;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.services.entity.AuditService;
@@ -11,9 +12,12 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+
 /**
  * A start or resume cut off by a restart may have left VMs, bridges or containers behind. On boot each such copy
- * becomes FAILED where it was starting, so it shows as failed and Stop removes what is there.
+ * becomes FAILED where it was starting, so it shows as failed and Stop removes what is there. Only starts that began
+ * before this boot count: requests and schedules may already run when this does.
  */
 @Component
 @Order(10)
@@ -24,6 +28,9 @@ public class InterruptedStarts implements ApplicationRunner {
 
     private final LabTrackerService labTrackerService;
     private final AuditService auditService;
+    private final LabActionGuard labActionGuard;
+    /** Before the web server or the schedules start, so before any start of this run. */
+    private final Instant bootedAt = Instant.now();
 
     @Override
     public void run(ApplicationArguments args) {
@@ -34,7 +41,8 @@ public class InterruptedStarts implements ApplicationRunner {
     public int failInterrupted() {
         int failed = 0;
         for (LabTracker tracker : labTrackerService.findAllLabTrackers()) {
-            if (tracker.getStartingSince() == null || tracker.getLabStatus() == LabStatus.DELETED) {
+            if (tracker.getStartingSince() == null || tracker.getLabStatus() == LabStatus.DELETED
+                    || !tracker.getStartingSince().isBefore(bootedAt) || labActionGuard.isBusy(tracker.getId())) {
                 continue;
             }
             try {

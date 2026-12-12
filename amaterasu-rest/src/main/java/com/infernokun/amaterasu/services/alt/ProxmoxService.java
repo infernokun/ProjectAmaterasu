@@ -108,7 +108,7 @@ public class ProxmoxService extends BaseService {
         this.deployProgress = deployProgress;
     }
 
-    private void recorded(LabTracker labTracker) {
+    void recorded(LabTracker labTracker) {
         if (deployProgress == null) {
             return;
         }
@@ -1073,6 +1073,9 @@ public class ProxmoxService extends BaseService {
                     break;
                 }
                 made.add(new LabSegment(entry.getKey(), entry.getValue(), vnet, vni));
+                // Saved as each exists, so a restart before the first clone still leaves a record of it
+                labTracker.setSegments(new ArrayList<>(made));
+                recorded(labTracker);
             }
             labTracker.setSegments(new ArrayList<>(made));
             if (made.size() != networks.size() || !applySdn(remoteServer, responses)) {
@@ -1135,6 +1138,7 @@ public class ProxmoxService extends BaseService {
             ok &= applySdn(remoteServer, responses);
             if (ok) {
                 labTracker.setSegments(new ArrayList<>());
+                recorded(labTracker);
             }
             return ok;
         }

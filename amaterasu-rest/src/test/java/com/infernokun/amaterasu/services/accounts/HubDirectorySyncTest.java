@@ -453,6 +453,32 @@ class HubDirectorySyncTest {
     }
 
     @Test
+    void aNameTheDirectoryHoldsButDoesNotManageIsTaken() {
+        directory.entries.put("carol", new DirectoryUser("carol", "carol@example.org", "Carol", Set.of()));
+        User dan = account("dan", Role.MEMBER, null);
+        signIn(dan, "correct-horse");
+
+        assertThat(sync.takenInDirectory("Carol")).isTrue();
+        assertThat(sync.takenInDirectory("admin")).isTrue();
+        assertThat(sync.takenInDirectory("dan")).isFalse();
+        assertThat(sync.takenInDirectory("erin")).isFalse();
+    }
+
+    @Test
+    void anUnreachableDirectoryOrATurnedOffSyncTakesNoName() {
+        directory.entries.put("carol", new DirectoryUser("carol", "carol@example.org", "Carol", Set.of()));
+        HubLdapClient client = mock(HubLdapClient.class);
+        assertThat(new HubDirectorySync(users, teams, client, "event.internal", null).takenInDirectory("carol")).isFalse();
+        verifyNoInteractions(client);
+
+        directory.down = true;
+        assertThat(sync.takenInDirectory("carol")).isFalse();
+        directory.down = false;
+        // Not asked again while the directory counts as down
+        assertThat(sync.takenInDirectory("carol")).isFalse();
+    }
+
+    @Test
     void theEventNeverShowsThePassword() {
         assertThat(HubSyncEvent.withPassword("id-ana", "correct-horse").toString()).doesNotContain("correct-horse");
     }

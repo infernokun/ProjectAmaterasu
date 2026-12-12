@@ -9,6 +9,8 @@ import com.infernokun.amaterasu.models.entities.lab.RemoteServerStats;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.services.alt.AgentDockerClient.AgentException;
 import com.infernokun.amaterasu.utils.AESUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -25,13 +27,16 @@ import java.util.List;
 
 /**
  * Talks to the Amaterasu Security Onion agent (amaterasu-so-agent/API.md). TLS and the bearer token as with the
- * Docker agent: the certificate is self-signed and not verified; the token is the agent's API token.
+ * Docker agent: the self-signed certificate is pinned by fingerprint (AgentCertificatePins) and the token only goes
+ * to the pinned certificate.
  */
 @Service
 public class SecurityOnionClient {
+    private static final Logger LOGGER = LoggerFactory.getLogger(SecurityOnionClient.class);
     public static final int DEFAULT_PORT = 9443;
 
     private final AESUtil aesUtil;
+    private final AgentCertificatePins pins;
     private final RestTemplate http;
     private final ObjectMapper mapper = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
@@ -47,12 +52,22 @@ public class SecurityOnionClient {
     }
 
     @Autowired
+    public SecurityOnionClient(AESUtil aesUtil, AgentCertificatePins pins) {
+        this(aesUtil, pins, AgentDockerClient.restTemplate(Duration.ofSeconds(30)));
+    }
+
+    /** Pins kept in memory only, for tools and tests. */
     public SecurityOnionClient(AESUtil aesUtil) {
-        this(aesUtil, AgentDockerClient.restTemplate(Duration.ofSeconds(30)));
+        this(aesUtil, AgentCertificatePins.inMemory());
     }
 
     public SecurityOnionClient(AESUtil aesUtil, RestTemplate http) {
+        this(aesUtil, AgentCertificatePins.inMemory(), http);
+    }
+
+    public SecurityOnionClient(AESUtil aesUtil, AgentCertificatePins pins, RestTemplate http) {
         this.aesUtil = aesUtil;
+        this.pins = pins;
         this.http = http;
     }
 
@@ -74,9 +89,16 @@ public class SecurityOnionClient {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token(server));
         headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        PinnedTls.Expectation expectation = pins.expectation(server);
+        if (expectation.firstContact()) {
+            // Only connections checked against a pin go back to the pool
+            headers.setConnection("close");
+        }
         String url = baseUrl(server) + path;
         try {
-            String body = http.exchange(url, method, new HttpEntity<>(null, headers), String.class).getBody();
+            String body = PinnedTls.with(expectation, () -> http.exchange(url, method, new HttpEntity<>(null, headers),
+                    String.class).getBody());
+            pins.learned(server, expectation);
             return body == null || body.isBlank() ? mapper.createObjectNode() : mapper.readTree(body);
         } catch (HttpStatusCodeException e) {
             if (e.getStatusCode().value() == 401) {
@@ -96,6 +118,17 @@ public class SecurityOnionClient {
             throw new AgentException("http_" + e.getStatusCode().value(), "HTTP " + e.getStatusCode().value() + " from "
                     + baseUrl(server) + ". Is that the Security Onion agent's port?", List.of());
         } catch (ResourceAccessException e) {
+            PinnedTls.Mismatch mismatch = PinnedTls.mismatchIn(e);
+            if (mismatch != null) {
+                LOGGER.warn("The Security Onion agent at {} ({}) presented certificate {}, not the pinned {}; nothing was sent",
+                        baseUrl(server), server.getName(), mismatch.presented(), mismatch.expected());
+                throw new AgentException("certificate_changed", "The Security Onion agent at " + baseUrl(server)
+                        + " presented a different TLS certificate than the one approved for " + server.getName()
+                        + ", so nothing was sent to it",
+                        List.of("presented SHA-256 " + mismatch.presented(), "approved SHA-256 " + mismatch.expected(),
+                                "If the agent's certificate was replaced on purpose, check the new fingerprint against the "
+                                        + "agent's log, then edit the server and enter its API token again to approve it"));
+            }
             throw new AgentException("unreachable", "Could not reach the Security Onion agent at " + baseUrl(server)
                     + ": " + e.getMostSpecificCause().getMessage(), List.of());
         } catch (java.io.IOException e) {

@@ -51,6 +51,10 @@ class LabEngineIntegrationTest extends IntegrationSupport {
     @Autowired com.infernokun.amaterasu.components.LabActionGuard guard;
     @Autowired javax.sql.DataSource dataSource;
     @Autowired com.infernokun.amaterasu.services.alt.ProxmoxService.DeployProgress deployProgress;
+    @Autowired com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService labEnvironmentService;
+    @Autowired com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine playerCopyLine;
+    @Autowired com.infernokun.amaterasu.services.entity.lab.LabRunService labRunService;
+    @Autowired com.infernokun.amaterasu.repositories.lab.LabRunJobMarkRepository labRunJobMarks;
 
     private final List<String> inTransaction = new CopyOnWriteArrayList<>();
     /** Pooled connections in use while a server call is in flight. */
@@ -184,9 +188,14 @@ class LabEngineIntegrationTest extends IntegrationSupport {
         User ana = user(Role.MEMBER, null);
         act(room, "lab/start", token(facilitator));
         LabTracker cutOff = labTrackerRepository.save(LabTracker.builder().labStarted(box).ownerUserId(ana.getId())
-                .labStatus(LabStatus.NONE).remoteServer(server).startingSince(Instant.now()).build());
+                .labStatus(LabStatus.NONE).remoteServer(server).startingSince(Instant.parse("2020-01-01T00:00:00Z")).build());
+        // A start this run began is left to finish
+        LabTracker begunSinceBoot = labTrackerRepository.save(LabTracker.builder().labStarted(box)
+                .ownerUserId(user(Role.MEMBER, null).getId()).labStatus(LabStatus.NONE).remoteServer(server)
+                .startingSince(Instant.now()).build());
 
         assertThat(interruptedStarts.failInterrupted()).isEqualTo(1);
+        assertThat(labTrackerRepository.findById(begunSinceBoot.getId()).orElseThrow().getLabStatus()).isEqualTo(LabStatus.NONE);
         LabTracker failed = labTrackerRepository.findById(cutOff.getId()).orElseThrow();
         assertThat(failed.getLabStatus()).isEqualTo(LabStatus.FAILED);
         assertThat(failed.getStartingSince()).isNull();
@@ -280,6 +289,114 @@ class LabEngineIntegrationTest extends IntegrationSupport {
         assertThat(paused.get("message").asText()).contains("did not shut down");
         assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
         assertThat(events("LAB_ACTION_FAILED", copyOf(ana).getId())).isNotEmpty();
+    }
+
+    @Test
+    void aPauseThatStoppedSomeMachinesLeavesTheCopyPausedWithANoteForItsPlayer() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        User ana = user(Role.MEMBER, null);
+        String staff = token(facilitator);
+        act(room, "lab/start", staff);
+        act(room, "join", token(ana));
+        org.mockito.Mockito.doAnswer(call -> new LabActionResult(false, call.getArgument(0), "VM 171 did not shut down"))
+                .when(labActionService).pauseLab(any(), any());
+        when(labActionService.machines(any(), any())).thenReturn(LabActionService.Machines.PARTLY);
+
+        act(room, "lab/pause", staff);
+
+        LabTracker copy = copyOf(ana);
+        assertThat(copy.getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        assertThat(copy.getAutoPauseReason()).isEqualTo(com.infernokun.amaterasu.services.entity.lab.LabService.PAUSE_UNFINISHED);
+        assertThat(events("LAB_ACTION_FAILED", copy.getId())).isNotEmpty();
+
+        // Everything down after all: paused, and not a failure
+        User bo = user(Role.MEMBER, null);
+        act(room, "lab/start", staff);
+        act(room, "join", token(bo));
+        when(labActionService.machines(any(), any())).thenReturn(LabActionService.Machines.DOWN);
+        act(room, "lab/pause", staff);
+        assertThat(copyOf(bo).getLabStatus()).isEqualTo(LabStatus.PAUSED);
+        assertThat(copyOf(bo).getAutoPauseReason()).isNull();
+        assertThat(events("LAB_ACTION_FAILED", copyOf(bo).getId())).isEmpty();
+    }
+
+    @Test
+    void aStaffStartIsStoppedWhenTheLabStoppedWhileItRan() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        User ana = user(Role.MEMBER, null);
+        String staff = token(facilitator);
+        act(room, "lab/start", staff);
+        // Stop lands while the copy starts
+        org.mockito.Mockito.doAnswer(call -> {
+            Room stored = roomRepository.findById(room.getId()).orElseThrow();
+            stored.setLabState(com.infernokun.amaterasu.models.enums.LabRunState.STOPPED);
+            stored.setLabStateAt(Instant.now());
+            roomRepository.save(stored);
+            LabTracker tracker = call.getArgument(0);
+            tracker.setVms(new ArrayList<>(List.of(ProxmoxVM.builder().vmid(172).name("box").status("running").build())));
+            return new LabActionResult(true, tracker, "started");
+        }).when(labActionService).startLab(any(), any());
+
+        // Answered as not started: the lab stopped meanwhile
+        send(post("/api/room/" + room.getId() + "/environment/start"), Map.of("target", "player:" + ana.getId()), staff)
+                .andExpect(status().isBadRequest());
+
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.STOPPED);
+    }
+
+    @Test
+    void aStaffStartInAStoppedLabThatStaysStoppedKeepsRunning() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        User ana = user(Role.MEMBER, null);
+
+        send(post("/api/room/" + room.getId() + "/environment/start"), Map.of("target", "player:" + ana.getId()),
+                token(facilitator)).andExpect(status().isOk());
+
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.ACTIVE);
+    }
+
+    @Test
+    void aStartQueuedForASessionThatEndedStartsNothing() throws Exception {
+        Room room = lab(EnvironmentMode.PER_PLAYER);
+        act(room, "lab/start", token(facilitator));
+        User ana = user(Role.MEMBER, null);
+        String ended = labEnvironmentService.sessionOf(room);
+        act(room, "lab/stop", token(facilitator));
+        act(room, "lab/start", token(facilitator));
+        Room fresh = roomRepository.findById(room.getId()).orElseThrow();
+        var ticket = playerCopyLine.admit(fresh, com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Owner.player(ana.getId()),
+                ana.getId(), false);
+
+        LabActionResult result = labEnvironmentService.startFromLine(fresh, new com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Admitted(
+                ticket, com.infernokun.amaterasu.services.entity.lab.PlayerCopyLine.Owner.player(ana.getId()), ana.getId()), ended);
+
+        assertThat(result.isSuccessful()).isFalse();
+        assertThat(copyOf(ana).getLabStatus()).isEqualTo(LabStatus.NONE);
+        assertThat(playerCopyLine.starting(copyOf(ana).getId())).isFalse();
+    }
+
+    @Test
+    void aStopCutOffByARestartIsFinishedAtBoot() {
+        Instant stateAt = Instant.parse("2026-12-11T10:00:00Z");
+        Room room = roomRepository.save(Room.builder().name(unique("lab")).scenario("Go").environment(box)
+                .environmentMode(EnvironmentMode.PER_PLAYER).labState(com.infernokun.amaterasu.models.enums.LabRunState.STOPPED)
+                .labStateAt(stateAt).facilitators(new ArrayList<>(List.of(facilitator.getId()))).build());
+        User ana = user(Role.MEMBER, null);
+        LabTracker left = labTrackerRepository.save(LabTracker.builder().labStarted(box).ownerUserId(ana.getId())
+                .labStatus(LabStatus.ACTIVE).remoteServer(server).build());
+        labRunJobMarks.save(com.infernokun.amaterasu.models.entities.lab.LabRunJobMark.builder().roomId(room.getId())
+                .kind("STOPPING").stateAt(stateAt).byUsername("staff").build());
+        // A mark for a lab that changed since is dropped without acting
+        Room changed = roomRepository.save(Room.builder().name(unique("lab")).scenario("Go").environment(box)
+                .environmentMode(EnvironmentMode.PER_PLAYER).labState(com.infernokun.amaterasu.models.enums.LabRunState.RUNNING)
+                .labStateAt(stateAt.plusSeconds(60)).build());
+        labRunJobMarks.save(com.infernokun.amaterasu.models.entities.lab.LabRunJobMark.builder().roomId(changed.getId())
+                .kind("STOPPING").stateAt(stateAt).build());
+
+        assertThat(labRunService.finishInterrupted()).isEqualTo(1);
+
+        assertThat(labTrackerRepository.findById(left.getId()).orElseThrow().getLabStatus()).isEqualTo(LabStatus.STOPPED);
+        assertThat(labRunJobMarks.findAll()).isEmpty();
     }
 
     @Test

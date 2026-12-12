@@ -44,9 +44,11 @@ import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -100,6 +102,8 @@ public class LabAccountService {
     /** Locks and unlocks run here, so they never wait behind logins being made after a start. */
     private final ExecutorService accessExecutor;
     private final Object[] accountLocks = stripes();
+    /** Logins made on only the machines that were up, by row id, and what was still starting then. */
+    private final Map<String, String> partial = new ConcurrentHashMap<>();
     private final Object[] trackerLocks = stripes();
 
     public LabAccountService(LabAccountRepository repository, LabTrackerRepository trackers, UserRepository users,
@@ -142,8 +146,11 @@ public class LabAccountService {
         }
     }
 
-    /** A player's login on a copy. */
-    public record Login(String username, String password) {
+    /** A player's login on a copy; {@code waiting} says which machines do not have it yet, or is null. */
+    public record Login(String username, String password, String waiting) {
+        public Login(String username, String password) {
+            this(username, password, null);
+        }
     }
 
     private static Object[] stripes() {
@@ -183,6 +190,11 @@ public class LabAccountService {
         }
 
         @Override
+        public boolean anyRunning(LabTracker tracker) {
+            return parts.stream().anyMatch(part -> part.anyRunning(tracker));
+        }
+
+        @Override
         public String notReady(LabTracker tracker) {
             List<String> waiting = parts.stream().map(part -> part.notReady(tracker)).filter(Objects::nonNull).toList();
             return waiting.isEmpty() ? null : String.join(", ", waiting);
@@ -206,6 +218,27 @@ public class LabAccountService {
             if (!failed.isEmpty()) {
                 throw new Failed(String.join("; ", failed));
             }
+        }
+
+        @Override
+        public boolean applyReady(LabTracker tracker, Action action, String username, String password, String group) {
+            boolean complete = true;
+            List<String> failed = new ArrayList<>();
+            for (CopyAccounts part : parts) {
+                if (!part.anyRunning(tracker)) {
+                    complete = false;
+                    continue;
+                }
+                try {
+                    complete &= part.applyReady(tracker, action, username, password, group);
+                } catch (Failed e) {
+                    failed.add(e.getMessage());
+                }
+            }
+            if (!failed.isEmpty()) {
+                throw new Failed(String.join("; ", failed));
+            }
+            return complete;
         }
     }
 
@@ -284,15 +317,21 @@ public class LabAccountService {
                     && Objects.equals(account.getGeneration(), tracker.currentGeneration())) {
                 return login(account);
             }
-            if (!make || !backend.running(tracker)) {
+            // A start over's old home leaves every machine before the fresh one is made
+            boolean oldHome = account != null && account.getState() == LabAccountState.REMOVED && !account.isApplied()
+                    && Objects.equals(account.getGeneration(), tracker.currentGeneration());
+            if (!make || !(oldHome ? backend.running(tracker) : backend.anyRunning(tracker))) {
                 if (account != null && account.getState() != LabAccountState.REMOVED) {
                     // Made again with these details once the copy runs
                     return login(account);
                 }
                 String notReady = CopyLifetimes.running(tracker) ? backend.notReady(tracker) : null;
                 throw new ResourceInUseException(notReady != null
-                        ? "Your own login is made once every machine of the lab is up: " + notReady + ". Try again in a minute."
+                        ? "Your own login is made once the lab's machines are up: " + notReady + ". Try again in a minute."
                         : "Your own login is made once the lab is running. Try again when it is up.");
+            }
+            if (waitingSame(account, tracker, backend)) {
+                return login(account, tracker, backend);
             }
             boolean created = account == null || account.getState() == LabAccountState.REMOVED;
             boolean wasLocked = account != null && account.getState() == LabAccountState.LOCKED;
@@ -302,7 +341,7 @@ public class LabAccountService {
                     account.setMembers(join(members.get()));
                 }
             } else if (account.getState() == LabAccountState.REMOVED) {
-                if (!account.isApplied() && Objects.equals(account.getGeneration(), tracker.currentGeneration())) {
+                if (oldHome) {
                     // The old home is still in the copy: a start over gets a fresh one
                     backend.apply(tracker, CopyAccounts.Action.REMOVE, account.getUsername(), null, null);
                 }
@@ -314,7 +353,7 @@ public class LabAccountService {
             } else if (wasLocked) {
                 audit(UNLOCKED, account, tracker, who, "Can use the copy again");
             }
-            return login(account);
+            return login(account, tracker, backend);
         }
     }
 
@@ -393,9 +432,27 @@ public class LabAccountService {
         account.setApplied(false);
         account.setUpdatedAt(LocalDateTime.now());
         account = repository.save(account);
-        backend.apply(tracker, CopyAccounts.Action.ADD, account.getUsername(), aesUtil.decrypt(account.getPassword()), group);
-        account.setApplied(true);
+        boolean complete = backend.applyReady(tracker, CopyAccounts.Action.ADD, account.getUsername(),
+                aesUtil.decrypt(account.getPassword()), group);
+        // Not applied until every machine has it: a later access, the sweep or the copy's ready event adds the rest
+        account.setApplied(complete);
+        if (complete) {
+            partial.remove(account.getId());
+        } else {
+            partial.put(account.getId(), waitingKey(account, tracker, backend));
+        }
         return repository.save(account);
+    }
+
+    private static String waitingKey(LabAccount account, LabTracker tracker, CopyAccounts backend) {
+        return account.getPassword() + "\n" + backend.notReady(tracker);
+    }
+
+    /** Made on the machines that are up, and none of the others has come up since. */
+    private boolean waitingSame(LabAccount account, LabTracker tracker, CopyAccounts backend) {
+        return account != null && account.getState() == LabAccountState.ACTIVE && !account.isApplied()
+                && Objects.equals(account.getGeneration(), tracker.currentGeneration())
+                && waitingKey(account, tracker, backend).equals(partial.get(account.getId()));
     }
 
     /** A team login keeps the team group and its folder; shared copies have none. */
@@ -405,6 +462,12 @@ public class LabAccountService {
 
     private Login login(LabAccount account) {
         return new Login(account.getUsername(), aesUtil.decrypt(account.getPassword()));
+    }
+
+    private Login login(LabAccount account, LabTracker tracker, CopyAccounts backend) {
+        String notReady = account.isApplied() ? null : backend.notReady(tracker);
+        return new Login(account.getUsername(), aesUtil.decrypt(account.getPassword()), notReady == null ? null
+                : "Your login works on the machines that are up now; " + notReady + " and gets it once ready.");
     }
 
     /** Read fresh, since a ban or team move may have committed after the caller checked. */
@@ -557,12 +620,13 @@ public class LabAccountService {
         account.setLockedAt(null);
         account.setApplied(false);
         account = repository.save(account);
+        partial.remove(account.getId());
         String outcome;
         Optional<CopyAccounts> backend = backendFor(tracker);
-        if (backend.isPresent() && backend.get().running(tracker) && joinedRunning(tracker, player)) {
+        if (backend.isPresent() && backend.get().anyRunning(tracker) && joinedRunning(tracker, player)) {
             try {
-                provision(account, tracker, backend.get());
-                outcome = "unlocked in the copy";
+                outcome = provision(account, tracker, backend.get()).isApplied() ? "unlocked in the copy"
+                        : "unlocked on the machines that are up, the others when they start";
             } catch (CopyAccounts.Failed e) {
                 outcome = "made again on next access (" + e.getMessage() + ")";
             }
@@ -585,15 +649,18 @@ public class LabAccountService {
             account.setApplied(true);
             return new Applied(repository.save(account), "the copy was deployed fresh since, so it has no such login");
         }
+        partial.remove(account.getId());
         Optional<CopyAccounts> backend = backendFor(tracker);
-        if (backend.isEmpty() || !backend.get().running(tracker)) {
+        if (backend.isEmpty() || !backend.get().anyRunning(tracker)) {
             return new Applied(account, "done in the copy when it runs again");
         }
         try {
-            backend.get().apply(tracker, action, account.getUsername(), null, null);
-            account.setApplied(true);
-            return new Applied(repository.save(account), action == CopyAccounts.Action.LOCK
-                    ? "locked and signed out in the copy" : "removed from the copy");
+            // Machines still starting may already have the login: they get the action when they are up
+            boolean complete = backend.get().applyReady(tracker, action, account.getUsername(), null, null);
+            account.setApplied(complete);
+            String done = action == CopyAccounts.Action.LOCK ? "locked and signed out" : "removed";
+            return new Applied(repository.save(account), done + (complete ? " in the copy"
+                    : " on the machines that are up, the others when they start"));
         } catch (CopyAccounts.Failed e) {
             LOGGER.warn("{} of {} on {} failed: {}", action, account.getUsername(), tracker.getId(), e.getMessage());
             return new Applied(account, "done in the copy when it runs again (" + e.getMessage() + ")");
@@ -675,7 +742,7 @@ public class LabAccountService {
                         lock(account, tracker, seen.user().getUsername());
                     } else if ((!current || !account.isApplied()) && joinedRunning(tracker, seen.user())) {
                         // Only for a player in the session now; the others get theirs when they join and ask
-                        backendFor(tracker).filter(backend -> backend.running(tracker))
+                        backendFor(tracker).filter(backend -> backend.anyRunning(tracker) && !waitingSame(account, tracker, backend))
                                 .ifPresent(backend -> provision(account, tracker, backend));
                     }
                 }
@@ -796,7 +863,7 @@ public class LabAccountService {
             }
             boolean current = Objects.equals(account.getGeneration(), tracker.currentGeneration());
             if ((!current || !account.isApplied()) && anyMemberJoined(tracker, split(account.getMembers()))) {
-                backendFor(tracker).filter(backend -> backend.running(tracker))
+                backendFor(tracker).filter(backend -> backend.anyRunning(tracker) && !waitingSame(account, tracker, backend))
                         .ifPresent(backend -> provision(account, tracker, backend));
             }
         }

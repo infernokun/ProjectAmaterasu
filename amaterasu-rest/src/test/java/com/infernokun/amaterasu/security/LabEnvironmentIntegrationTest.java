@@ -166,6 +166,13 @@ class LabEnvironmentIntegrationTest extends IntegrationSupport {
         assertThat(login.get("password").asText()).isEqualTo(VM_PASSWORD);
         assertThat(login.get("address").asText()).isEqualTo("10.0.0.77");
         call(get("/api/lab-tracker/" + trackerId + "/access"), token(user(Role.MEMBER, null))).andExpect(status().isOk());
+        // Home lists the shared copy for players in the session only
+        assertThat(data(call(get("/api/lab-tracker?mine"), playerToken).andExpect(status().isOk()).andReturn()).toString())
+                .contains(trackerId);
+        User notJoined = user(Role.MEMBER, null);
+        join(notJoined, room);
+        assertThat(data(call(get("/api/lab-tracker?mine"), token(notJoined)).andExpect(status().isOk()).andReturn()).toString())
+                .doesNotContain(trackerId);
         // Logs and compose files can hold answers
         call(get("/api/lab-tracker/logs/" + trackerId + "/" + pve.getId() + "/all"), playerToken).andExpect(status().isForbidden());
 

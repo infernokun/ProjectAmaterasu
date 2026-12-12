@@ -3,6 +3,7 @@ package com.infernokun.amaterasu.services.entity.lab;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
+import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import org.yaml.snakeyaml.Yaml;
 
@@ -63,10 +64,18 @@ public final class FixedSubnets {
         return List.copyOf(subnets);
     }
 
-    /** Where the copy's containers run: a mixed copy's Docker host, a compose copy's server; null for neither. */
+    /**
+     * Where the copy's containers run, or are being started: a mixed copy's Docker host, a compose copy's server; null
+     * for neither, and for a failed copy with no containers (its failed start removed what it made).
+     */
     static RemoteServer containersOn(LabTracker tracker) {
         Lab lab = tracker.getLabStarted();
-        if (lab == null || LabEnvironmentService.deployedOn(tracker) == null) {
+        if (lab == null || tracker.getLabStatus() == LabStatus.DELETED) {
+            return null;
+        }
+        boolean starting = tracker.getStartingSince() != null;
+        if (!starting && (LabEnvironmentService.deployedOn(tracker) == null || tracker.getLabStatus() == LabStatus.FAILED
+                && (tracker.getServices() == null || tracker.getServices().isEmpty()))) {
             return null;
         }
         return lab.getLabType() == LabType.MIXED ? tracker.getPeerServer()

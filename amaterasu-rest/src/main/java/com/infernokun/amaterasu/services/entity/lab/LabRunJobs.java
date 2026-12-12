@@ -89,12 +89,17 @@ public class LabRunJobs {
 
     /** Runs the job for the lab state set at {@code stateAt}; it replaces whatever job the lab had. */
     public void run(String roomId, Kind kind, Instant stateAt, Runnable job) {
-        Object mine = begin(roomId, kind, stateAt);
+        run(roomId, begin(roomId, kind, stateAt), job);
+    }
+
+    /** Runs the job marked by {@code token} from {@link #begin}, which ends when the job does. */
+    public void run(String roomId, Object token, Runnable job) {
+        Object mine = token;
         Runnable body = () -> {
             try {
                 job.run();
             } catch (RuntimeException e) {
-                LOGGER.warn("Lab job {} on {} failed: {}", kind, roomId, e.getMessage());
+                LOGGER.warn("Lab job {} on {} failed: {}", mine instanceof Job held ? held.kind() : null, roomId, e.getMessage());
             } finally {
                 end(roomId, mine);
             }

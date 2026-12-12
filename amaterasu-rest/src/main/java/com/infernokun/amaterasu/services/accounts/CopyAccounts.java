@@ -15,6 +15,11 @@ public interface CopyAccounts {
     /** Whether the copy's hosts are up, so an action can run now. */
     boolean running(LabTracker tracker);
 
+    /** Whether an action can run now on at least one host; the others get it once they are up. */
+    default boolean anyRunning(LabTracker tracker) {
+        return running(tracker);
+    }
+
     /** While the copy runs but not every host is up: which is not, in words for players ("VM win10 is starting"). */
     default String notReady(LabTracker tracker) {
         return null;
@@ -30,6 +35,15 @@ public interface CopyAccounts {
      * ADD and {@code group} is the shared team group or null. Throws {@link Failed} when any host did not do it.
      */
     void apply(LabTracker tracker, Action action, String username, String password, String group);
+
+    /**
+     * As {@link #apply}, on the hosts that are up now only. Returns false when a host was left for later because it
+     * is not up yet; throws {@link Failed} when a host that is up did not do it.
+     */
+    default boolean applyReady(LabTracker tracker, Action action, String username, String password, String group) {
+        apply(tracker, action, username, password, group);
+        return true;
+    }
 
     /** Why an account action did not happen, in words for players and staff; never holds the password. */
     class Failed extends RuntimeException {

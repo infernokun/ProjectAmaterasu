@@ -401,6 +401,8 @@ public class LabEnvironmentService {
         if (current != null && current.getLabStatus() == LabStatus.FAILED && deployedOn(current) != null) {
             return new LabActionResult(false, current, COPY_FAILED);
         }
+        // The session this start is for: one ended before it runs does not start it
+        String sessionId = owner.isShared() ? null : sessionOf(room);
         Ticket ticket = line.admit(room, owner, user.getId(), !owner.isShared());
         return switch (ticket.outcome()) {
             case RUNNING -> new LabActionResult(true, ticket.tracker(), "Your copy is running");
@@ -414,7 +416,8 @@ public class LabEnvironmentService {
             }
             case ADMITTED -> {
                 try {
-                    launches.run(() -> launchAdmitted(room, owner, ticket, null, user.getId(), false));
+                    launches.run(room.getEnvironmentId(), serverOf(ticket),
+                            () -> launchAdmitted(room, owner, ticket, null, user.getId(), false, sessionId));
                 } catch (RuntimeException e) {
                     line.abandon(ticket);
                     throw e;
@@ -441,7 +444,7 @@ public class LabEnvironmentService {
             case BUSY -> new EnsureResult(Ensured.BUSY, null);
             case WAITING, FULL -> new EnsureResult(Ensured.WAITING, null);
             case ADMITTED -> {
-                LabActionResult result = launchAdmitted(room, owner, ticket, null, actorId, false);
+                LabActionResult result = launchAdmitted(room, owner, ticket, null, actorId, false, null);
                 yield result.isSuccessful() ? new EnsureResult(Ensured.STARTED, null)
                         : new EnsureResult(Ensured.FAILED, label(copyOf(room, owner, ticket.tracker())) + ": " + outputOf(result));
             }
@@ -484,7 +487,7 @@ public class LabEnvironmentService {
             case BUSY -> new LabActionResult(false, ticket.tracker(), label + " is already starting or busy with another action");
             case RUNNING -> new LabActionResult(true, ticket.tracker(), label + " is already running");
             case FULL, WAITING -> new LabActionResult(false, ticket.tracker(), label + " cannot start now");
-            case ADMITTED -> launchAdmitted(room, Owner.shared(), ticket, remoteServerId, currentUser.id(), true);
+            case ADMITTED -> launchAdmitted(room, Owner.shared(), ticket, remoteServerId, currentUser.id(), true, null);
         };
     }
 
@@ -497,7 +500,7 @@ public class LabEnvironmentService {
             case RUNNING -> new LabActionResult(true, ticket.tracker(), label + " is already running");
             case FULL, WAITING -> new LabActionResult(false, ticket.tracker(), "All " + ticket.limit() + " copies of "
                     + room.getName() + " are in use. Pause one, or raise the lab's limit.");
-            case ADMITTED -> launchAdmitted(room, copy.owner(), ticket, remoteServerId, currentUser.id(), true);
+            case ADMITTED -> launchAdmitted(room, copy.owner(), ticket, remoteServerId, currentUser.id(), true, null);
         };
     }
 
@@ -505,34 +508,54 @@ public class LabEnvironmentService {
      * Starts the copy admitted from the line. No request is behind it, so no caller is checked; the player who
      * queued it is recorded as who started it.
      */
-    public LabActionResult startFromLine(Room room, PlayerCopyLine.Admitted admitted) {
+    public LabActionResult startFromLine(Room room, PlayerCopyLine.Admitted admitted, String sessionId) {
         return launchAdmitted(room, admitted.owner(), admitted.ticket(), null,
-                admitted.queuedBy() != null ? admitted.queuedBy() : AuditService.SYSTEM, false);
+                admitted.queuedBy() != null ? admitted.queuedBy() : AuditService.SYSTEM, false, sessionId);
+    }
+
+    /** The id of the lab's open session, or null. */
+    public String sessionOf(Room room) {
+        return sessions.current(room.getId()).map(com.infernokun.amaterasu.models.entities.lab.LabSession::getId).orElse(null);
+    }
+
+    /** Where an admitted copy will start, when known already: the server held for it, or the one it is on. */
+    public static String serverOf(Ticket ticket) {
+        RemoteServer server = ticket.placement() != null && ticket.placement().server() != null
+                ? ticket.placement().server() : deployedOn(ticket.tracker());
+        return server != null ? server.getId() : null;
     }
 
     /**
      * Runs an admitted start and gives the slot, and any memory held for it, back after it; to the next in line when it
      * failed. Starts the lab's run asked for ({@code checked} false: an arrival, the line, the shared copy at Start)
-     * only go ahead while the lab runs, and a copy that came up after the lab was paused or stopped goes the same way.
+     * only go ahead while the lab runs and, given a {@code sessionId}, in that session; a copy that came up after the
+     * lab was paused or stopped goes the same way. A staff start ({@code checked}) may run in a stopped lab, and is
+     * paused or stopped once up only when the lab was paused or stopped while it started.
      */
     private LabActionResult launchAdmitted(Room room, Owner owner, Ticket ticket, String remoteServerId, String actorId,
-                                           boolean checked) {
+                                           boolean checked, String sessionId) {
         LabTracker tracker = ticket.tracker();
         Placement held = ticket.placement();
         LabActionResult result = null;
         try {
             Copy copy = copyOf(room, owner, tracker);
+            Instant stateAt = checked ? roomRepository.findById(room.getId()).map(Room::getLabStateAt).orElse(null) : null;
             LabRunState state = checked ? LabRunState.RUNNING : runState(room);
             if (state != LabRunState.RUNNING) {
                 result = new LabActionResult(false, tracker, state == LabRunState.PAUSED ? LAB_PAUSED : WAITING);
                 return result;
             }
-            line.startBegins(room, owner.target());
+            if (sessionId != null && !sessionId.equals(sessionOf(room))) {
+                // Joined a session that has ended; the player joins the new one afresh
+                result = new LabActionResult(false, tracker, WAITING);
+                return result;
+            }
+            line.startBegins(room, owner.target(), held);
             Placement placement = held;
             held = null;
             result = run(room, room.getEnvironment(), copy, tracker, remoteServerId, false, actorId, checked, null, placement);
-            if (!checked && result.isSuccessful()) {
-                result = settle(room, tracker, result);
+            if (result.isSuccessful() && (!checked || labChanged(room, stateAt))) {
+                result = settle(room, tracker, result, owner, sessionId);
             }
             return result;
         } catch (RuntimeException e) {
@@ -553,19 +576,37 @@ public class LabEnvironmentService {
         return roomRepository.findById(room.getId()).map(Room::runState).orElse(LabRunState.STOPPED);
     }
 
+    private boolean labChanged(Room room, Instant stateAt) {
+        return !java.util.Objects.equals(stateAt, roomRepository.findById(room.getId()).map(Room::getLabStateAt).orElse(null));
+    }
+
     /**
      * A copy that came up after its lab was paused or stopped is paused or stopped too: Pause and Stop only reach the
-     * copies the database showed when they ran, which a start in progress had not reached yet.
+     * copies the database showed when they ran, which a start in progress had not reached yet. One started for a
+     * session that ended meanwhile is stopped unless someone it is for joined the new session.
      */
-    private LabActionResult settle(Room room, LabTracker tracker, LabActionResult started) {
+    private LabActionResult settle(Room room, LabTracker tracker, LabActionResult started, Owner owner, String sessionId) {
         LabRunState state = runState(room);
-        if (state == LabRunState.RUNNING) {
-            return started;
-        }
         LabTracker up = started.getLabTracker() != null ? started.getLabTracker() : tracker;
+        if (state == LabRunState.RUNNING) {
+            if (sessionId == null || sessionId.equals(sessionOf(room)) || joinedNow(room, owner)) {
+                return started;
+            }
+            LabActionResult undone = stopCopy(up, AuditService.SYSTEM);
+            return new LabActionResult(false, undone.getLabTracker() != null ? undone.getLabTracker() : up, WAITING);
+        }
         LabActionResult undone = state == LabRunState.PAUSED ? pauseCopy(up, AuditService.SYSTEM) : stopCopy(up, AuditService.SYSTEM);
         return new LabActionResult(false, undone.getLabTracker() != null ? undone.getLabTracker() : up,
                 state == LabRunState.PAUSED ? LAB_PAUSED : WAITING);
+    }
+
+    /** Whether the copy's player, or someone on its team, joined the lab's open session. */
+    private boolean joinedNow(Room room, Owner owner) {
+        if (owner.team() != null) {
+            return teamResolver.members(room, owner.team()).stream().anyMatch(member -> sessions.joined(room, member));
+        }
+        return owner.playerId() != null && userRepository.findById(owner.playerId())
+                .map(player -> sessions.joined(room, player)).orElse(false);
     }
 
     /** Takes the caller's copy, or with a target and staff rights any copy, out of the lab's waiting line. */
