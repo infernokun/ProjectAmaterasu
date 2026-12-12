@@ -6,6 +6,7 @@ import { SkeletonComponent } from '../../../../shared/ui/skeleton.component';
 import { CopyRowComponent, UsageMeterComponent } from '../../../resources/resource-rows';
 import { resourcePoller } from '../../../resources/resource-poller';
 import { LabResources } from '../../../resources/resources.models';
+import { copyNeedText, moreCopiesText } from '../copy-estimate';
 import { LabManageApi } from './lab-manage-api.service';
 import { ManageActions } from './manage-actions.service';
 
@@ -30,6 +31,8 @@ import { ManageActions } from './manage-actions.service';
             <app-usage-meter kind="cpu" [used]="v.summary.usage.cpuCores" [limit]="v.summary.usage.cpuLimitCores || null" /></span>
           <span class="fig"><span class="muted">Memory</span>
             <app-usage-meter kind="memory" [used]="v.summary.usage.memoryBytes" [limit]="v.summary.usage.memoryLimitBytes || null" /></span>
+          @if (more(); as text) {<span class="fig capacity"><strong>{{ text }}</strong></span>}
+          @if (need(); as text) {<span class="fig dim">{{ text }}</span>}
         }
         <span class="grow"></span>
         <span class="small muted" aria-live="polite">{{ poller.ago() }}</span>
@@ -71,6 +74,10 @@ export class ManageResourcesComponent {
   protected readonly poller = resourcePoller(() => this.load(), computed(() => this.actions.tab() === 'resources' && !!this.actions.labId()));
   /** Servers that could not give usage, once each. */
   protected readonly notes = computed(() => (this.view()?.servers ?? []).filter(server => !server.reachable || !server.usage));
+  /** "About 4 more copies fit", from the servers' last figures. */
+  protected readonly more = computed(() => moreCopiesText(this.view()?.capacity));
+  /** "Each copy: 1.5 GB, 2 cores". */
+  protected readonly need = computed(() => copyNeedText(this.view()?.capacity));
   protected readonly units = computed(() => {
     const usage = this.view()?.summary.usage;
     if (!usage) return '';

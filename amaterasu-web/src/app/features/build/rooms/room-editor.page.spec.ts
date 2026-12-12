@@ -160,7 +160,7 @@ describe('RoomEditorPage', () => {
     fixture.detectChanges();
     const limit = el().querySelector<HTMLInputElement>('.copy-limit')!;
     expect(limit.getAttribute('aria-describedby')).toBe('copy-limit-help');
-    expect(el().querySelector('.copy-limit-field .label')!.textContent).toContain('Copies running at once');
+    expect(el().querySelector('.copy-limit-field .label')!.textContent).toContain('Max copies at once (optional)');
     expect(el().querySelector('#copy-limit-help')!.textContent).toContain("A team's copy counts once");
     limit.value = '0';
     limit.dispatchEvent(new Event('input'));

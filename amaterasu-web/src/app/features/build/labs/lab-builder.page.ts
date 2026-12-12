@@ -14,8 +14,9 @@ import { SkeletonComponent } from '../../../shared/ui/skeleton.component';
 import { address, serverHealth, serverKindLabel } from '../../admin/servers/server-health';
 import { Server, ServersService } from '../../admin/servers/servers.service';
 import { fitCell } from '../../admin/servers/availability';
-import { BuilderType, LabBuilderStore, MAX_EXTENSIONS, MAX_LIMIT_MINUTES, limitValue } from './lab-builder.store';
-import { CatalogLab, CopyLifetimeLimits } from './lab-builder.service';
+import { BuilderType, LabBuilderStore, MAX_EXTENSIONS, MAX_LIMIT_MINUTES, MAX_SPEC_CPU_CORES, MAX_SPEC_MEMORY_GB, limitValue,
+  specValue } from './lab-builder.store';
+import { CatalogLab, CopyLifetimeLimits, CopySpec } from './lab-builder.service';
 import { LeavesEdits } from '../../play/labs/edit/leave-edit.guard';
 
 interface Step {
@@ -156,12 +157,29 @@ export class LabBuilderPage implements LeavesEdits {
 
   protected readonly perCopyText = computed(() => {
     const { cpus, memoryGb } = this.store.perCopy();
+    if (this.store.hasSpec()) {
+      return `${cpus || 'no'} vCPU and ${memoryGb} GB RAM per team copy`;
+    }
     if (this.store.isCompose()) {
       const unlimited = this.store.analysis().unlimited.length;
       const declared = `${cpus || 'no'} vCPU and ${memoryGb} GB RAM declared per team copy`;
       return unlimited ? `${declared}, not counting ${unlimited} ${unlimited === 1 ? 'service' : 'services'} without limits` : declared;
     }
     return `${cpus} vCPU and ${memoryGb} GB RAM per team copy`;
+  });
+
+  /** What the machines add up to, for the empty spec fields. */
+  protected readonly derivedNote = computed(() => {
+    const { cpus, memoryGb } = this.store.derived();
+    if (!cpus && !memoryGb) return '';
+    const unlimited = this.store.isCompose() ? this.store.analysis().unlimited.length : 0;
+    return `: ${memoryGb} GB and ${cpus} ${cpus === 1 ? 'core' : 'cores'}${unlimited ? `, plus a default for ${unlimited} ${unlimited === 1 ? 'service' : 'services'} without limits` : ''}`;
+  });
+
+  protected readonly specHelp = computed(() => {
+    if (this.store.isMixed()) return 'Counts for the VMs on the Proxmox node; the containers count their own limits on the Docker host.';
+    if (this.store.isCompose()) return 'Services without their own mem_limit or cpus share what the others leave, so a copy stays within it.';
+    return 'Each VM keeps its template\'s own memory and vCPUs; this is what placement counts.';
   });
 
   protected readonly bridgeNote = computed(() => {
@@ -187,6 +205,16 @@ export class LabBuilderPage implements LeavesEdits {
   }
 
   protected readonly maxMinutes = MAX_LIMIT_MINUTES;
+  protected readonly maxSpecMemory = MAX_SPEC_MEMORY_GB;
+  protected readonly maxSpecCpu = MAX_SPEC_CPU_CORES;
+
+  /** Empty or 0 derives the figure. */
+  protected setSpec(key: keyof CopySpec, event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const value = specValue(input.value, key === 'memoryGb' ? MAX_SPEC_MEMORY_GB : MAX_SPEC_CPU_CORES);
+    input.value = value === null ? '' : String(value);
+    this.store.setSpec({ [key]: value });
+  }
   protected readonly maxExtensions = MAX_EXTENSIONS;
 
   /** Empty or 0 turns a limit off. */

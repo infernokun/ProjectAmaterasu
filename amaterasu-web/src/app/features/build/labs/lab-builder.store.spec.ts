@@ -6,7 +6,7 @@ import { ServerType } from '../../../enums/server-type.enum';
 import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
 import { CatalogLab, LabBuilderService } from './lab-builder.service';
-import { LabBuilderStore, datasetProblem, limitValue } from './lab-builder.store';
+import { LabBuilderStore, datasetProblem, limitValue, specValue } from './lab-builder.store';
 
 const server = (id: string, type: ServerType, status: LabStatus | null = LabStatus.ACTIVE): Server => ({
   id, name: id, ipAddress: '10.0.0.1', port: 22, serverType: type, noNewLabs: false,
@@ -225,6 +225,35 @@ describe('LabBuilderStore', () => {
 
     expect(api.update.calls.mostRecent().args[1].copyLifetime)
       .toEqual({ lifetimeMinutes: 60, idlePauseMinutes: 30, extendMinutes: 15, maxExtensions: null });
+  });
+
+  it('loads and saves what one copy needs, which replaces the templates in the capacity check', async () => {
+    api.lab.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001],
+      copySpec: { memoryGb: null, cpuCores: 1 } })));
+    api.update.and.returnValue(of(lab({ labType: LabType.VIRTUAL_MACHINE, ready: true, vmIds: [9001] })));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init('lab1');
+    await flush();
+    expect(store.spec()).toEqual({ memoryGb: null, cpuCores: 1 });
+    expect(store.derived()).toEqual({ cpus: 2, memoryGb: 4 });
+    expect(store.perCopy()).toEqual({ cpus: 1, memoryGb: 4 });
+    expect(store.hasSpec()).toBeTrue();
+
+    store.setSpec({ memoryGb: 1.5 });
+    expect(store.dirty()).toBeTrue();
+    expect(store.perCopy()).toEqual({ cpus: 1, memoryGb: 1.5 });
+    expect(store.capacityCheck().memory.text).toBe('15 of 24 GB');
+    await store.save();
+    expect(api.update.calls.mostRecent().args[1].copySpec).toEqual({ memoryGb: 1.5, cpuCores: 1 });
+  });
+
+  it('reads a per-copy figure as derived when empty or 0, else at least 0.1', () => {
+    expect(specValue('', 1024)).toBeNull();
+    expect(specValue('0', 1024)).toBeNull();
+    expect(specValue('-2', 1024)).toBeNull();
+    expect(specValue('0.04', 1024)).toBe(0.1);
+    expect(specValue('1.556', 1024)).toBe(1.56);
+    expect(specValue('5000', 1024)).toBe(1024);
   });
 
   it('sends the shared-copy console setting with VM environments only', async () => {

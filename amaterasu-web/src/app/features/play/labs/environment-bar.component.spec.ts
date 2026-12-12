@@ -118,6 +118,19 @@ describe('EnvironmentBarComponent', () => {
     expect(copyButtons('shared')[0].hasAttribute('disabled')).toBeTrue();
   });
 
+  it('says about how many more copies fit and what one needs', () => {
+    render(view({ startsOn: 'proxmox-mock', capacity: { memoryGb: 3, cpuCores: 1, declared: false, moreCopies: 1 } }));
+    expect(el().querySelector('.capacity')!.textContent).toContain('About 1 more copy fits · Each copy: 3 GB, 1 core');
+
+    TestBed.resetTestingModule();
+    render(view({ capacity: { memoryGb: 3, cpuCores: 4, declared: true, moreCopies: 0 } }));
+    expect(el().querySelector('.capacity')!.textContent).toContain('No more copies fit right now · Each copy: 3 GB, 4 cores');
+
+    TestBed.resetTestingModule();
+    render(view({}));
+    expect(el().querySelector('.capacity')).toBeNull();
+  });
+
   it('leaves out where new copies start once the copy is running', () => {
     render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', startsOn: 'proxmox-mock',
       copies: [copy({ trackerId: 't1', tracker: running, status: 'RUNNING' })] }));
@@ -354,6 +367,16 @@ describe('EnvironmentBarComponent', () => {
       for (const action of ['Start', 'Start my copy', 'Pause', 'Resume', 'Rebuild', 'Stop']) {
         expect(buttons()).not.toContain(action);
       }
+    });
+
+    it('says the servers are full when the line is not for the cap', () => {
+      render(player({ linePosition: 1, lineLength: 1, copyLimit: null, copiesRunning: 9 }));
+      expect(el().querySelector('.line-wait')!.textContent).toContain("The lab's servers are full, you're 1st in line");
+      expect(el().querySelector('.line-wait')!.textContent).toContain('when room frees up');
+
+      TestBed.resetTestingModule();
+      render(player({ linePosition: 2, lineLength: 2, copyLimit: 6, copiesRunning: 4 }));
+      expect(el().querySelector('.line-wait')!.textContent).toContain("The lab's servers are full, you're 2nd in line");
     });
 
     it('shows their place in line and lets them leave it', async () => {
