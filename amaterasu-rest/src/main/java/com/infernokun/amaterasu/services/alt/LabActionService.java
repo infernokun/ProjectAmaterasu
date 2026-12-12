@@ -1,12 +1,15 @@
 package com.infernokun.amaterasu.services.alt;
 
+import com.infernokun.amaterasu.models.DockerServiceInfo;
 import com.infernokun.amaterasu.models.LabActionResult;
 import com.infernokun.amaterasu.models.LabSegment;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
 import com.infernokun.amaterasu.models.entities.lab.RemoteServer;
 import com.infernokun.amaterasu.models.enums.LabStatus;
+import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.enums.ServerType;
+import com.infernokun.amaterasu.models.proxmox.ProxmoxVM;
 import com.infernokun.amaterasu.repositories.lab.LabTrackerRepository;
 import com.infernokun.amaterasu.repositories.lab.RemoteServerRepository;
 import com.infernokun.amaterasu.services.entity.lab.FixedSubnets;
@@ -44,6 +47,7 @@ public class LabActionService extends BaseService {
     private final ProxmoxService proxmoxService;
     private final RemoteServerRepository remoteServerRepository;
     private final LabTrackerRepository labTrackerRepository;
+    private static final Object DOCKER_PICK = new Object();
 
     public LabActionService(DockerHosts dockerHosts, LabComposeService labComposeService, ProxmoxService proxmoxService,
                             RemoteServerRepository remoteServerRepository, LabTrackerRepository labTrackerRepository) {
@@ -101,12 +105,65 @@ public class LabActionService extends BaseService {
         };
     }
 
+    /** Whether a copy's machines run: all of them, some, none, or it cannot be told. */
+    public enum Machines { UP, PARTLY, DOWN, UNKNOWN }
+
+    /**
+     * The copy's machines as they are now, after an action that may have stopped some of them: its VMs as the action
+     * last read them, its containers as the host reports them.
+     */
+    public Machines machines(LabTracker labTracker, RemoteServer server) {
+        LabType type = labTracker.getLabStarted().getLabType();
+        int up = 0;
+        int down = 0;
+        if ((type == LabType.VIRTUAL_MACHINE || type == LabType.MIXED) && labTracker.getVms() != null) {
+            for (ProxmoxVM vm : labTracker.getVms()) {
+                if (vm.getStatus() == null) {
+                    continue;
+                }
+                if ("running".equals(vm.getStatus())) {
+                    up++;
+                } else {
+                    down++;
+                }
+            }
+        }
+        RemoteServer host = type == LabType.DOCKER_COMPOSE ? server : type == LabType.MIXED ? labTracker.getPeerServer() : null;
+        if (host != null) {
+            Optional<List<DockerServiceInfo>> services;
+            try {
+                services = (type == LabType.MIXED ? dockerHosts.agent() : dockerHosts.client(host)).inspect(labTracker, host);
+            } catch (RuntimeException e) {
+                services = Optional.empty();
+            }
+            for (DockerServiceInfo service : services.orElse(List.of())) {
+                if ("running".equals(service.getState())) {
+                    up++;
+                } else {
+                    down++;
+                }
+            }
+        }
+        if (up + down == 0) {
+            return Machines.UNKNOWN;
+        }
+        return down == 0 ? Machines.UP : up == 0 ? Machines.DOWN : Machines.PARTLY;
+    }
+
     // --- Mixed labs ------------------------------------------------------------------------------------------------
 
     private LabActionResult deployMixed(LabTracker labTracker, RemoteServer node) {
         Lab lab = labTracker.getLabStarted();
         List<String> output = new ArrayList<>();
-        RemoteServer docker = labTracker.getPeerServer() != null ? labTracker.getPeerServer() : pickDockerHost(labTracker);
+        RemoteServer docker;
+        // Picked and saved as one step, so two mixed copies starting at once never take one host's fixed subnets
+        synchronized (DOCKER_PICK) {
+            docker = labTracker.getPeerServer() != null ? labTracker.getPeerServer() : pickDockerHost(labTracker);
+            if (docker != null && RemoteServer.usesAgent(docker) && labTracker.getPeerServer() == null) {
+                labTracker.setPeerServer(docker);
+                proxmoxService.recorded(labTracker);
+            }
+        }
         if (docker == null) {
             return new LabActionResult(false, labTracker, "No Docker host with the agent is ACTIVE, taking new labs and"
                     + " free of the subnets this lab's compose file fixes, for the lab's containers");
@@ -125,8 +182,6 @@ public class LabActionService extends BaseService {
             return new LabActionResult(false, labTracker, "No network is shared: name a compose network after the bridge"
                     + " of the template NICs it joins (" + String.join(", ", bridges) + ")");
         }
-        labTracker.setPeerServer(docker);
-
         List<LabSegment> segments = proxmoxService.createSegments(node, labTracker, shared, docker.getIpAddress(),
                 takenVnis(labTracker), output);
         if (segments.size() != shared.size()) {
@@ -192,12 +247,14 @@ public class LabActionService extends BaseService {
      * subnet the lab fixes (Docker refuses the second network).
      */
     private RemoteServer pickDockerHost(LabTracker labTracker) {
-        List<LabTracker> trackers = labTrackerRepository.findAll().stream()
+        List<LabTracker> all = labTrackerRepository.findAll();
+        List<LabTracker> trackers = all.stream()
                 .filter(t -> t.getLabStatus() != LabStatus.DELETED && t.getLabStatus() != LabStatus.STOPPED).toList();
         return remoteServerRepository.findByServerType(ServerType.DOCKER_HOST).stream()
                 .filter(RemoteServer::usesAgent)
                 .filter(server -> !Boolean.TRUE.equals(server.getNoNewLabs()))
-                .filter(server -> FixedSubnets.clash(labTracker.getLabStarted(), server, trackers, labTracker.getId()) == null)
+                // Every copy: one still starting holds its subnets too
+                .filter(server -> FixedSubnets.clash(labTracker.getLabStarted(), server, all, labTracker.getId()) == null)
                 .filter(server -> server.getRemoteServerStats() != null
                         && server.getRemoteServerStats().getStatus() == LabStatus.ACTIVE)
                 .min(Comparator.comparingLong(server -> trackers.stream()

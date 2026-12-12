@@ -77,7 +77,7 @@ class PlayerCopyLineTest {
             owned.add(tracker);
             return tracker;
         });
-        when(availability.reserve(eq(box), any())).thenReturn(new Placement(node, null, null));
+        when(availability.admit(box)).thenReturn(new Placement(node, null, null));
     }
 
     private LabTracker copy(String userId, LabStatus status) {
@@ -90,7 +90,7 @@ class PlayerCopyLineTest {
     @Test
     void anArrivalWithNoRoomWaitsInLineAndSaysWhy() {
         Placement full = Placement.refused("No Proxmox node has room for Box");
-        when(availability.reserve(eq(box), any())).thenReturn(full);
+        when(availability.admit(box)).thenReturn(full);
 
         Ticket ticket = line.admit(room, Owner.player("ana"), "ana", true);
 
@@ -115,7 +115,7 @@ class PlayerCopyLineTest {
     @Test
     void aPausedCopyResumesOnlyWithRoomOnItsOwnServer() {
         LabTracker paused = copy("ana", LabStatus.PAUSED);
-        when(availability.reserveOn(box, node, paused)).thenReturn(Placement.refused("pve does not have room"));
+        when(availability.admitOn(box, node, paused)).thenReturn(Placement.refused("pve does not have room"));
 
         Ticket ticket = line.admit(room, Owner.player("ana"), "ana", true);
 
@@ -136,13 +136,13 @@ class PlayerCopyLineTest {
         assertThat(line.line(room)).isEmpty();
         assertThat(line.admitNext(room, wait -> true, wait -> Owner.player(wait.getUserId()))).isNull();
 
-        line.startBegins(room, "player:ana");
+        line.startBegins(room, "player:ana", null);
         assertThat(queue).isEmpty();
     }
 
     @Test
     void theLineWaitsWhileNoServerHasRoom() {
-        when(availability.reserve(eq(box), any())).thenReturn(Placement.refused("no room"));
+        when(availability.admit(box)).thenReturn(Placement.refused("no room"));
         queue.add(PlayerCopyWait.builder().roomId("room").userId("ana").target("player:ana").joinedAt(Instant.now()).build());
         queue.add(PlayerCopyWait.builder().roomId("room").userId("bo").target("player:bo").joinedAt(Instant.now()).build());
 
@@ -166,25 +166,76 @@ class PlayerCopyLineTest {
     void copiesTheLabPausedKeepTheirSlotsForAWhileAfterResume() {
         LabTracker ana = copy("ana", LabStatus.PAUSED);
         LabTracker bo = copy("bo", LabStatus.PAUSED);
-        when(availability.reserveOn(eq(box), eq(node), any())).thenReturn(new Placement(node, null, null));
-        line.claim(box, List.of(ana, bo));
-        line.resumed(box, Instant.now().plusSeconds(600));
+        when(availability.admitOn(eq(box), eq(node), any())).thenReturn(new Placement(node, null, null));
+        line.claim(room, List.of(ana, bo));
+        line.resumed(room, Instant.now().plusSeconds(600));
 
         // Both slots are kept: a newcomer waits, a returning player gets straight back in
         assertThat(line.running(box)).isEqualTo(2);
         assertThat(line.admit(room, Owner.player("cy"), "cy", true).outcome()).isEqualTo(Outcome.WAITING);
         assertThat(line.admit(room, Owner.player("ana"), "ana", true).outcome()).isEqualTo(Outcome.ADMITTED);
 
-        line.dropClaims(box);
+        line.dropClaims(room);
         line.release(ana.getId());
         assertThat(line.running(box)).isZero();
     }
 
     @Test
+    void aReturningPlayersClaimedCopyComesOutOfLineEvenAtTheLimit() {
+        LabTracker ana = copy("ana", LabStatus.PAUSED);
+        copy("bo", LabStatus.ACTIVE);
+        line.claim(room, List.of(ana));
+        line.resumed(room, Instant.now().plusSeconds(600));
+        // Its own server had no room when ana came back, so ana waits in line
+        when(availability.admitOn(eq(box), eq(node), any())).thenReturn(Placement.refused("pve does not have room"));
+        assertThat(line.admit(room, Owner.player("ana"), "ana", true).outcome()).isEqualTo(Outcome.WAITING);
+        assertThat(line.running(box)).isEqualTo(2);
+
+        // Room frees up: the lab is at its limit, but the slot counted is ana's own
+        when(availability.admitOn(eq(box), eq(node), any())).thenReturn(new Placement(node, null, null));
+        PlayerCopyLine.Admitted next = line.admitNext(room, wait -> true, wait -> Owner.player(wait.getUserId()));
+        assertThat(next).isNotNull();
+        assertThat(next.ticket().tracker()).isSameAs(ana);
+    }
+
+    @Test
+    void claimsBelongToTheLabThatPausedThem() {
+        LabTracker ana = copy("ana", LabStatus.PAUSED);
+        Room other = Room.builder().name("Other").environment(box).environmentMode(EnvironmentMode.PER_PLAYER).build();
+        other.setId("other");
+        line.claim(room, List.of(ana));
+        line.resumed(other, Instant.now().minusSeconds(1));
+        line.dropClaims(other);
+        assertThat(line.running(box)).isEqualTo(1);
+
+        // A second pause keeps the claim of a copy still paused from the first
+        line.resumed(room, Instant.now().plusMillis(200));
+        line.claim(room, List.of());
+        line.resumed(room, Instant.now().plusSeconds(600));
+        try {
+            Thread.sleep(300);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        assertThat(line.running(box)).isEqualTo(1);
+    }
+
+    @Test
+    void aReservationGoesBackWhenTheCopyCannotBeMade() {
+        Placement held = new Placement(node, null, null);
+        when(availability.admit(box)).thenReturn(held);
+        org.mockito.Mockito.doThrow(new IllegalStateException("database down")).when(trackers).createLabTracker(any());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> line.admit(room, Owner.player("ana"), "ana", true))
+                .hasMessageContaining("database down");
+        verify(availability).release(held, false, null);
+    }
+
+    @Test
     void claimsEndWhenTheGraceRunsOut() {
         LabTracker ana = copy("ana", LabStatus.PAUSED);
-        line.claim(box, List.of(ana));
-        line.resumed(box, Instant.now().minusSeconds(1));
+        line.claim(room, List.of(ana));
+        line.resumed(room, Instant.now().minusSeconds(1));
 
         assertThat(line.running(box)).isZero();
         assertThat(Optional.of(line.admit(room, Owner.player("cy"), "cy", true).outcome())).contains(Outcome.ADMITTED);

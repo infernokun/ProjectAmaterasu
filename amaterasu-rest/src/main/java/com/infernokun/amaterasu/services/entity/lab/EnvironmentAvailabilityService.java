@@ -69,8 +69,10 @@ import java.util.stream.Collectors;
 public class EnvironmentAvailabilityService {
     private static final Logger LOGGER = LoggerFactory.getLogger(EnvironmentAvailabilityService.class);
     static final Duration TEMPLATE_TTL = Duration.ofSeconds(60);
-    /** A start that never reported back gives its memory up after this. */
+    /** A start that never reported back gives its memory up this long after it began. */
     static final Duration START_TIMEOUT = Duration.ofMinutes(45);
+    /** A hold for an admitted copy whose start never began (it waits for a launch thread): a safety net only. */
+    static final Duration QUEUED_TIMEOUT = Duration.ofHours(6);
     /** A started copy's hold ends once its server's numbers are read again, or after this. */
     static final Duration REFRESH_TIMEOUT = Duration.ofMinutes(5);
     private static final double GIB = 1024d * 1024 * 1024;
@@ -110,19 +112,26 @@ public class EnvironmentAvailabilityService {
     record Images(Map<String, Boolean> present, String problem, Instant readAt) {
     }
 
-    /** Memory held on a server for a copy that is starting there. */
+    /** Memory held on a server for a copy that is starting there, and the subnets its compose file fixes. */
     public static final class Reservation {
         final String serverId;
         final double gb;
         final Instant at;
+        /** When the start itself began; null while an admitted copy waits its turn to start. */
+        Instant begunAt;
         Instant finishedAt;
         /** The started copy's VMs: once listed, they count as running VMs and only their memory in use stays held. */
         Set<Integer> vmIds = Set.of();
+        List<String> subnets = List.of();
+        String environmentName;
+        /** The existing copy it is for, if any. */
+        String trackerId;
 
         Reservation(String serverId, double gb, Instant at) {
             this.serverId = serverId;
             this.gb = gb;
             this.at = at;
+            this.begunAt = at;
         }
     }
 
@@ -263,7 +272,7 @@ public class EnvironmentAvailabilityService {
 
     /** Where a new copy would start now, or why none can, in one look. Holds nothing. */
     public Placement preview(Lab environment) {
-        return place(environment, null, false, null, null);
+        return place(environment, null, false, null, null, false, false);
     }
 
     /**
@@ -271,12 +280,12 @@ public class EnvironmentAvailabilityService {
      * until {@link #release}. Two starts cannot both take the last room.
      */
     public Placement reserve(Lab environment, RemoteServer requested) {
-        return place(environment, requested, true, null, null);
+        return place(environment, requested, true, null, null, false, false);
     }
 
     /** As {@link #reserve(Lab, RemoteServer)}, counting what a rebuilt copy gave back on its server. */
     public Placement reserve(Lab environment, RemoteServer requested, Credit credit) {
-        return place(environment, requested, true, credit, credit != null ? credit.trackerId : null);
+        return place(environment, requested, true, credit, credit != null ? credit.trackerId : null, false, false);
     }
 
     /**
@@ -284,7 +293,50 @@ public class EnvironmentAvailabilityService {
      * were shut down and gave their memory back. Refused when the server no longer has room for it.
      */
     public Placement reserveOn(Lab environment, RemoteServer server, LabTracker tracker) {
-        return place(environment, server, true, null, tracker != null ? tracker.getId() : null);
+        return place(environment, server, true, null, tracker != null ? tracker.getId() : null, false, false);
+    }
+
+    /**
+     * As {@link #reserve(Lab, RemoteServer)} for a copy admitted under its lab's line lock: only what is already
+     * known of the servers is used (see {@link #warm}), never a call to one, and the hold waits for its start to
+     * {@link #begins begin}.
+     */
+    public Placement admit(Lab environment) {
+        return place(environment, null, true, null, null, true, true);
+    }
+
+    /** As {@link #reserveOn} for a copy admitted under its lab's line lock; see {@link #admit}. */
+    public Placement admitOn(Lab environment, RemoteServer server, LabTracker tracker) {
+        return place(environment, server, true, null, tracker != null ? tracker.getId() : null, true, true);
+    }
+
+    /** The admitted copy's start begins: its hold now times out like any start's. */
+    public void begins(Placement placement) {
+        Reservation reservation = placement != null ? placement.reservation() : null;
+        if (reservation != null) {
+            synchronized (reservations) {
+                reservation.begunAt = clock.instant();
+            }
+        }
+    }
+
+    /**
+     * Reads what placing a copy of the environment needs from the servers (templates, images) unless read in the last
+     * minute. Called before admitting, outside any lock, so a slow server delays only this caller.
+     */
+    public void warm(Lab environment) {
+        ServerType wanted = serverTypeFor(environment);
+        for (RemoteServer server : remoteServerService.findAllServers()) {
+            if (server.getServerType() != wanted || !online(server) || RemoteServerService.takesNoNewLabs(server)) {
+                continue;
+            }
+            if (needsTemplates(environment, server)) {
+                templates(server);
+            }
+            if (needsImages(environment, server)) {
+                images(server, composeImages(environment));
+            }
+        }
     }
 
     /**
@@ -324,7 +376,7 @@ public class EnvironmentAvailabilityService {
 
     /** Why a rebuilt copy could not start again on its server once torn down, or null when it could. Holds nothing. */
     public String whyNoRoom(Lab environment, RemoteServer server, Credit credit) {
-        return place(environment, server, false, credit, credit != null ? credit.trackerId : null).problem();
+        return place(environment, server, false, credit, credit != null ? credit.trackerId : null, false, false).problem();
     }
 
     /** A start is over. A failed one gives its memory back now; a started one once its server is read again. */
@@ -349,9 +401,11 @@ public class EnvironmentAvailabilityService {
      * Among the servers of the right type that are online and take new labs: one known to fit with room for a
      * copy, most free memory first; else, when none is known to fit, one that could not be checked. Never one
      * missing a template or an image, and never one known to fit but short of memory. A server asked for by name
-     * is refused when it lacks an image or room. {@code self}: the copy being placed, if it exists.
+     * is refused when it lacks an image or room. {@code self}: the copy being placed, if it exists. {@code queued}: the
+     * hold waits for its start to begin. {@code cachedOnly}: no server is called, whatever was last read is used.
      */
-    private Placement place(Lab environment, RemoteServer requested, boolean hold, Credit credit, String self) {
+    private Placement place(Lab environment, RemoteServer requested, boolean hold, Credit credit, String self,
+                            boolean queued, boolean cachedOnly) {
         ServerType wanted = serverTypeFor(environment);
         String kind = wanted == ServerType.PROXMOX ? "Proxmox node" : "Docker host";
         List<RemoteServer> open = requested != null ? List.of(requested) : remoteServerService.findAllServers().stream()
@@ -361,8 +415,11 @@ public class EnvironmentAvailabilityService {
             return Placement.refused("No " + kind + " is online and taking new labs for " + environment.getName()
                     + ". Check the servers.");
         }
+        // Copies starting after this moment are seen by their holds below
+        Instant snapshot = clock.instant();
         Map<String, List<LabTracker>> onHosts = wanted == ServerType.DOCKER_HOST ? containersByHost() : Map.of();
-        if (!FixedSubnets.of(environment.getComposeContent()).isEmpty()) {
+        List<String> fixed = wanted == ServerType.DOCKER_HOST ? FixedSubnets.of(environment.getComposeContent()) : List.of();
+        if (!fixed.isEmpty()) {
             Map<RemoteServer, String> clashes = new LinkedHashMap<>();
             for (RemoteServer server : open) {
                 String clash = FixedSubnets.clash(environment, server, onHosts.getOrDefault(server.getId(), List.of()), self);
@@ -387,11 +444,12 @@ public class EnvironmentAvailabilityService {
         Map<RemoteServer, Templates> found = new HashMap<>();
         Map<RemoteServer, Fit> fits = new LinkedHashMap<>();
         for (RemoteServer server : open) {
-            Templates read = needsTemplates(environment, server) ? templates(server) : null;
+            Templates read = !needsTemplates(environment, server) ? null : cachedOnly ? knownTemplates(server) : templates(server);
             if (read != null) {
                 found.put(server, read);
             }
-            Images loaded = needsImages(environment, server) ? images(server, composeImages(environment)) : null;
+            Images loaded = !needsImages(environment, server) ? null
+                    : cachedOnly ? knownImages(server, composeImages(environment)) : images(server, composeImages(environment));
             fits.put(server, fit(environment, server, read, loaded));
         }
         if (requested != null && fits.get(requested).fit() == EnvironmentFit.MISSING_IMAGES) {
@@ -404,6 +462,28 @@ public class EnvironmentAvailabilityService {
 
         synchronized (reservations) {
             prune(candidates);
+            if (!fixed.isEmpty()) {
+                // Copies admitted or starting, which the stored copies do not show yet
+                Map<RemoteServer, String> starting = new LinkedHashMap<>();
+                for (RemoteServer server : candidates) {
+                    String clash = heldClash(server, fixed, self, snapshot);
+                    if (clash != null) {
+                        starting.put(server, clash);
+                    }
+                }
+                if (requested != null && starting.containsKey(requested)) {
+                    return Placement.refused(requested.getName() + " is already starting a copy using subnet "
+                            + starting.get(requested) + ", and " + environment.getName() + " fixes an overlapping one in"
+                            + " its compose file. Docker cannot run both on one host; pick another Docker host.");
+                }
+                if (!starting.isEmpty() && starting.size() == candidates.size()) {
+                    Map.Entry<RemoteServer, String> first = starting.entrySet().iterator().next();
+                    return Placement.refused("Every Docker host taking new labs already runs or is starting a copy using"
+                            + " a subnet " + environment.getName() + " fixes in its compose file (" + first.getKey().getName()
+                            + ": " + first.getValue() + "). Docker cannot run two on one host: stop a copy or add a Docker host.");
+                }
+                candidates = candidates.stream().filter(server -> !starting.containsKey(server)).toList();
+            }
             Map<RemoteServer, FreeMemory> rooms = new LinkedHashMap<>();
             candidates.forEach(server -> rooms.put(server, room(environment, server, found.get(server),
                     labVms.getOrDefault(server.getId(), Set.of()), credit,
@@ -415,13 +495,13 @@ public class EnvironmentAvailabilityService {
                             + ": it needs " + gb(room.need()) + " and " + requested.getName() + " has "
                             + gb(usable(room)) + " free" + keptFree("") + "." + starting(rooms));
                 }
-                return held(requested, room, hold);
+                return held(requested, room, hold, environment, fixed, self, queued);
             }
             List<RemoteServer> ready = candidates.stream().filter(server -> fits.get(server).fit() == EnvironmentFit.READY).toList();
             List<RemoteServer> roomy = ready.stream().filter(server -> fits(rooms.get(server))).toList();
             if (!roomy.isEmpty()) {
                 RemoteServer best = roomy.stream().min(order(roomy, rooms)).orElseThrow();
-                return held(best, rooms.get(best), hold);
+                return held(best, rooms.get(best), hold, environment, fixed, self, queued);
             }
             if (!ready.isEmpty()) {
                 RemoteServer most = ready.stream().max(Comparator.comparingDouble(server -> rooms.get(server).free())).orElseThrow();
@@ -434,7 +514,7 @@ public class EnvironmentAvailabilityService {
                     .toList();
             if (!unchecked.isEmpty()) {
                 RemoteServer best = unchecked.stream().min(order(unchecked, rooms)).orElseThrow();
-                return held(best, rooms.get(best), hold);
+                return held(best, rooms.get(best), hold, environment, fixed, self, queued);
             }
         }
         Fit closest = fits.values().stream()
@@ -465,14 +545,42 @@ public class EnvironmentAvailabilityService {
         return Math.max(0, room.free() - headroomGb);
     }
 
-    private Placement held(RemoteServer server, FreeMemory room, boolean hold) {
+    private Placement held(RemoteServer server, FreeMemory room, boolean hold, Lab environment, List<String> subnets,
+                           String self, boolean queued) {
         if (!hold) {
             return new Placement(server, null, null);
         }
         Reservation reservation = new Reservation(server.getId(),
                 room.need() != null ? room.need() : 0, clock.instant());
+        reservation.subnets = subnets;
+        reservation.environmentName = environment.getName();
+        reservation.trackerId = self;
+        if (queued) {
+            reservation.begunAt = null;
+        }
         held(server.getId()).add(reservation);
         return new Placement(server, null, reservation);
+    }
+
+    /**
+     * A subnet in {@code wanted} that a copy admitted or starting on the server fixes too, as "10.200.1.0/24 (Web Lab)";
+     * null when none does. Starts that ended before {@code snapshot} show in the stored copies instead.
+     */
+    private String heldClash(RemoteServer server, List<String> wanted, String self, Instant snapshot) {
+        for (Reservation reservation : reservations.getOrDefault(server.getId(), List.of())) {
+            if (reservation.subnets.isEmpty() || (self != null && self.equals(reservation.trackerId))
+                    || (reservation.finishedAt != null && !reservation.finishedAt.isAfter(snapshot))) {
+                continue;
+            }
+            for (String theirs : reservation.subnets) {
+                for (String mine : wanted) {
+                    if (FixedSubnets.overlap(mine, theirs)) {
+                        return theirs + " (" + reservation.environmentName + ")";
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private List<Reservation> held(String serverId) {
@@ -603,7 +711,8 @@ public class EnvironmentAvailabilityService {
                 continue;
             }
             held.removeIf(reservation -> reservation.finishedAt == null
-                    ? reservation.at.plus(START_TIMEOUT).isBefore(now)
+                    ? reservation.begunAt != null ? reservation.begunAt.plus(START_TIMEOUT).isBefore(now)
+                    : reservation.at.plus(QUEUED_TIMEOUT).isBefore(now)
                     : reservation.finishedAt.plus(REFRESH_TIMEOUT).isBefore(now)
                     || readSince(server, reservation.finishedAt));
         }
@@ -746,6 +855,19 @@ public class EnvironmentAvailabilityService {
         }
         images.put(server.getId(), read);
         return read;
+    }
+
+    /** What was last read of the node's templates, however old; never calls it. */
+    private Templates knownTemplates(RemoteServer server) {
+        Templates cached = templates.get(server.getId());
+        return cached != null ? cached : new Templates(Map.of(), "Not read yet", clock.instant());
+    }
+
+    /** What was last read of the host's images, however old; never calls it. */
+    private Images knownImages(RemoteServer server, Collection<String> wanted) {
+        Images cached = images.get(server.getId());
+        return cached != null && (cached.problem() != null || cached.present().keySet().containsAll(wanted))
+                ? cached : new Images(Map.of(), "Not read yet", clock.instant());
     }
 
     Templates templates(RemoteServer server) {

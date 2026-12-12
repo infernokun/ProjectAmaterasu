@@ -49,11 +49,11 @@ public class PlayerCopyLine {
     private final Map<String, String> admitted = new ConcurrentHashMap<>();
     /** The copy target of each admitted tracker, whose place in line stays until its start begins. */
     private final Map<String, String> admittedTargets = new ConcurrentHashMap<>();
-    /** Slots kept for copies the lab paused, by tracker id: until the lab resumes (null) and a while after. */
+    /** Slots kept for copies a lab paused, by tracker id, with that lab: until it resumes (null) and a while after. */
     private final Map<String, Claim> claims = new ConcurrentHashMap<>();
     private static final String SHARED_SLOT = "shared:";
 
-    private record Claim(String environmentId, Instant until) {
+    private record Claim(String roomId, Instant until) {
         boolean holds(Instant now) {
             return until == null || until.isAfter(now);
         }
@@ -133,6 +133,10 @@ public class PlayerCopyLine {
     public Ticket admit(Room room, Owner owner, String queuedBy, boolean join) {
         Lab environment = room.getEnvironment();
         Integer limit = owner.isShared() ? null : room.playerCopyLimit();
+        if (join) {
+            // Server reads happen here, not under the lock, so a slow server never holds up the lab's other arrivals
+            availability.warm(environment);
+        }
         synchronized (lock(environment)) {
             LabTracker tracker = find(room, owner).orElse(null);
             int running = owner.isShared() ? 0 : running(environment);
@@ -146,7 +150,7 @@ public class PlayerCopyLine {
                 return new Ticket(Outcome.RUNNING, tracker, 0, limit, running);
             }
             if (owner.isShared()) {
-                return new Ticket(Outcome.ADMITTED, take(room, tracker, owner), 0, null, 0);
+                return new Ticket(Outcome.ADMITTED, take(room, tracker, owner, null), 0, null, 0);
             }
             List<PlayerCopyWait> line = line(room);
             int ahead = indexOf(line, owner.target());
@@ -163,7 +167,7 @@ public class PlayerCopyLine {
                     }
                     return new Ticket(Outcome.WAITING, tracker, ahead + 1, limit, running, placement);
                 }
-                tracker = take(room, tracker, owner);
+                tracker = take(room, tracker, owner, placement);
                 try {
                     waits.leaveTarget(room.getId(), owner.target());
                 } catch (RuntimeException e) {
@@ -190,12 +194,12 @@ public class PlayerCopyLine {
     private Placement reserve(Lab environment, LabTracker tracker) {
         RemoteServer on = LabEnvironmentService.deployedOn(tracker);
         if (on == null) {
-            return availability.reserve(environment, null);
+            return availability.admit(environment);
         }
         if (!LabEnvironmentService.needsRoomToResume(tracker) || !EnvironmentAvailabilityService.online(on)) {
             return null;
         }
-        return availability.reserveOn(environment, on, tracker);
+        return availability.admitOn(environment, on, tracker);
     }
 
     /** Puts the copy in line, behind everyone there, unless it already has a place. */
@@ -222,11 +226,11 @@ public class PlayerCopyLine {
     public Admitted admitNext(Room room, Predicate<PlayerCopyWait> eligible, java.util.function.Function<PlayerCopyWait, Owner> owners) {
         Lab environment = room.getEnvironment();
         Integer limit = room.playerCopyLimit();
+        availability.warm(environment);
         synchronized (lock(environment)) {
             int running = running(environment);
-            if (limit != null && running >= limit) {
-                return null;
-            }
+            // At the limit only a copy holding a claim may go: its own slot is counted already
+            boolean atLimit = limit != null && running >= limit;
             // Where room was refused this round: "new" for new copies, else the server a paused one resumes on
             Set<String> full = new HashSet<>();
             for (PlayerCopyWait wait : waits.findByRoomIdOrderByJoinedAtAscIdAsc(room.getId())) {
@@ -243,6 +247,10 @@ public class PlayerCopyLine {
                     waits.delete(wait);
                     continue;
                 }
+                boolean claimed = tracker != null && claimed(tracker.getId());
+                if (atLimit && !claimed) {
+                    continue;
+                }
                 RemoteServer on = LabEnvironmentService.deployedOn(tracker);
                 String where = on != null ? on.getId() : "new";
                 if (full.contains(where)) {
@@ -254,8 +262,8 @@ public class PlayerCopyLine {
                     continue;
                 }
                 // The place in line stays until the start begins, so a restart before that keeps it
-                return new Admitted(new Ticket(Outcome.ADMITTED, take(room, tracker, owner), 0, limit, running + 1,
-                        placement), owner, wait.getUserId());
+                return new Admitted(new Ticket(Outcome.ADMITTED, take(room, tracker, owner, placement), 0, limit,
+                        claimed ? running : running + 1, placement), owner, wait.getUserId());
             }
             return null;
         }
@@ -277,25 +285,32 @@ public class PlayerCopyLine {
         availability.release(placement, false, null);
     }
 
-    /** The admitted copy's start begins: its place in line, kept until now, goes. */
-    public void startBegins(Room room, String target) {
+    /** The admitted copy's start begins: its place in line, kept until now, goes, and its hold starts timing out. */
+    public void startBegins(Room room, String target, Placement placement) {
+        availability.begins(placement);
         waits.leaveTarget(room.getId(), target);
     }
 
-    /** The lab paused these copies: each keeps a claim on its slot until the lab resumes. */
-    public void claim(Lab environment, Collection<LabTracker> paused) {
-        paused.forEach(tracker -> claims.put(tracker.getId(), new Claim(environment.getId(), null)));
+    /**
+     * The lab paused these copies: each keeps a claim on its slot until the lab resumes. Copies still holding a claim
+     * from the lab's last pause keep theirs the same way.
+     */
+    public void claim(Room room, Collection<LabTracker> paused) {
+        Instant now = Instant.now();
+        claims.replaceAll((trackerId, claim) -> room.getId().equals(claim.roomId()) && claim.holds(now)
+                ? new Claim(claim.roomId(), null) : claim);
+        paused.forEach(tracker -> claims.put(tracker.getId(), new Claim(room.getId(), null)));
     }
 
-    /** The lab resumed: its paused copies keep their claims until {@code until}, for their players to come back. */
-    public void resumed(Lab environment, Instant until) {
-        claims.replaceAll((trackerId, claim) -> environment.getId().equals(claim.environmentId()) && claim.until() == null
-                ? new Claim(claim.environmentId(), until) : claim);
+    /** The lab resumed: copies it paused keep their claims until {@code until}, for their players to come back. */
+    public void resumed(Room room, Instant until) {
+        claims.replaceAll((trackerId, claim) -> room.getId().equals(claim.roomId()) && claim.until() == null
+                ? new Claim(claim.roomId(), until) : claim);
     }
 
-    /** The lab stopped: no copy keeps a claim. */
-    public void dropClaims(Lab environment) {
-        claims.values().removeIf(claim -> environment.getId().equals(claim.environmentId()));
+    /** The lab stopped: no copy it paused keeps a claim. */
+    public void dropClaims(Room room) {
+        claims.values().removeIf(claim -> room.getId().equals(claim.roomId()));
     }
 
     private boolean claimed(String trackerId) {
@@ -376,16 +391,22 @@ public class PlayerCopyLine {
         waits.clear(roomId);
     }
 
-    private LabTracker take(Room room, LabTracker tracker, Owner owner) {
+    /** Gives the copy its slot, making it first if needed; {@code placement} goes back if that fails. */
+    private LabTracker take(Room room, LabTracker tracker, Owner owner, Placement placement) {
         Lab environment = room.getEnvironment();
         if (tracker == null) {
-            tracker = labTrackerService.createLabTracker(LabTracker.builder()
-                    .labStarted(environment)
-                    .labOwner(owner.team())
-                    .roomId(owner.isShared() ? room.getId() : null)
-                    .ownerUserId(owner.playerId())
-                    .labStatus(LabStatus.NONE)
-                    .build());
+            try {
+                tracker = labTrackerService.createLabTracker(LabTracker.builder()
+                        .labStarted(environment)
+                        .labOwner(owner.team())
+                        .roomId(owner.isShared() ? room.getId() : null)
+                        .ownerUserId(owner.playerId())
+                        .labStatus(LabStatus.NONE)
+                        .build());
+            } catch (RuntimeException e) {
+                availability.release(placement, false, null);
+                throw e;
+            }
         }
         admitted.put(tracker.getId(), owner.isShared() ? SHARED_SLOT + environment.getId() : environment.getId());
         admittedTargets.put(tracker.getId(), owner.target());
