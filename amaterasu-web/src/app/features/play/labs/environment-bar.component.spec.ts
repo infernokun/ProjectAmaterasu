@@ -183,9 +183,23 @@ describe('EnvironmentBarComponent', () => {
 
   it("shows a player their running copy's access, still without lifecycle buttons", () => {
     render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
-    expect(labels()).toEqual(['Open console', 'Details']);
     expect(el().textContent).toContain('ssh player@10.0.0.77');
     expect([...el().querySelectorAll('button')].map(b => b.textContent!.trim())).not.toContain('Stop');
+  });
+
+  it('offers a player Open console on the shared copy only when the environment allows it', () => {
+    render(view({ trackerId: 't1', tracker: running, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
+    expect(labels()).toEqual(['Details']);
+
+    TestBed.resetTestingModule();
+    const open = { ...running, labStarted: { ...running.labStarted, sharedConsolesForPlayers: true } };
+    render(view({ trackerId: 't1', tracker: open, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
+    expect(labels()).toEqual(['Open console', 'Details']);
+
+    TestBed.resetTestingModule();
+    const own = { ...running, roomId: null, ownerUserId: 'u1' };
+    render(view({ mode: 'PER_PLAYER', trackerId: 't1', tracker: own, status: 'RUNNING', canControl: false, copies: [], labState: 'RUNNING' }));
+    expect(labels()).toEqual(['Open console', 'Details']);
   });
 
   it('lists every copy of a per-team lab with its own actions, and no start for every team', () => {
@@ -274,6 +288,25 @@ describe('EnvironmentBarComponent', () => {
       render(player({ labState: 'PAUSED', trackerId: 'p1', tracker: paused, status: 'PAUSED' }));
       expect(el().querySelector('.lab-state')!.textContent).toContain(PAUSED_NOTE);
       expect(buttons()).toEqual([]);
+    });
+
+    it('says the lab is pausing while the instructor pauses it and the copy is still up, with no buttons', () => {
+      render(player({ labState: 'PAUSED', trackerId: 'p1', tracker: mine, status: 'RUNNING' }));
+      expect(el().querySelector('.lab-state')!.textContent).toContain('Your instructor is pausing this lab.');
+      expect(el().querySelector('app-status-badge')!.textContent).toContain('Pausing');
+      expect(buttons()).toEqual([]);
+      expect(labels()).toEqual(['Details']);
+    });
+
+    it('says the lab is stopping while its copies are taken down, with no Join or Resume', () => {
+      render(player({ labState: 'STOPPED', trackerId: 'p1', tracker: { ...mine, labStatus: LabStatus.PAUSED }, status: 'PAUSED' }));
+      expect(el().querySelector('.lab-state')!.textContent).toContain('Your instructor stopped this lab. Your copy is shutting down.');
+      expect(el().querySelector('app-status-badge')!.textContent).toContain('Stopping');
+      expect(buttons()).toEqual([]);
+
+      TestBed.resetTestingModule();
+      render(player({ labState: 'STOPPED', trackerId: 'p1', tracker: { ...mine, labStatus: LabStatus.STOPPED }, status: 'NOT_RUNNING' }));
+      expect(el().querySelector('.lab-state')!.textContent).toContain(WAITING_NOTE);
     });
 
     it('offers Join in a running lab, and opening it starts nothing', async () => {

@@ -23,7 +23,7 @@ import { ToastService } from '../../../shared/services/toast.service';
 import { ACCESS_VERSION } from './access-version';
 import { LifetimeWarnings } from './copy-lifetime';
 import { EnvironmentBarComponent } from './environment-bar.component';
-import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, viewerStatus } from './environment-status';
+import { environmentStatus, trackerOf, viewerMeta } from './environment-status';
 import { LabFileDownload, fileSize } from './lab-file-download';
 import { LabClockComponent } from './lab-clock.component';
 import { LabLeaderboardComponent } from './lab-leaderboard.component';
@@ -117,7 +117,7 @@ export class LabPage {
   protected readonly overview = computed(() => this.store.overview());
   protected readonly environment = computed(() => this.overview()?.environment ?? null);
   protected readonly envStatus = computed(() => environmentStatus(trackerOf(this.environment())));
-  protected readonly envMeta = computed(() => ENVIRONMENT_STATUS_META[viewerStatus(this.environment())]);
+  protected readonly envMeta = computed(() => viewerMeta(this.environment()));
   protected readonly byline = computed(() => {
     const room = this.overview()?.room;
     if (!room) return '';

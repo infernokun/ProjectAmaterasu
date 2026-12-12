@@ -13,11 +13,11 @@ import { EnvironmentAction, PlayApiService } from '../data/play-api.service';
 import { rebuildConfirm } from './copy-rebuild';
 import { EnvironmentActionResult, EnvironmentCopy, EnvironmentStatus, EnvironmentView, WaitingCopy } from '../data/play.models';
 import { CopyLifetimeComponent } from './copy-lifetime.component';
-import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, withTrackerChange } from './environment-status';
+import { ENVIRONMENT_STATUS_META, environmentStatus, trackerOf, windingDown, withTrackerChange } from './environment-status';
 import { LabAccessComponent } from './lab-access.component';
 import { LabRunComponent } from './lab-run.component';
 import { LabLink, consoleVm, labConsoleLink, labDetailsLink } from './lab-address';
-import { bastionOf, isVm, loginUser, stopWarning } from './lab-view';
+import { bastionOf, isVm, loginUser, mayOpenConsole, stopWarning } from './lab-view';
 import { fitCell } from '../../admin/servers/availability';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabRunBusy, serverBusy } from './manage/lab-run-busy';
@@ -127,7 +127,7 @@ let nextUid = 0;
             <div class="row tight-row">
               <strong>{{ environment().labName }}</strong>
               <app-status-badge [tone]="meta().tone" [label]="meta().label" />
-              @if (status() === 'RUNNING') {
+              @if (status() === 'RUNNING' && !winding()) {
                 <app-copy-lifetime [tracker]="tracker()" [allowExtend]="ownExtend()" (extended)="applyTracker($event)" />
               }
             </div>
@@ -135,7 +135,7 @@ let nextUid = 0;
           </div>
         </div>
         <div class="row actions">
-          @if (status() === 'RUNNING' && consoleLink(); as link) {
+          @if (status() === 'RUNNING' && !winding() && consoleLink(); as link) {
             <a class="btn primary" [routerLink]="link.commands" [queryParams]="link.queryParams"><app-icon name="terminal" />Open console</a>
           }
           @if (detailsLink(); as link) {
@@ -143,7 +143,7 @@ let nextUid = 0;
           }
         </div>
       </div>
-      @if (status() === 'RUNNING' && tracker(); as t) {
+      @if (status() === 'RUNNING' && !winding() && tracker(); as t) {
         @if (hasLogin()) {
           <app-lab-access [tracker]="t" [compact]="true" />
         }
@@ -163,10 +163,18 @@ let nextUid = 0;
         <div class="player stack tight" aria-label="Your copy">
           @switch (labState()) {
             @case ('STOPPED') {
-              <div class="small dim note lab-state" role="status"><app-icon name="clock" size="sm" />{{ waitingNote }}</div>
+              @if (winding()) {
+                <div class="small dim note lab-state" role="status"><app-icon name="spinner" size="sm" [spin]="true" />Your instructor stopped this lab. Your copy is shutting down.</div>
+              } @else {
+                <div class="small dim note lab-state" role="status"><app-icon name="clock" size="sm" />{{ waitingNote }}</div>
+              }
             }
             @case ('PAUSED') {
-              <div class="small dim note lab-state" role="status"><app-icon name="pause" size="sm" />{{ pausedNote }}</div>
+              @if (winding()) {
+                <div class="small dim note lab-state" role="status"><app-icon name="spinner" size="sm" [spin]="true" />Your instructor is pausing this lab. Your copy pauses in a moment and keeps your progress.</div>
+              } @else {
+                <div class="small dim note lab-state" role="status"><app-icon name="pause" size="sm" />{{ pausedNote }}</div>
+              }
             }
             @default {
               @if (status() !== 'STARTING' && status() !== 'RUNNING' && environment().linePosition; as place) {
@@ -527,7 +535,12 @@ export class EnvironmentBarComponent {
     const own = this.ownTarget();
     return environmentStatus(this.tracker(), own && starting(this.busy()[own]) ? 'STARTING' : null);
   });
-  protected readonly meta = computed(() => ENVIRONMENT_STATUS_META[this.status()]);
+  /** A player's copy still pausing or going away after the lab was paused or stopped. */
+  protected readonly winding = computed(() => windingDown(this.environment()));
+  protected readonly meta = computed(() => {
+    const winding = this.winding();
+    return winding ? { label: winding === 'pause' ? 'Pausing' : 'Stopping', tone: 'work' as const } : ENVIRONMENT_STATUS_META[this.status()];
+  });
   protected readonly vm = computed(() => this.environment().labType === 'VIRTUAL_MACHINE');
   /** A copy with nothing deployed starts where new copies do, so that is worth saying. */
   protected readonly needsNewCopy = computed(() => this.copies()
@@ -679,6 +692,7 @@ export class EnvironmentBarComponent {
     const tracker = this.tracker();
     if (!tracker?.id) return null;
     if (!isVm(tracker.labStarted)) return labDetailsLink(this.labId());
+    if (!mayOpenConsole(tracker, this.environment().canControl)) return null;
     const vm = consoleVm(tracker);
     return vm ? labConsoleLink(this.labId(), vm.vmid) : null;
   });

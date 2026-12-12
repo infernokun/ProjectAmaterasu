@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { LabTrackersStore } from '../../../core/stores/lab-trackers.store';
+import { RoomsStore } from '../../../core/stores/rooms.store';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
 import { LabTracker } from '../../../models/lab/lab-tracker.model';
@@ -34,6 +35,7 @@ describe('TeamLabCardComponent', () => {
         { provide: LabTrackersStore, useValue: { displayState: () => () => state } },
         { provide: PlayApiService, useValue: { access: () => of({}) } },
         { provide: AuthService, useValue: auth },
+        { provide: RoomsStore, useValue: { byId: () => new Map() } },
       ],
     });
     fixture = TestBed.createComponent(TeamLabCardComponent);

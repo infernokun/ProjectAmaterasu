@@ -75,4 +75,14 @@ describe('LiveStore', () => {
     store.setFeedFilter('AWARD');
     expect(store.feed().map(item => item.who)).toEqual(['dkim']);
   });
+
+  it('reads the copies and the live view again after the socket reconnects', async () => {
+    const store = await loaded();
+    api.allTrackers.and.returnValue(of([tracker('1', 'red', 'web', 'PAUSED')]));
+    api.live.calls.reset();
+    socket.next({ type: 'resync' });
+    await Promise.resolve();
+    expect(store.trackers().map(t => String(t.labStatus))).toEqual(['PAUSED']);
+    expect(api.live).toHaveBeenCalledWith('r1');
+  });
 });

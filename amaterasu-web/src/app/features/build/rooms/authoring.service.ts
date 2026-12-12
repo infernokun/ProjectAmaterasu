@@ -98,6 +98,8 @@ export interface LabOption {
   name: string;
   published: boolean;
   labType?: string | null;
+  /** On a shared copy, players may open the VMs' consoles too. */
+  sharedConsolesForPlayers?: boolean;
 }
 
 /** FLAG: players submit a flag. CODE: they write code the lab's runner judges. CHECK: the runner inspects their copy. */
@@ -214,7 +216,8 @@ export class AuthoringService {
 
   labs(): Observable<LabOption[]> {
     return this.http.get<ApiResponse<any[]>>(this.url('/labs')).pipe(map(r => (r.data ?? [])
-      .map(lab => ({ id: lab.id, name: lab.name ?? 'Untitled environment', published: lab.published === true, labType: lab.labType ?? null }))
+      .map(lab => ({ id: lab.id, name: lab.name ?? 'Untitled environment', published: lab.published === true, labType: lab.labType ?? null,
+        sharedConsolesForPlayers: lab.sharedConsolesForPlayers === true }))
       .sort((a, b) => a.name.localeCompare(b.name))));
   }
 

@@ -4,7 +4,7 @@ import { LabTracker } from '../../../models/lab/lab-tracker.model';
 import { Lab } from '../../../models/lab/lab.model';
 import { RemoteServer } from '../../../models/lab/remote-server.model';
 import {
-  bastionOf, bastionPort, bestServer, labActions, labDetail, lifeStep, loginUser, plainTypeLabel, serviceName, vmLook,
+  bastionOf, bastionPort, bestServer, labActions, labDetail, lifeStep, loginUser, mayOpenConsole, plainTypeLabel, serviceName, vmLook,
 } from './lab-view';
 
 describe('lab view rules', () => {
@@ -60,6 +60,20 @@ describe('lab view rules', () => {
     expect(labDetail(vmLab(LabStatus.FAILED), LabStatus.FAILED)).toContain('pve-a');
     expect(plainTypeLabel(new Lab({ labType: LabType.VIRTUAL_MACHINE }))).toBe('Virtual machines');
     expect(plainTypeLabel(new Lab({ labType: LabType.DOCKER_COMPOSE }))).toBe('Containers');
+  });
+
+  it('keeps VM consoles on a shared copy to staff unless the environment lets players open them', () => {
+    const shared = (open?: boolean) => new LabTracker({
+      id: 'lt6', labStatus: LabStatus.ACTIVE, roomId: 'r1', remoteServer: { name: 'pve-a' },
+      labStarted: { labType: LabType.VIRTUAL_MACHINE, name: 'Pivot', sharedConsolesForPlayers: open },
+      vms: [{ vmid: 101, name: 'target', status: 'running' }],
+    });
+    expect(mayOpenConsole(shared(), false)).toBeFalse();
+    expect(mayOpenConsole(shared(), true)).toBeTrue();
+    expect(mayOpenConsole(shared(true), false)).toBeTrue();
+    expect(mayOpenConsole(new LabTracker({ id: 'lt7', labStarted: { labType: LabType.VIRTUAL_MACHINE } }), false)).toBeTrue();
+    expect(labDetail(shared(), LabStatus.ACTIVE, false)).toBe('1 of 1 VMs running. Connect with your own login.');
+    expect(labDetail(shared(true), LabStatus.ACTIVE, false)).toBe('1 of 1 VMs running. Use the console to get in.');
   });
 
   it('places the lifecycle step', () => {

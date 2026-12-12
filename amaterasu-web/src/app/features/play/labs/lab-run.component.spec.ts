@@ -128,9 +128,40 @@ describe('LabRunComponent', () => {
   });
 
   it('keeps Start off while the server is still stopping the copies', () => {
-    render(view({ state: 'STOPPED', ...({ busy: 'STOPPING' } as Partial<LabRunView>) }));
+    render(view({ state: 'STOPPED', busy: 'STOPPING' }));
     expect(text(el().querySelector('.state'))).toBe('Stopping…');
     expect(button('Start lab').disabled).toBeTrue();
+  });
+
+  it('shows a stop that goes on in the background as stopping until the server clears it', async () => {
+    render(view({ state: 'RUNNING' }));
+    const toast = TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>;
+    fixture.componentInstance.changed.subscribe(environment => fixture.componentRef.setInput('environment', environment));
+    const message = 'Hunt stopped. 4 copies are stopping in the background.';
+    api.stopLab.and.returnValue(of({ successful: true, message, environment: view({ state: 'STOPPED', busy: 'STOPPING', job: 'STOPPING' }) }));
+    confirm.open.and.returnValue(of('confirm'));
+    await click('Stop lab');
+    expect(toast.success).toHaveBeenCalledWith(message);
+    expect(TestBed.inject(LabRunBusy).of('lab1')).toBeNull();
+    expect(text(el().querySelector('.state'))).toBe('Stopping…');
+    expect(text(el().querySelector('.busy-line'))).toContain('Stopping and removing every copy');
+    expect(button('Start lab').disabled).toBeTrue();
+
+    fixture.componentRef.setInput('environment', view({ state: 'STOPPED' }));
+    fixture.detectChanges();
+    expect(text(el().querySelector('.state'))).toBe('Not started');
+    expect(el().querySelector('.busy-line')).toBeNull();
+    expect(button('Start lab').disabled).toBeFalse();
+  });
+
+  it('shows a pause in the background the same way, and a resume as resuming', () => {
+    render(view({ state: 'PAUSED', busy: 'PAUSING' }));
+    expect(text(el().querySelector('.state'))).toBe('Pausing…');
+    expect(button('Resume lab').disabled).toBeTrue();
+    expect(button('Stop lab').disabled).toBeTrue();
+    TestBed.resetTestingModule();
+    render(view({ state: 'RUNNING', busy: 'RESUMING' }));
+    expect(text(el().querySelector('.state'))).toBe('Resuming…');
   });
 
   it('holds the buttons back for the whole request when the stop is slow', async () => {
@@ -244,7 +275,7 @@ describe('LabRunComponent', () => {
     expect(serverBusy({ ...base, busy: 'STOPPING' } as LabRunView)).toBe('stop');
     expect(serverBusy({ ...base, busy: 'pause' } as LabRunView)).toBe('pause');
     expect(serverBusy({ ...base, busy: 'RESUMING' } as LabRunView)).toBe('start');
-    expect(serverBusy({ ...base, stopping: true } as LabRunView)).toBe('stop');
+    expect(serverBusy({ ...base, job: 'PAUSING' })).toBe('pause');
     expect(serverBusy({ ...base, busy: null } as LabRunView)).toBeNull();
   });
 });

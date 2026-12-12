@@ -14,9 +14,9 @@ import { PlayApiService } from '../data/play-api.service';
 import { RoomPlayStore } from '../rooms/room-play.store';
 import { LabLink, labConsoleLink, labDetailsLink } from './lab-address';
 import { ConsoleService } from './console.service';
-import { ConsoleState, disconnectReason, unavailableReason } from './console-state';
+import { ConsoleState, SHARED_CONSOLE_STAFF_ONLY, disconnectReason, unavailableReason } from './console-state';
 import { LabAccessComponent } from './lab-access.component';
-import { hasVms, labTypeLabel } from './lab-view';
+import { hasVms, labTypeLabel, mayOpenConsole } from './lab-view';
 import { followFetched, trackerInLab } from './live-tracker';
 import { RFB_LOADER, RfbClient, typeText } from './novnc';
 
@@ -194,6 +194,9 @@ export class VmConsolePage {
     if (!hasVms(tracker.labStarted)) {
       return this.unavailable(this.session.canRun() ? 'Consoles are only for Proxmox VM labs. This lab runs containers.'
         : 'This lab has no console. Use Details to get in.');
+    }
+    if (!mayOpenConsole(tracker, this.lab?.overview()?.environment?.canControl ?? this.session.canRun())) {
+      return this.unavailable(SHARED_CONSOLE_STAFF_ONLY);
     }
     if (!this.vm()) {
       return this.unavailable(`VM ${vmid} is not part of this lab.`);

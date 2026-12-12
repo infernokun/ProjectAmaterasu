@@ -4,14 +4,6 @@ import { LabRunView } from '../../data/play.models';
 /** A lab-wide start, pause or stop. */
 export type LabRunAction = 'start' | 'pause' | 'stop';
 
-/** Fields a newer API may add to the run while a lab-wide action still works through the copies. */
-interface LabRunProgress {
-  busy?: unknown;
-  stopping?: unknown;
-  pausing?: unknown;
-  starting?: unknown;
-}
-
 function actionOf(value: unknown): LabRunAction | null {
   if (typeof value !== 'string') return null;
   const word = value.toUpperCase();
@@ -23,12 +15,12 @@ function actionOf(value: unknown): LabRunAction | null {
 
 /** The lab-wide action the server says is still running, or null (also for APIs that do not say). */
 export function serverBusy(run: LabRunView | null | undefined): LabRunAction | null {
-  if (!run) return null;
-  const progress = run as LabRunView & LabRunProgress;
-  if (progress.stopping === true) return 'stop';
-  if (progress.pausing === true) return 'pause';
-  if (progress.starting === true) return 'start';
-  return actionOf(progress.busy);
+  return run ? actionOf(run.busy ?? run.job) : null;
+}
+
+/** The server is resuming the lab rather than starting it. */
+export function serverResuming(run: LabRunView | null | undefined): boolean {
+  return typeof (run?.busy ?? run?.job) === 'string' && (run!.busy ?? run!.job)!.toUpperCase().startsWith('RESUM');
 }
 
 /**

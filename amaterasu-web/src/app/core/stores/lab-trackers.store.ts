@@ -13,6 +13,7 @@ import { LabTrackerService } from '../../services/lab/lab-tracker.service';
 import { WebsocketService, isSocketResync } from '../../services/websocket.service';
 import { LabDisplayState, LabTransition } from '../../shared/lab-status';
 import { errorMessage } from '../http-error';
+import { isRoomActivity, roomActivity } from '../room-activity';
 import { RequestState, initialRequestState } from './request-status';
 import { SessionStore } from './session.store';
 
@@ -52,6 +53,9 @@ const TRANSITIONS = new Set<string>(['STARTING', 'PAUSING', 'RESUMING', 'STOPPIN
 function serverTransition(action: string | null | undefined): LabTransition | undefined {
   return action && TRANSITIONS.has(action) ? action as LabTransition : undefined;
 }
+
+/** At most one read per this long for changes to labs whose shared copy the user holds. */
+const SHARED_COPY_WAIT_MS = 10_000;
 
 const RUNNING = new Set<LabStatus | undefined>([LabStatus.ACTIVE, LabStatus.DEGRADED, LabStatus.ACTIVE_FAILED, LabStatus.FAILED_ACTIVE]);
 
@@ -232,6 +236,13 @@ export const LabTrackersStore = signalStore(
         .subscribe(message => store.applySocketMessage(message));
       socket.getMessage()
         .pipe(filter(isSocketResync), takeUntilDestroyed())
+        .subscribe(() => {
+          if (session.signedIn()) store.load();
+        });
+      // Shared copies are not pushed to players: read the list again when a lab holding one starts, pauses or stops
+      roomActivity(socket.getMessage().pipe(filter(message => isRoomActivity(message) && !message.userId)),
+        roomId => store.trackers().some(tracker => tracker.roomId === roomId), SHARED_COPY_WAIT_MS)
+        .pipe(takeUntilDestroyed())
         .subscribe(() => {
           if (session.signedIn()) store.load();
         });

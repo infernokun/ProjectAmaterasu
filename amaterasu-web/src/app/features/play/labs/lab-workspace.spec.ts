@@ -15,6 +15,15 @@ describe('lab views', () => {
     expect(keys(labViews('r1', env([{ vmid: 101, status: 'running' }]), { build: false, run: false }))).toEqual(['', 'details', 'console']);
   });
 
+  it('leaves Console out for a player on a shared copy whose environment keeps consoles to staff', () => {
+    const shared = (open: boolean, canControl = false): EnvironmentView => ({ ...env(), mode: 'SHARED', canControl,
+      tracker: { id: 't1', labStatus: 'ACTIVE', roomId: 'r1', labStarted: { labType: 'VIRTUAL_MACHINE', sharedConsolesForPlayers: open },
+        vms: [{ vmid: 101, status: 'running' }] } } as EnvironmentView);
+    expect(keys(labViews('r1', shared(false), { build: false, run: false }))).toEqual(['', 'details']);
+    expect(keys(labViews('r1', shared(true), { build: false, run: false }))).toEqual(['', 'details', 'console']);
+    expect(keys(labViews('r1', shared(false, true), { build: false, run: true }))).toEqual(['', 'details', 'console', 'teams', 'manage']);
+  });
+
   it('adds Edit for authors, and Teams and Manage for those who run the lab', () => {
     expect(keys(labViews('r1', null, { build: true, run: false }))).toEqual(['', 'edit']);
     expect(keys(labViews('r1', null, { build: false, run: true }))).toEqual(['', 'teams', 'manage']);

@@ -44,6 +44,18 @@ describe('roomActivity', () => {
     expect(fired.length).toBe(2);
   }));
 
+  it('keeps a change in one room when another room is busy', fakeAsync(() => {
+    const both: string[] = [];
+    roomActivity(socket, roomId => roomId === 'r1' || roomId === 'r2').subscribe(roomId => both.push(roomId));
+    activity('r1');
+    tick(100);
+    activity('r2');
+    tick(100);
+    activity('r1');
+    tick(1000);
+    expect(both).toEqual(['r1', 'r2', 'r1']);
+  }));
+
   it('reloads every watcher after the socket reconnects', fakeAsync(() => {
     socket.next({ type: 'resync' });
     expect(fired).toEqual(['']);

@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { registrationOpen } from '../components/common/login/registration-open';
 import { AppInfoStore } from '../core/stores/app-info.store';
 import { IconComponent } from '../shared/ui/icon.component';
 import { AuthDialogsService } from './auth-dialogs.service';
@@ -29,7 +30,9 @@ import { AuthDialogsService } from './auth-dialogs.service';
         </ul>
         <div class="row actions">
           <button type="button" class="btn primary" (click)="dialogs.signIn()">Sign in</button>
-          <button type="button" class="btn" (click)="dialogs.register()">Create an account</button>
+          @if (registrationOpen()) {
+            <button type="button" class="btn" (click)="dialogs.register()">Create an account</button>
+          }
         </div>
       </section>
     </main>
@@ -49,4 +52,5 @@ import { AuthDialogsService } from './auth-dialogs.service';
 export class LandingComponent {
   protected readonly info = inject(AppInfoStore);
   protected readonly dialogs = inject(AuthDialogsService);
+  protected readonly registrationOpen = registrationOpen(false);
 }

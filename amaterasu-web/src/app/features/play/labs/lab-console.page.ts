@@ -32,7 +32,7 @@ import { LabLogsComponent } from './lab-logs.component';
 import { followFetched, trackerInLab, updateInLab } from './live-tracker';
 import { ServiceTerminalComponent } from './service-terminal.component';
 import {
-  allowedActions, bastionOf, changedAgo, hasContainers, hasVms, isRunningState, labActions, labTypeLabel, loginUser, pauseHelp, plainTypeLabel, serviceName, stopWarning, vmLook,
+  allowedActions, bastionOf, changedAgo, hasContainers, hasVms, isRunningState, labActions, labTypeLabel, loginUser, mayOpenConsole, pauseHelp, plainTypeLabel, serviceName, stopWarning, vmLook,
 } from './lab-view';
 
 type Tab = 'units' | 'terminal' | 'logs' | 'files' | 'activity';
@@ -105,6 +105,9 @@ export class LabConsolePage {
   protected readonly since = computed(() => (this.tracker() ? changedAgo(this.tracker()!) : ''));
   protected readonly services = computed(() => this.tracker()?.services ?? []);
   protected readonly vms = computed(() => this.tracker()?.vms ?? []);
+  /** Staff always; players unless the copy is shared and its environment keeps the consoles to staff. */
+  protected readonly consoles = computed(() =>
+    mayOpenConsole(this.tracker(), this.lab?.overview()?.environment?.canControl ?? this.session.canRun()));
   protected readonly bastion = computed(() => bastionOf(this.tracker()));
   /** The SSH block or VM login while the copy runs. */
   protected readonly showAccess = computed(() => isRunningState(this.state())

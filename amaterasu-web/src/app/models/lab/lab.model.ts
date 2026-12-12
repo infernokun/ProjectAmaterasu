@@ -23,6 +23,8 @@ export class Lab extends StoredObject {
   extendMinutes?: number | null;
   /** Extends per run, reset when a copy starts fresh. */
   maxExtensions?: number | null;
+  /** On a shared copy, players may open the VMs' consoles too; off keeps them to staff. */
+  sharedConsolesForPlayers?: boolean;
 
   constructor(serverResult?: any) {
     if (serverResult) {
@@ -42,6 +44,7 @@ export class Lab extends StoredObject {
       this.idlePauseMinutes = serverResult.idlePauseMinutes ?? null;
       this.extendMinutes = serverResult.extendMinutes ?? null;
       this.maxExtensions = serverResult.maxExtensions ?? null;
+      this.sharedConsolesForPlayers = serverResult.sharedConsolesForPlayers === true;
     }
   }
 }

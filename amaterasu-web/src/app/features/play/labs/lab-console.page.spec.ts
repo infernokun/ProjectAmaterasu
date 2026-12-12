@@ -104,6 +104,24 @@ describe('LabConsolePage VMs', () => {
       }
     });
 
+    it('offers no console on a shared copy unless the environment lets players open it', () => {
+      const shared = (open: boolean) => new LabTracker({ ...tracker([{ vmid: 106, name: 'target', status: 'running' }]), roomId: 'r1',
+        labStarted: { id: 'lab1', name: 'Pivot', labType: LabType.VIRTUAL_MACHINE, sharedConsolesForPlayers: open } });
+      const openButtons = () => Array.from(el().querySelectorAll('.btn')).filter(b => b.textContent?.includes('Open console'));
+      render(shared(false), undefined, false);
+      expect(openButtons().length).toBe(0);
+      expect(el().querySelector('.staff-console')!.textContent).toContain('their consoles are for staff');
+
+      TestBed.resetTestingModule();
+      render(shared(true), undefined, false);
+      expect(openButtons().length).toBe(1);
+      expect(el().querySelector('.staff-console')).toBeNull();
+
+      TestBed.resetTestingModule();
+      render(shared(false));
+      expect(openButtons().length).toBe(1);
+    });
+
     it('says a paused lab keeps progress', () => {
       state = LabStatus.PAUSED;
       render(tracker([{ ...bastion('10.0.0.42', false), status: 'stopped' }]), undefined, false);

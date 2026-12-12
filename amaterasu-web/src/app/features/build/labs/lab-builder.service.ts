@@ -23,6 +23,8 @@ export interface CatalogLab {
   copyLifetime?: CopyLifetimeLimits;
   /** Loaded into Security Onion while a lab using it runs or is paused; null for none. */
   securityOnionDataset?: string | null;
+  /** On a shared copy, players may open the VMs' consoles too; off keeps them to staff. */
+  sharedConsolesForPlayers?: boolean;
 }
 
 /** In minutes, except maxExtensions; null is off. */
@@ -46,6 +48,8 @@ export interface LabRequest {
   copyLifetime?: CopyLifetimeLimits;
   /** Left out keeps it; empty removes it. */
   securityOnionDataset?: string;
+  /** Left out keeps it. */
+  sharedConsolesForPlayers?: boolean;
 }
 
 export interface VmTemplate {
@@ -189,5 +193,6 @@ function toLab(raw: any): CatalogLab {
       maxExtensions: raw.maxExtensions ?? null,
     },
     securityOnionDataset: raw.securityOnionDataset ?? null,
+    sharedConsolesForPlayers: raw.sharedConsolesForPlayers === true,
   };
 }

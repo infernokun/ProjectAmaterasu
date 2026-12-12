@@ -7,12 +7,13 @@ import { WebsocketService } from '../../../services/websocket.service';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
 import { PlayApiService } from '../data/play-api.service';
-import { EnvironmentView, LabCard } from '../data/play.models';
+import { EnvironmentView, LabCard, RoomOverview } from '../data/play.models';
 import { LabsPage } from './labs.page';
 
 describe('LabsPage', () => {
   let fixture: ComponentFixture<LabsPage>;
   let api: jasmine.SpyObj<PlayApiService>;
+  let messages: Subject<unknown>;
 
   const env = (mode: 'SHARED' | 'PER_TEAM', canControl: boolean): EnvironmentView => ({
     labId: 'def', labName: 'Box', labType: 'VIRTUAL_MACHINE', mode, status: 'NOT_RUNNING', trackerId: null, tracker: null,
@@ -24,7 +25,8 @@ describe('LabsPage', () => {
   });
 
   async function render(cards: LabCard[], role = 'MEMBER') {
-    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['cards', 'environmentAction']);
+    api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['cards', 'environmentAction', 'labEnvironment', 'overview']);
+    messages = new Subject();
     api.cards.and.returnValue(of(cards));
     const auth = new FakeAuthService();
     auth.signIn({ id: 'u1' }, role);
@@ -35,7 +37,7 @@ describe('LabsPage', () => {
         { provide: PlayApiService, useValue: api },
         { provide: AuthService, useValue: auth },
         { provide: ConfirmService, useValue: { open: () => of('confirm') } },
-        { provide: WebsocketService, useValue: { getMessage: () => new Subject().asObservable() } },
+        { provide: WebsocketService, useValue: { getMessage: () => messages.asObservable() } },
         { provide: RoomsStore, useValue: { setCurrentRoom: jasmine.createSpy('setCurrentRoom') } },
       ],
     });
@@ -106,6 +108,76 @@ describe('LabsPage', () => {
     ([...el().querySelectorAll<HTMLButtonElement>('article[aria-label="Lab a"] .btn')].find(b => b.textContent!.includes('Start')))!.click();
     await fixture.whenStable();
     expect(api.environmentAction).toHaveBeenCalledWith('a', 'start', 'shared');
+  });
+
+  describe('live updates', () => {
+    const flush = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      fixture.detectChanges();
+    };
+    const activity = (roomId: string, userId?: string) => messages.next({ type: 'roomActivity', roomId, ...(userId ? { userId } : {}) });
+
+    beforeEach(() => jasmine.clock().install());
+    afterEach(() => jasmine.clock().uninstall());
+
+    it("reads the viewer's own numbers for the lab they answered in", async () => {
+      await render([card('a', 'PER_TEAM', false), card('b', 'PER_TEAM', false)]);
+      api.overview.and.returnValue(of({ me: { points: 300, solved: 1 }, playerCount: 4, environment: env('PER_TEAM', false) } as unknown as RoomOverview));
+      activity('a', 'u1');
+      await flush();
+      expect(api.overview).toHaveBeenCalledOnceWith('a');
+      expect(api.cards).toHaveBeenCalledTimes(1);
+      expect(el().querySelector('article[aria-label="Lab a"]')!.textContent).toContain('1 of 2 solved');
+      expect(el().querySelector('article[aria-label="Lab a"]')!.textContent).toContain('4 players');
+    });
+
+    it("reads a lab's environment when the lab itself changes", async () => {
+      await render([card('a', 'SHARED', false)]);
+      api.labEnvironment.and.returnValue(of({ ...env('SHARED', false), status: 'RUNNING', labState: 'RUNNING' } as EnvironmentView));
+      activity('a');
+      await flush();
+      expect(api.labEnvironment).toHaveBeenCalledOnceWith('a');
+      expect(api.overview).not.toHaveBeenCalled();
+    });
+
+    it("leaves others' answers to one slow reload of the list", async () => {
+      await render([card('a', 'PER_TEAM', false), card('b', 'PER_TEAM', false)]);
+      for (let i = 0; i < 50; i++) activity(i % 2 ? 'a' : 'b', `p${i}`);
+      await flush();
+      expect(api.labEnvironment).not.toHaveBeenCalled();
+      expect(api.overview).not.toHaveBeenCalled();
+      expect(api.cards).toHaveBeenCalledTimes(1);
+      jasmine.clock().tick(29_000);
+      await flush();
+      expect(api.cards).toHaveBeenCalledTimes(1);
+      jasmine.clock().tick(12_000);
+      await flush();
+      expect(api.cards).toHaveBeenCalledTimes(2);
+      jasmine.clock().tick(60_000);
+      await flush();
+      expect(api.cards).toHaveBeenCalledTimes(2);
+    });
+
+    it('waits for a hidden page to be shown before reading the list again', async () => {
+      await render([card('a', 'PER_TEAM', false)]);
+      const visibility = spyOnProperty(document, 'visibilityState').and.returnValue('hidden');
+      activity('a', 'p2');
+      jasmine.clock().tick(41_000);
+      await flush();
+      expect(api.cards).toHaveBeenCalledTimes(1);
+      visibility.and.returnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      jasmine.clock().tick(41_000);
+      await flush();
+      expect(api.cards).toHaveBeenCalledTimes(2);
+    });
+
+    it('reads the whole list again after the socket reconnects', async () => {
+      await render([card('a', 'PER_TEAM', false)]);
+      messages.next({ type: 'resync' });
+      await flush();
+      expect(api.cards).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('categories', () => {
