@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { Subject, of } from 'rxjs';
 import { RoomsStore } from '../../../core/stores/rooms.store';
@@ -11,6 +11,7 @@ import { RoomLive } from '../../play/data/play.models';
 import { LabManageApi } from '../../play/labs/manage/lab-manage-api.service';
 import { LabControls } from '../../play/labs/manage/lab-manage.models';
 import { ConfirmService } from '../../../shared/services/confirm.service';
+import { ToastService } from '../../../shared/services/toast.service';
 import { LivePage } from './live.page';
 
 const live = (roomId: string, roomName: string): RoomLive => ({
@@ -26,7 +27,14 @@ describe('LivePage room picker', () => {
   let api: jasmine.SpyObj<PlayApiService>;
   let rooms: jasmine.SpyObj<RoomService>;
   let socket: Subject<unknown>;
+  let toast: jasmine.SpyObj<ToastService>;
+  let fixture: ComponentFixture<LivePage> | undefined;
   const auth = new FakeAuthService();
+
+  afterEach(() => {
+    fixture?.destroy();
+    fixture = undefined;
+  });
 
   function create(facilitated: { id: string; name: string }[], currentRoom?: { id: string }) {
     api = jasmine.createSpyObj<PlayApiService>('PlayApiService', ['live', 'allTrackers', 'teams', 'labEnvironment', 'environmentAction',
@@ -38,6 +46,7 @@ describe('LivePage room picker', () => {
     socket = new Subject();
     rooms = jasmine.createSpyObj<RoomService>('RoomService', ['getFacilitatedRooms']);
     rooms.getFacilitatedRooms.and.returnValue(of({ code: 200, message: '', data: facilitated } as any));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'show', 'info', 'error']);
     TestBed.configureTestingModule({
       imports: [LivePage],
       providers: [
@@ -48,9 +57,11 @@ describe('LivePage room picker', () => {
         { provide: RoomsStore, useValue: { load: () => undefined, currentRoom: () => currentRoom, rooms: () => [] } },
         { provide: WebsocketService, useValue: { getMessage: () => socket.asObservable() } },
         { provide: LabManageApi, useValue: { controls: () => of(controls) } },
+        // A real toast keeps whenStable() waiting on its dismiss timer for seconds
+        { provide: ToastService, useValue: toast },
       ],
     });
-    const fixture = TestBed.createComponent(LivePage);
+    fixture = TestBed.createComponent(LivePage);
     return fixture;
   }
 
@@ -117,6 +128,7 @@ describe('LivePage room picker', () => {
     await fixture.whenStable();
     expect(confirm.open).toHaveBeenCalledWith(jasmine.objectContaining({ title: 'Rebuild Red?' }));
     expect(api.environmentAction).toHaveBeenCalledWith('r1', 'rebuild', 'team:red');
+    expect(toast.success).toHaveBeenCalledWith('Red: Copy rebuilt');
   });
 
   it('shows the lab run controls with the copies, and pauses the lab', async () => {
@@ -135,6 +147,7 @@ describe('LivePage room picker', () => {
     [...el.querySelectorAll<HTMLButtonElement>('app-lab-run button')].find(b => b.textContent!.trim() === 'Pause lab')!.click();
     await fixture.whenStable();
     expect(api.pauseLab).toHaveBeenCalledWith('r1');
+    expect(toast.success).toHaveBeenCalledWith('Lab paused');
   });
 
   it("re-reads the copies on this lab's changes through a burst, and ignores other labs", async () => {

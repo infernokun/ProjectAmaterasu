@@ -29,5 +29,7 @@ module.exports = function (config) {
       },
     },
     restartOnFileChange: true,
+    // A loaded CI runner can go quiet for longer than the 30 s default between results
+    browserNoActivityTimeout: 120000,
   });
 };
