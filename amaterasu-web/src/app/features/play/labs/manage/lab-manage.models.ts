@@ -162,7 +162,7 @@ export interface TeamRow {
   teamId: string;
   name: string;
   members: string[];
-  /** Members' points plus awards to the team as a whole. */
+  /** Points scored for the team plus awards to the team as a whole. */
   points: number;
   awardPoints: number;
   solves: number;

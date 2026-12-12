@@ -1,6 +1,8 @@
 package com.infernokun.amaterasu.models.entities.ctf;
 
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.entities.StoredObject;
+import com.infernokun.amaterasu.models.enums.TeamMode;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -33,4 +35,22 @@ public class CTFEntityHintUsage extends StoredObject {
 
     @Column(name = "usage_order")
     private Integer usageOrder; // 1st hint used, 2nd hint used, etc.
+
+    /** The team its cost counted for, and the lab's team mode then: see {@link com.infernokun.amaterasu.models.TeamStamp}. */
+    @Column(name = "team_id")
+    private String teamId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "team_mode")
+    private TeamMode teamMode;
+
+    public TeamStamp teamStamp() {
+        return new TeamStamp(teamId, teamMode);
+    }
+
+    public void stamp(TeamStamp stamp) {
+        TeamStamp known = TeamStamp.orUnknown(stamp);
+        this.teamId = known.teamId();
+        this.teamMode = known.mode();
+    }
 }

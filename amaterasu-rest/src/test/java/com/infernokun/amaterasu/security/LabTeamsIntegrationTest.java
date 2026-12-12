@@ -365,4 +365,138 @@ class LabTeamsIntegrationTest extends IntegrationSupport {
         assertThat(teamRepository.findById(team)).isEmpty();
         assertThat(memberRepository.findByRoomId(room.getId())).isEmpty();
     }
+
+    private JsonNode standings(Room room, String token) throws Exception {
+        return data(call(get("/api/room/" + room.getId() + "/standings"), token).andExpect(status().isOk()).andReturn());
+    }
+
+    private void moveTo(Room room, String teamId, User user, String token) throws Exception {
+        send(post("/api/room/" + room.getId() + "/teams/" + teamId + "/members"), Map.of("userIds", List.of(user.getId())), token)
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void movedPlayersLeaveWhatTheyScoredWithTheirOldTeam() throws Exception {
+        Room room = lab(TeamMode.LAB, TeamCredit.SHARED_SOLVES, null);
+        CTFEntity first = question(room, "First", "one");
+        CTFEntity second = question(room, "Second", "two");
+        User ana = user(Role.MEMBER, null);
+        User ben = user(Role.MEMBER, null);
+        User cal = user(Role.MEMBER, null);
+        String admin = admin();
+        String red = labTeam(room, "Red", admin, ana, ben);
+        String blue = labTeam(room, "Blue", admin, cal);
+
+        answer(room, first, "one", token(ana));
+        applicationEvents.clear();
+        moveTo(room, blue, ana, admin);
+        assertThat(applicationEvents.stream(com.infernokun.amaterasu.websocket.RoomActivityEvent.class)
+                .filter(event -> room.getId().equals(event.roomId()))).isNotEmpty();
+        answer(room, second, "two", token(ana));
+        // Red still has First from Ana; Blue does not, so Cal can solve it for Blue
+        send(post("/api/answer"), Map.of("roomId", room.getId(), "questionId", first.getId(), "flag", "one"), token(ben))
+                .andExpect(status().isBadRequest());
+        answer(room, first, "one", token(cal));
+
+        JsonNode standings = standings(room, admin);
+        JsonNode redRow = find(standings.get("teams"), "teamId", red);
+        JsonNode blueRow = find(standings.get("teams"), "teamId", blue);
+        assertThat(redRow.get("points").asInt()).isEqualTo(100);
+        assertThat(redRow.get("solves").asInt()).isEqualTo(1);
+        assertThat(redRow.get("teamSize").asInt()).isEqualTo(1);
+        assertThat(redRow.get("history").get(redRow.get("history").size() - 1).get("total").asInt()).isEqualTo(100);
+        assertThat(blueRow.get("points").asInt()).isEqualTo(200);
+        assertThat(blueRow.get("solves").asInt()).isEqualTo(2);
+        assertThat(blueRow.get("history").get(blueRow.get("history").size() - 1).get("total").asInt()).isEqualTo(200);
+        // Ana's own total has both solves; the teams add up to the players' points, nothing counted twice
+        JsonNode anaRow = find(standings.get("players"), "userId", ana.getId());
+        assertThat(anaRow.get("points").asInt()).isEqualTo(200);
+        assertThat(anaRow.get("teamId").asText()).isEqualTo(blue);
+        assertThat(redRow.get("points").asInt() + blueRow.get("points").asInt()).isEqualTo(300);
+
+        // Ben sees First solved for Red by Ana, though she is on Blue now
+        JsonNode firstForBen = find(overview(room, token(ben)).get("challenges"), "id", first.getId());
+        assertThat(firstForBen.get("solvedByTeammates")).extracting(JsonNode::asText).containsExactly(ana.getUsername());
+        JsonNode solves = data(call(get("/api/room/" + room.getId() + "/challenges/" + first.getId() + "/solves"), admin)
+                .andExpect(status().isOk()).andReturn());
+        assertThat(find(solves, "username", ana.getUsername()).get("teamName").asText()).isEqualTo("Red");
+
+        JsonNode manage = data(call(get("/api/room/" + room.getId() + "/manage/players"), admin).andExpect(status().isOk()).andReturn());
+        assertThat(find(manage.get("teams"), "teamId", red).get("points").asInt()).isEqualTo(100);
+        assertThat(find(manage.get("teams"), "teamId", blue).get("points").asInt()).isEqualTo(200);
+
+        // Resetting Ana takes back each team's share only
+        send(post("/api/room/" + room.getId() + "/manage/reset"),
+                Map.of("userId", ana.getId(), "reason", "Start over", "confirm", true), admin).andExpect(status().isOk());
+        standings = standings(room, admin);
+        assertThat(find(standings.get("teams"), "teamId", red).get("points").asInt()).isZero();
+        assertThat(find(standings.get("teams"), "teamId", blue).get("points").asInt()).isEqualTo(100);
+        assertThat(find(standings.get("players"), "userId", ana.getId()).get("points").asInt()).isZero();
+
+        send(post("/api/room/" + room.getId() + "/manage/reset-all"), Map.of("reason", "New round", "confirm", true), admin)
+                .andExpect(status().isOk());
+        standings = standings(room, admin);
+        assertThat(standings.get("teams")).allMatch(row -> row.get("points").asInt() == 0);
+    }
+
+    @Test
+    void aDeletedTeamDropsOffTheBoardWithWhatItScored() throws Exception {
+        Room room = lab(TeamMode.LAB, TeamCredit.SEE_TEAMMATES, null);
+        CTFEntity first = question(room, "First", "one");
+        User ana = user(Role.MEMBER, null);
+        String admin = admin();
+        String red = labTeam(room, "Red", admin, ana);
+        answer(room, first, "one", token(ana));
+
+        send(delete("/api/room/" + room.getId() + "/teams/" + red), null, admin).andExpect(status().isOk());
+
+        JsonNode standings = standings(room, admin);
+        assertThat(find(standings.get("teams"), "teamId", red)).isNull();
+        assertThat(find(standings.get("players"), "userId", ana.getId()).get("points").asInt()).isEqualTo(100);
+        call(get("/api/room/" + room.getId() + "/live"), admin).andExpect(status().isOk());
+        call(get("/api/room/" + room.getId() + "/manage/players"), admin).andExpect(status().isOk());
+        call(get("/api/room/" + room.getId() + "/manage/activity"), admin).andExpect(status().isOk());
+    }
+
+    @Test
+    void scoresFromBeforeStampsStayWithTheTeamTheyCountedFor() throws Exception {
+        Room room = lab(TeamMode.LAB, TeamCredit.SEE_TEAMMATES, null);
+        User ana = user(Role.MEMBER, null);
+        String admin = admin();
+        String red = labTeam(room, "Red", admin, ana);
+        String blue = labTeam(room, "Blue", admin);
+        com.infernokun.amaterasu.models.entities.ctf.RoomUser seat = join(ana, room);
+        seat.setPoints(150);
+        seat.setPointsHistory(new ArrayList<>(List.of(
+                new com.infernokun.amaterasu.models.PointsHistoryEntry(java.time.LocalDateTime.now().minusMinutes(5), 150, 150, "solve"))));
+        roomUserRepository.save(seat);
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> migrations.teamsOnExistingScores());
+        com.infernokun.amaterasu.models.PointsHistoryEntry entry = roomUserRepository.findById(seat.getId()).orElseThrow()
+                .getPointsHistory().getFirst();
+        assertThat(entry.getTeamId()).isEqualTo(red);
+        assertThat(entry.getTeamMode()).isEqualTo(TeamMode.LAB);
+
+        moveTo(room, blue, ana, admin);
+        JsonNode standings = standings(room, admin);
+        assertThat(find(standings.get("teams"), "teamId", red).get("points").asInt()).isEqualTo(150);
+        assertThat(find(standings.get("teams"), "teamId", blue).get("points").asInt()).isZero();
+    }
+
+    @Test
+    void switchingTheTeamModeRegroupsScoresByTheNewTeams() throws Exception {
+        Team site = team();
+        User ana = user(Role.MEMBER, site);
+        Room room = lab(TeamMode.SITE, TeamCredit.SEE_TEAMMATES, null);
+        CTFEntity first = question(room, "First", "one");
+        String admin = admin();
+        answer(room, first, "one", token(ana));
+        assertThat(find(standings(room, admin).get("teams"), "teamId", site.getId()).get("points").asInt()).isEqualTo(100);
+
+        send(put("/api/room/" + room.getId() + "/teams/mode"), Map.of("teamMode", "LAB"), admin).andExpect(status().isOk());
+        String red = labTeam(room, "Red", admin, ana);
+        JsonNode standings = standings(room, admin);
+        assertThat(find(standings.get("teams"), "teamId", site.getId())).isNull();
+        assertThat(find(standings.get("teams"), "teamId", red).get("points").asInt()).isEqualTo(100);
+    }
 }

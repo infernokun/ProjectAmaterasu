@@ -1,10 +1,12 @@
 package com.infernokun.amaterasu.components;
 
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.User;
 import com.infernokun.amaterasu.models.entities.ctf.LabTeamMember;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.LabTracker;
+import com.infernokun.amaterasu.models.enums.TeamMode;
 import com.infernokun.amaterasu.repositories.TeamRepository;
 import com.infernokun.amaterasu.repositories.UserRepository;
 import com.infernokun.amaterasu.repositories.ctf.LabTeamMemberRepository;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * Which team a user plays on in a lab. Everything team-related in a lab goes through
@@ -44,6 +47,43 @@ public class TeamResolver {
             case LAB -> user.getId() == null ? null : memberRepository.findByRoomIdAndUserId(room.getId(), user.getId())
                     .map(LabTeamMember::getTeam).orElse(null);
         };
+    }
+
+    /** What to stamp on a score the user makes in the lab now: their team, and the lab's team mode. */
+    public TeamStamp stamp(Room room, User user) {
+        Team team = teamOf(room, user);
+        return new TeamStamp(team != null ? team.getId() : null, room == null ? null : room.effectiveTeamMode());
+    }
+
+    /** Which team each score in the lab counts for, as the lab is set up now. */
+    public Credits credits(Room room) {
+        return new Credits(room.effectiveTeamMode(), teamsByUser(room),
+                teamsIn(room).stream().collect(Collectors.toMap(Team::getId, team -> team, (a, b) -> a)));
+    }
+
+    /**
+     * A score counts for the team stamped on it when it was made, so moving a player leaves what they scored with
+     * their old team. A team since deleted has nothing on the boards. Scores stamped under another team mode, or
+     * never stamped, count for the player's team now: switching the mode regroups everything.
+     */
+    public record Credits(TeamMode mode, Map<String, Team> current, Map<String, Team> playing) {
+        public Team teamOf(String userId, TeamStamp stamp) {
+            if (stamp == null || stamp.mode() == null || stamp.mode() != mode) {
+                return current(userId);
+            }
+            return stamp.teamId() == null ? null : playing.get(stamp.teamId());
+        }
+
+        /** The user's team in the lab now. */
+        public Team current(String userId) {
+            return userId == null ? null : current.get(userId);
+        }
+
+        /** Whether the score counts for {@code team}. */
+        public boolean countsFor(Team team, String userId, TeamStamp stamp) {
+            Team credited = teamOf(userId, stamp);
+            return team != null && credited != null && credited.getId().equals(team.getId());
+        }
     }
 
     /** Every user's team in the lab, by user id. Users without one are left out. */

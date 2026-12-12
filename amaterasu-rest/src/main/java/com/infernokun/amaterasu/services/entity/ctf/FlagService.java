@@ -2,6 +2,7 @@ package com.infernokun.amaterasu.services.entity.ctf;
 
 import com.infernokun.amaterasu.components.CurrentUser;
 import com.infernokun.amaterasu.components.TeamResolver;
+import com.infernokun.amaterasu.models.TeamStamp;
 import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.ctf.dto.*;
 import com.infernokun.amaterasu.models.entities.User;
@@ -265,9 +266,12 @@ public class FlagService {
         boolean scored = correct && !ctfEntityAnswer.getCorrect();
         if (scored) { // First correct attempt
             requireNoTeammateSolve(room, ctfEntity, roomUser, user);
+            // The solve stays with the team the player is on now, even if they move later
+            TeamStamp stamp = teamResolver.stamp(room, user);
             Integer newPoints = roomUser.getPoints() + ctfEntity.getPoints();
-            roomUser.updatePoints(newPoints, "answered correctly");
+            roomUser.updatePoints(newPoints, "answered correctly", stamp);
             ctfEntityAnswer.setScore(ctfEntity.getPoints());
+            ctfEntityAnswer.stamp(stamp);
             roomUser = roomUserService.save(roomUser);
             Team team = teamResolver.teamOf(room, user);
             auditService.record("FLAG_SOLVED", "CHALLENGE", ctfEntity.getId(), ctfEntity.getQuestion(), team != null ? team.getId() : null, ctfEntity.getPoints() + " pts in " + room.getName());

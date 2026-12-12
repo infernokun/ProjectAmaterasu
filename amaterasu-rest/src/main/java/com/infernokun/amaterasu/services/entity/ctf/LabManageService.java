@@ -95,6 +95,7 @@ public class LabManageService {
         final List<RoomUser> players;
         final List<CTFEntityAnswer> answers;
         final Map<String, Team> teams;
+        final TeamResolver.Credits credits;
         final Map<String, LabManage.NearMissView> nearMisses = new HashMap<>();
 
         Snapshot(Room room) {
@@ -106,11 +107,17 @@ public class LabManageService {
             this.answers = answerRepository.findByRoomUserRoomId(room.getId()).stream()
                     .filter(answer -> answer.getCtfEntity() != null && answer.getRoomUser() != null && answer.getRoomUser().getUser() != null)
                     .toList();
-            this.teams = teamResolver.teamsByUser(room);
+            this.credits = teamResolver.credits(room);
+            this.teams = credits.current();
         }
 
         Team teamOf(User user) {
             return user == null ? null : teams.get(user.getId());
+        }
+
+        /** The team a score counted for: see {@link TeamResolver.Credits}. */
+        Team creditedTo(User user, com.infernokun.amaterasu.models.TeamStamp stamp) {
+            return user == null ? null : credits.teamOf(user.getId(), stamp);
         }
 
         LabManage.NearMissView nearMiss(Attempt attempt) {
@@ -260,22 +267,49 @@ public class LabManageService {
 
         Map<String, List<TeamPointsAward>> awards = teamAwards.findByRoomIdOrderByAwardedAtAsc(room.getId()).stream()
                 .collect(Collectors.groupingBy(TeamPointsAward::getTeamId));
+        // Points, solves and hints count for the team the player was on when they made them; attempts follow members now
+        Set<String> playingSeats = lab.players.stream().map(RoomUser::getId).collect(Collectors.toSet());
+        Map<String, Integer> scored = new HashMap<>();
+        for (RoomUser seat : lab.players) {
+            for (PointsHistoryEntry entry : orEmpty(seat.getPointsHistory())) {
+                Team team = lab.creditedTo(seat.getUser(), entry.teamStamp());
+                if (team != null) {
+                    scored.merge(team.getId(), value(entry.getPointsChange()), Integer::sum);
+                }
+            }
+        }
+        Map<String, Set<String>> solvedBy = new HashMap<>();
+        Map<String, Integer> hintsBy = new HashMap<>();
+        for (CTFEntityAnswer answer : lab.answers) {
+            if (!playingSeats.contains(answer.getRoomUser().getId())) {
+                continue;
+            }
+            User user = answer.getRoomUser().getUser();
+            Team solver = Boolean.TRUE.equals(answer.getCorrect()) ? lab.creditedTo(user, answer.teamStamp()) : null;
+            if (solver != null) {
+                solvedBy.computeIfAbsent(solver.getId(), key -> new HashSet<>()).add(answer.getCtfEntity().getId());
+            }
+            for (CTFEntityHintUsage usage : orEmpty(answer.getHintUsages())) {
+                Team payer = lab.creditedTo(user, usage.teamStamp());
+                if (payer != null) {
+                    hintsBy.merge(payer.getId(), 1, Integer::sum);
+                }
+            }
+        }
         List<LabManage.TeamRow> teams = new ArrayList<>();
         for (Team team : teamResolver.teamsIn(room)) {
             List<LabManage.PlayerRow> members = playing.stream().filter(row -> team.getId().equals(row.teamId())).toList();
             int awardPoints = awards.getOrDefault(team.getId(), List.of()).stream().mapToInt(award -> value(award.getPoints())).sum();
-            Set<String> memberIds = members.stream().map(LabManage.PlayerRow::userId).collect(Collectors.toSet());
-            int solved = (int) lab.answers.stream()
-                    .filter(answer -> Boolean.TRUE.equals(answer.getCorrect()) && memberIds.contains(answer.getRoomUser().getUser().getId()))
-                    .map(answer -> answer.getCtfEntity().getId()).distinct().count();
-            if (members.isEmpty() && awardPoints == 0) {
+            int points = scored.getOrDefault(team.getId(), 0);
+            int solved = solvedBy.getOrDefault(team.getId(), Set.of()).size();
+            if (members.isEmpty() && awardPoints == 0 && points == 0 && solved == 0) {
                 continue;
             }
             teams.add(new LabManage.TeamRow(team.getId(), team.getName(),
                     members.stream().map(LabManage.PlayerRow::username).toList(),
-                    members.stream().mapToInt(LabManage.PlayerRow::points).sum() + awardPoints, awardPoints, solved,
+                    points + awardPoints, awardPoints, solved,
                     members.stream().mapToInt(LabManage.PlayerRow::attempts).sum(),
-                    members.stream().mapToInt(LabManage.PlayerRow::hintsUsed).sum()));
+                    hintsBy.getOrDefault(team.getId(), 0)));
         }
         teams.sort(Comparator.comparingInt(LabManage.TeamRow::points).reversed().thenComparing(LabManage.TeamRow::name,
                 Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)));
@@ -299,9 +333,11 @@ public class LabManageService {
                 teammate = lab.answers.stream()
                         .filter(other -> other.getCtfEntity().getId().equals(question.getId()) && Boolean.TRUE.equals(other.getCorrect())
                                 && !other.getRoomUser().getId().equals(player.getId()))
-                        .map(other -> other.getRoomUser().getUser())
-                        .filter(user -> lab.teamOf(user) != null && lab.teamOf(user).getId().equals(team.getId()))
-                        .map(User::getUsername).findFirst().orElse(null);
+                        .filter(other -> {
+                            Team credited = lab.creditedTo(other.getRoomUser().getUser(), other.teamStamp());
+                            return credited != null && credited.getId().equals(team.getId());
+                        })
+                        .map(other -> other.getRoomUser().getUser().getUsername()).findFirst().orElse(null);
             }
             List<CTFEntityHintUsage> hints = answer == null ? List.of() : orEmpty(answer.getHintUsages());
             boolean solved = answer != null && Boolean.TRUE.equals(answer.getCorrect());
@@ -418,21 +454,23 @@ public class LabManageService {
                     case RESET -> "reset " + player.getUser().getUsername() + "'s progress";
                     default -> "awarded " + player.getUser().getUsername();
                 };
-                items.add(new ActivityItem(kind, toInstant(entry.getTimestamp()), entry.getAwardedBy(), teamName, text,
-                        entry.getReason(), value(entry.getPointsChange())));
+                Team credited = lab.creditedTo(player.getUser(), entry.teamStamp());
+                items.add(new ActivityItem(kind, toInstant(entry.getTimestamp()), entry.getAwardedBy(),
+                        credited != null ? credited.getName() : null, text, entry.getReason(), value(entry.getPointsChange())));
             }
         }
         for (CTFEntityAnswer answer : lab.answers) {
             User user = answer.getRoomUser().getUser();
-            Team team = lab.teamOf(user);
-            String teamName = team != null ? team.getName() : null;
             CTFEntity question = answer.getCtfEntity();
             if (Boolean.TRUE.equals(answer.getCorrect()) && answer.getSolvedAt() != null && answer.getCreditedBy() == null) {
-                items.add(new ActivityItem(ActivityKind.SOLVE, toInstant(answer.getSolvedAt()), user.getUsername(), teamName,
-                        "solved " + question.getQuestion(), null, value(answer.getScore())));
+                Team solver = lab.creditedTo(user, answer.teamStamp());
+                items.add(new ActivityItem(ActivityKind.SOLVE, toInstant(answer.getSolvedAt()), user.getUsername(),
+                        solver != null ? solver.getName() : null, "solved " + question.getQuestion(), null, value(answer.getScore())));
             }
             for (CTFEntityHintUsage usage : orEmpty(answer.getHintUsages())) {
-                items.add(new ActivityItem(ActivityKind.HINT, toInstant(usage.getUsedAt()), user.getUsername(), teamName,
+                Team payer = lab.creditedTo(user, usage.teamStamp());
+                items.add(new ActivityItem(ActivityKind.HINT, toInstant(usage.getUsedAt()), user.getUsername(),
+                        payer != null ? payer.getName() : null,
                         "unlocked hint " + value(usage.getUsageOrder()) + " on " + question.getQuestion(), null,
                         -value(usage.getPointsDeducted())));
             }

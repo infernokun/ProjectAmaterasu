@@ -318,7 +318,7 @@ class FlagServiceTest {
         // Nobody had solved it when the answer was checked; a teammate had by the time it held the team's lock
         when(ctfAnswerService.solvedByTeammate(roomUser, challenge)).thenReturn(Optional.empty())
                 .thenReturn(Optional.of(new com.infernokun.amaterasu.models.entities.ctf.dto.play.AnswerFacts(
-                        "a2", "ru2", "user2", "ana", "q1", true, LocalDateTime.now(), 1, 50, null, List.of())));
+                        "a2", "ru2", "user2", "ana", "q1", true, LocalDateTime.now(), 1, 50, null, List.of(), null, null)));
 
         assertThatThrownBy(() -> flagService.submit("user1", request("right")))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("ana already solved this");

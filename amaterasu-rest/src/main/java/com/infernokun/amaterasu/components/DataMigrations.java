@@ -1,6 +1,10 @@
 package com.infernokun.amaterasu.components;
 
+import com.infernokun.amaterasu.models.PointsHistoryEntry;
+import com.infernokun.amaterasu.models.TeamStamp;
+import com.infernokun.amaterasu.models.entities.Team;
 import com.infernokun.amaterasu.models.entities.ctf.CTFEntity;
+import com.infernokun.amaterasu.models.entities.ctf.RoomUser;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.entities.lab.Lab;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
@@ -85,7 +89,51 @@ public class DataMigrations implements ApplicationRunner {
             runStateForExistingLabs();
             targetsForWaitingPlayers();
             sessionsForRunningLabs();
+            teamsOnExistingScores();
         });
+    }
+
+    /**
+     * Scores from before each one carried the team it counted for: points history, solves and hints count for the
+     * team the player is on now, as the boards counted them until then.
+     */
+    public void teamsOnExistingScores() {
+        int seats = 0;
+        int answers = 0;
+        for (Room room : roomRepository.findAll()) {
+            Map<String, Team> teams = teamResolver.teamsByUser(room);
+            for (RoomUser seat : roomUserRepository.findByRoomId(room.getId())) {
+                Team team = seat.getUser() != null ? teams.get(seat.getUser().getId()) : null;
+                TeamStamp stamp = new TeamStamp(team != null ? team.getId() : null, room.effectiveTeamMode());
+                List<PointsHistoryEntry> history = seat.getPointsHistory();
+                if (history != null && history.stream().anyMatch(entry -> entry != null && entry.getTeamMode() == null)) {
+                    List<PointsHistoryEntry> stamped = new ArrayList<>();
+                    for (PointsHistoryEntry entry : history) {
+                        if (entry != null && entry.getTeamMode() == null) {
+                            entry = new PointsHistoryEntry(entry.getTimestamp(), entry.getTotalPoints(), entry.getPointsChange(),
+                                    entry.getReason(), entry.getAwardedBy(), entry.getKind()).stamped(stamp);
+                        }
+                        stamped.add(entry);
+                    }
+                    seat.setPointsHistory(stamped);
+                    roomUserRepository.save(seat);
+                    seats++;
+                }
+                // Bulk updates, so the answers' last attempt times stay as they were
+                answers += entityManager.createQuery("UPDATE CTFEntityAnswer a SET a.teamId = :team, a.teamMode = :mode"
+                                + " WHERE a.roomUser.id = :seat AND a.correct = true AND a.teamMode IS NULL")
+                        .setParameter("team", stamp.teamId()).setParameter("mode", stamp.mode()).setParameter("seat", seat.getId())
+                        .executeUpdate();
+                entityManager.createQuery("UPDATE CTFEntityHintUsage h SET h.teamId = :team, h.teamMode = :mode"
+                                + " WHERE h.teamMode IS NULL AND h.ctfEntityAnswer.id IN"
+                                + " (SELECT a.id FROM CTFEntityAnswer a WHERE a.roomUser.id = :seat)")
+                        .setParameter("team", stamp.teamId()).setParameter("mode", stamp.mode()).setParameter("seat", seat.getId())
+                        .executeUpdate();
+            }
+        }
+        if (seats > 0 || answers > 0) {
+            log.info("Stamped the current team on the scores of {} players and {} solves", seats, answers);
+        }
     }
 
     /** Labs from before drafts existed were already visible to teams, so they stay published. */
