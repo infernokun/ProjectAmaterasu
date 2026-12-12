@@ -440,6 +440,28 @@ class LabTeamsIntegrationTest extends IntegrationSupport {
     }
 
     @Test
+    void pointsScoredOnNoTeamCountForThePlayersTeamNow() throws Exception {
+        Room room = lab(TeamMode.LAB, TeamCredit.SEE_TEAMMATES, null);
+        CTFEntity first = question(room, "First", "one");
+        CTFEntity second = question(room, "Second", "two");
+        User ana = user(Role.MEMBER, null);
+        String admin = admin();
+        answer(room, first, "one", token(ana));
+        String red = labTeam(room, "Red", admin, ana);
+        String blue = labTeam(room, "Blue", admin);
+        assertThat(find(standings(room, admin).get("teams"), "teamId", red).get("points").asInt()).isEqualTo(100);
+
+        // Second, scored for Red, stays there; First was scored on no team and goes with Ana
+        answer(room, second, "two", token(ana));
+        moveTo(room, blue, ana, admin);
+        JsonNode standings = standings(room, admin);
+        assertThat(find(standings.get("teams"), "teamId", red).get("points").asInt()).isEqualTo(100);
+        assertThat(find(standings.get("teams"), "teamId", red).get("solves").asInt()).isEqualTo(1);
+        assertThat(find(standings.get("teams"), "teamId", blue).get("points").asInt()).isEqualTo(100);
+        assertThat(find(standings.get("players"), "userId", ana.getId()).get("points").asInt()).isEqualTo(200);
+    }
+
+    @Test
     void aDeletedTeamDropsOffTheBoardWithWhatItScored() throws Exception {
         Room room = lab(TeamMode.LAB, TeamCredit.SEE_TEAMMATES, null);
         CTFEntity first = question(room, "First", "one");
