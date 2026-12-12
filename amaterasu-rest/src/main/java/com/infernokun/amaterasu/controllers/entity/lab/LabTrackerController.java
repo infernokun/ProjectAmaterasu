@@ -139,12 +139,13 @@ public class LabTrackerController extends BaseController {
 
     /**
      * How to log in to a copy: the bastion's SSH address and port, and a username and password. {@code personal} is
-     * true when they are the caller's own login on the copy rather than its shared one.
+     * true when they are the caller's own login on the copy rather than its shared one; {@code waiting} names the
+     * machines still starting that do not have it yet.
      */
     public record LabAccess(String username, String password, String address, Integer port, String labSubnet,
-                            String bastion, boolean personal) {
+                            String bastion, boolean personal, String waiting) {
         LabAccess(String username, String password, String address, Integer port, String labSubnet, String bastion) {
-            this(username, password, address, port, labSubnet, bastion, false);
+            this(username, password, address, port, labSubnet, bastion, false, null);
         }
     }
 
@@ -169,8 +170,8 @@ public class LabTrackerController extends BaseController {
         String name = docker != null ? docker.name() : bastion != null ? bastion.getName() : null;
         if (!currentUser.canControl(labTracker) && labAccountService.appliesTo(labTracker)) {
             LabAccountService.Login login = labAccountService.ensure(labTracker, currentUser.user());
-            return createSuccessResponse(new LabAccess(login.username(), login.password(), address, port, subnet, name, true),
-                    "Your lab login");
+            return createSuccessResponse(new LabAccess(login.username(), login.password(), address, port, subnet, name, true,
+                    login.waiting()), login.waiting() != null ? login.waiting() : "Your lab login");
         }
         String password = labTracker.getAccessPassword() != null ? aesUtil.decrypt(labTracker.getAccessPassword()) : null;
         if (docker != null) {

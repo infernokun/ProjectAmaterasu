@@ -91,7 +91,14 @@ class TeamCopiesIntegrationTest extends IntegrationSupport {
             return tracker.getVms() != null && !tracker.getVms().isEmpty();
         });
         when(vmAccounts.running(any())).thenReturn(true);
+        when(vmAccounts.anyRunning(any())).thenReturn(true);
         when(vmAccounts.maxNameLength(any())).thenReturn(20);
+        // Every VM is up: the same as apply, on all of them
+        doAnswer(call -> {
+            vmAccounts.apply(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3),
+                    call.getArgument(4));
+            return true;
+        }).when(vmAccounts).applyReady(any(), any(), anyString(), nullable(String.class), nullable(String.class));
         doAnswer(call -> {
             CopyAccounts.Action action = call.getArgument(1);
             String username = call.getArgument(2);

@@ -54,14 +54,21 @@ public class ProxmoxCopyAccounts implements CopyAccounts {
     /** The copy runs and every VM that takes logins has a guest agent that answered. */
     @Override
     public boolean running(LabTracker tracker) {
-        return CopyLifetimes.running(tracker) && PlayerLogins.accountVms(tracker).stream()
-                .allMatch(vm -> "running".equals(vm.getStatus()) && Boolean.TRUE.equals(vm.getReady()));
+        return CopyLifetimes.running(tracker) && PlayerLogins.accountVms(tracker).stream().allMatch(ProxmoxCopyAccounts::up);
+    }
+
+    @Override
+    public boolean anyRunning(LabTracker tracker) {
+        return CopyLifetimes.running(tracker) && PlayerLogins.accountVms(tracker).stream().anyMatch(ProxmoxCopyAccounts::up);
+    }
+
+    private static boolean up(ProxmoxVM vm) {
+        return "running".equals(vm.getStatus()) && Boolean.TRUE.equals(vm.getReady());
     }
 
     @Override
     public String notReady(LabTracker tracker) {
-        List<String> waiting = PlayerLogins.accountVms(tracker).stream()
-                .filter(vm -> !"running".equals(vm.getStatus()) || !Boolean.TRUE.equals(vm.getReady()))
+        List<String> waiting = PlayerLogins.accountVms(tracker).stream().filter(vm -> !up(vm))
                 .map(ProxmoxCopyAccounts::name).toList();
         if (waiting.isEmpty()) {
             return null;
@@ -76,6 +83,19 @@ public class ProxmoxCopyAccounts implements CopyAccounts {
 
     @Override
     public void apply(LabTracker tracker, Action action, String username, String password, String group) {
+        apply(tracker, action, username, password, group, PlayerLogins.accountVms(tracker));
+    }
+
+    @Override
+    public boolean applyReady(LabTracker tracker, Action action, String username, String password, String group) {
+        List<ProxmoxVM> all = PlayerLogins.accountVms(tracker);
+        List<ProxmoxVM> up = all.stream().filter(ProxmoxCopyAccounts::up).toList();
+        apply(tracker, action, username, password, group, up);
+        return up.size() == all.size();
+    }
+
+    private void apply(LabTracker tracker, Action action, String username, String password, String group,
+                       List<ProxmoxVM> vms) {
         RemoteServer node = tracker.getRemoteServer();
         if (node == null || node.getServerType() != ServerType.PROXMOX) {
             throw new Failed("The copy's VMs are not on a Proxmox node");
@@ -83,7 +103,7 @@ public class ProxmoxCopyAccounts implements CopyAccounts {
         String verb = action.name().toLowerCase(Locale.ROOT);
         String stdin = action == Action.ADD ? password + "\n" : null;
         List<String> failed = new ArrayList<>();
-        for (ProxmoxVM vm : PlayerLogins.accountVms(tracker)) {
+        for (ProxmoxVM vm : vms) {
             List<String> command = command(vm, verb, username, action == Action.ADD ? group : null);
             try {
                 ProxmoxService.GuestRun run = runWithRetry(node, vm, command, stdin);
