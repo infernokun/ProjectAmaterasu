@@ -10,7 +10,14 @@ import tarfile
 import tempfile
 
 from . import docker
-from .errors import AgentError, BadRequest, Conflict, NotFound, PolicyViolation, TooLarge
+from .errors import (
+    AgentError,
+    BadRequest,
+    Conflict,
+    NotFound,
+    PolicyViolation,
+    TooLarge,
+)
 
 BASE = "amaterasu.base"
 BUILT_FROM = "amaterasu.built-from"
