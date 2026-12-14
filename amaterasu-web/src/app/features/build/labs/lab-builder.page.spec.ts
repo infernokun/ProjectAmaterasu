@@ -1,5 +1,5 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { LabStatus } from '../../../enums/lab-status.enum';
 import { LabType } from '../../../enums/lab-type.enum';
@@ -8,7 +8,7 @@ import { LabsStore } from '../../../core/stores/labs.store';
 import { ConfirmService } from '../../../shared/services/confirm.service';
 import { ToastService } from '../../../shared/services/toast.service';
 import { ServersService } from '../../admin/servers/servers.service';
-import { CatalogLab, LabBuilderService } from './lab-builder.service';
+import { Blueprint, BuilderBase, CatalogLab, LabBuilderService } from './lab-builder.service';
 import { LabBuilderPage } from './lab-builder.page';
 
 describe('LabBuilderPage copy lifetime', () => {
@@ -159,5 +159,162 @@ describe('LabBuilderPage copy lifetime', () => {
     type('lifetimeMinutes', '');
     expect(field('extendMinutes').disabled).toBeTrue();
     expect(field('maxExtensions').disabled).toBeTrue();
+  });
+});
+
+describe('LabBuilderPage base machines', () => {
+  let fixture: ComponentFixture<LabBuilderPage>;
+  let api: jasmine.SpyObj<LabBuilderService>;
+  const el = () => fixture.nativeElement as HTMLElement;
+  const settle = async () => {
+    for (let i = 0; i < 4; i++) {
+      await new Promise(resolve => setTimeout(resolve));
+      fixture.detectChanges();
+    }
+  };
+  const LINUX = 'amaterasu-labs/base-linux:1.0';
+  const bases: BuilderBase[] = [
+    { image: LINUX, id: 'linux', name: 'Linux box', description: 'Players SSH in here', role: 'bastion', files: '/home/player', port: null, accounts: true },
+    { image: 'amaterasu-labs/base-web:1.0', id: 'web', name: 'Web server', description: 'Apache and PHP', role: 'service', files: '/var/www/html',
+      port: '80', accounts: false },
+    { image: 'amaterasu-labs/base-postgres:1.0', id: 'postgres', name: 'Database', description: 'PostgreSQL', role: 'service',
+      files: '/docker-entrypoint-initdb.d', port: '5432', accounts: false },
+  ];
+  const box = { name: 'box', base: LINUX, role: 'bastion' as const, accounts: true, setup: null, files: [] };
+  const blueprint = (patch: Partial<Blueprint> = {}): Blueprint => ({
+    machines: [], version: 1, builtVersion: null, builtAt: null, builtServerIds: [], images: {}, buildLog: {}, files: [], totalBytes: 0,
+    changedSinceBuild: true, ready: false, compose: null, ...patch,
+  });
+  const machinesLab = (patch: Partial<CatalogLab> = {}): CatalogLab => ({
+    id: 'lab1', name: 'Shop break-in', description: '', version: '1.0.0', capacity: 4, labType: LabType.DOCKER_COMPOSE, ready: false,
+    published: false, vmIds: [], createdBy: null, updatedAt: null, machineBuilder: true, ...patch,
+  });
+  const button = (text: string) => [...el().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent!.trim().startsWith(text));
+
+  async function open(lab: CatalogLab, plan: Blueprint, room?: string) {
+    api.lab.and.returnValue(of(lab));
+    api.blueprint.and.returnValue(of(plan));
+    fixture = TestBed.createComponent(LabBuilderPage);
+    fixture.componentRef.setInput('labId', 'lab1');
+    if (room) fixture.componentRef.setInput('room', room);
+    fixture.detectChanges();
+    await settle();
+  }
+
+  beforeEach(() => {
+    api = jasmine.createSpyObj<LabBuilderService>('LabBuilderService', [
+      'servers', 'lab', 'templates', 'networks', 'networkCards', 'validateYaml', 'checkOnServer', 'composeFile', 'uploadCompose', 'create',
+      'update', 'publish', 'unpublish', 'bases', 'blueprint', 'saveBlueprint', 'uploadMachineFile', 'deleteMachineFile', 'build', 'room', 'useForRoom',
+    ]);
+    api.servers.and.returnValue(of([{
+      id: 'dock-a', name: 'dock-a', ipAddress: '10.0.0.5', port: 8443, serverType: ServerType.DOCKER_HOST, noNewLabs: false, dockerConnection: 'AGENT',
+      stats: { status: LabStatus.ACTIVE, totalRam: 32, usedRam: 8, availableRam: 24, cpu: 8, cpuUsagePercent: 10,
+        totalDiskSpace: 500, usedDiskSpace: 100, availableDiskSpace: 400, uptime: 100 },
+    }]));
+    api.bases.and.returnValue(of(bases));
+    api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range', environmentMode: 'NONE' as const }));
+    api.useForRoom.and.returnValue(of({}));
+    TestBed.configureTestingModule({
+      imports: [LabBuilderPage],
+      providers: [
+        provideRouter([]),
+        { provide: LabBuilderService, useValue: api },
+        { provide: LabsStore, useValue: { load: jasmine.createSpy('load') } },
+        { provide: ServersService, useValue: { availability: () => of([]) } },
+        { provide: ConfirmService, useValue: jasmine.createSpyObj('ConfirmService', ['open']) },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'show', 'info']) },
+      ],
+    });
+  });
+
+  it('replaces the compose editor with machines and offers starters', async () => {
+    await open(machinesLab(), blueprint());
+    expect(el().querySelector('amaterasu-monaco-editor')).toBeNull();
+    expect(el().querySelector('#tpl-h')).toBeNull();
+    expect(el().querySelector('#val-h')).toBeNull();
+    expect(el().querySelector('#build-h')).not.toBeNull();
+    expect(el().querySelector('#life-h')).not.toBeNull();
+    expect(el().querySelector('#spec-h')).not.toBeNull();
+    expect([...el().querySelectorAll('.starter strong')].map(s => s.textContent!.trim())).toEqual(['Linux box', 'Web server', 'Database']);
+
+    button('Web server')!.click();
+    fixture.detectChanges();
+    expect([...el().querySelectorAll<HTMLInputElement>('.machine-name')].map(input => input.value)).toEqual(['box', 'web']);
+    expect(el().querySelector('.starter')).toBeNull();
+    expect(el().textContent).toContain('Runs once as root while building, with no internet. Create users, plant hidden files, set permissions.');
+    expect(el().textContent).toContain('Players SSH in here');
+  });
+
+  it('adds a machine from a base and removes one', async () => {
+    await open(machinesLab(), blueprint({ machines: [box] }));
+    const picks = [...el().querySelectorAll<HTMLButtonElement>('.base-pick')];
+    expect(picks.map(p => p.querySelector('strong')!.textContent)).toEqual(['Linux box', 'Web server', 'Database']);
+    picks[2].click();
+    fixture.detectChanges();
+    expect([...el().querySelectorAll<HTMLInputElement>('.machine-name')].map(input => input.value)).toEqual(['box', 'db']);
+    el().querySelector<HTMLButtonElement>('[aria-label="Remove db"]')!.click();
+    await settle();
+    expect([...el().querySelectorAll<HTMLInputElement>('.machine-name')].map(input => input.value)).toEqual(['box']);
+  });
+
+  it('lists placed files with owner and mode, and takes one out', async () => {
+    await open(machinesLab(), blueprint({
+      machines: [{ ...box, files: [{ id: 'f1', path: '/usr/local/bin/backup', owner: 'root', mode: '4755' }, { id: 'f2', path: '/home/player/n', owner: 'alice', mode: null }] }],
+      files: [{ id: 'f1', name: 'backup', contentType: null, size: 2048, sha256: null }, { id: 'f2', name: 'n', contentType: null, size: 3, sha256: null }],
+    }));
+    const rows = el().querySelectorAll('.files-table tbody tr');
+    expect(rows.length).toBe(2);
+    expect(rows[0].textContent).toContain('backup');
+    expect(rows[0].querySelector<HTMLSelectElement>('.mode-pick')!.value).toBe('4755');
+    expect(rows[1].querySelector<HTMLSelectElement>('.owner-pick')!.value).toBe('custom');
+    expect(rows[1].querySelector<HTMLInputElement>('.custom-owner')!.value).toBe('alice');
+    expect(rows[1].querySelector<HTMLSelectElement>('.mode-pick')!.value).toBe('0644');
+    el().querySelector<HTMLButtonElement>('[aria-label="Remove backup from box"]')!.click();
+    fixture.detectChanges();
+    expect(el().querySelectorAll('.files-table tbody tr').length).toBe(1);
+    expect(el().querySelector('.build-state')!.textContent).toContain('Not built yet: build it before players can start it');
+  });
+
+  it('shows the build state and the compose file it wrote', async () => {
+    await open(machinesLab({ ready: true }), blueprint({ machines: [box], version: 2, builtVersion: 2, changedSinceBuild: false, ready: true,
+      builtAt: new Date().toISOString(), buildLog: { box: ['Step 1/2', 'done'] }, compose: 'services:\n  box:\n    image: amaterasu-built/lab1-box:2\n' }));
+    expect(el().querySelector('.build-state')!.textContent!.trim()).toMatch(/^Built version 2 · /);
+    expect(el().querySelector('.compose-written pre')!.textContent).toContain('amaterasu-built/lab1-box:2');
+    expect(el().querySelector('.build-log summary')!.textContent).toContain('Log of box');
+
+    const setup = el().querySelector<HTMLTextAreaElement>('textarea.setup')!;
+    setup.value = 'useradd -m alice';
+    setup.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    expect(el().querySelector('.build-state')!.textContent!.trim()).toBe('Changed since the last build: build again before players can start it');
+  });
+
+  it('shows the log of a machine that failed to build', async () => {
+    await open(machinesLab(), blueprint({ machines: [box] }));
+    api.build.and.returnValue(of({ built: false, machine: 'box', server: 'dock-a', message: 'setup.sh exited with 1', log: ['+ exit 1'],
+      blueprint: blueprint({ machines: [box] }) }));
+    button('Build machines')!.click();
+    await settle();
+    expect(api.build).toHaveBeenCalledWith('lab1');
+    expect(el().querySelector('.build-failed')!.textContent).toContain('box on dock-a: setup.sh exited with 1');
+    expect(el().querySelector('.build-log pre')!.textContent).toBe('+ exit 1');
+  });
+
+  it('goes back to the lab it was built for, and is used there once built', async () => {
+    await open(machinesLab(), blueprint({ machines: [box] }), 'r1');
+    const back = el().querySelector<HTMLAnchorElement>('.back-link')!;
+    expect(back.textContent!.trim()).toBe('Back to Winter Range');
+    expect(back.getAttribute('href')).toBe('/build/labs/r1?step=environment');
+    expect(button('Use for Winter Range')!.disabled).toBeTrue();
+
+    await open(machinesLab({ ready: true }), blueprint({ machines: [box], builtVersion: 1, changedSinceBuild: false, ready: true }), 'r1');
+    const router = TestBed.inject(Router);
+    spyOn(router, 'navigate').and.resolveTo(true);
+    const use = button('Use for Winter Range')!;
+    expect(use.disabled).toBeFalse();
+    use.click();
+    await settle();
+    expect(api.useForRoom).toHaveBeenCalledWith('r1', 'lab1', 'PER_PLAYER');
+    expect(router.navigate).toHaveBeenCalledWith(['/build/labs', 'r1'], { queryParams: { step: 'environment' } });
   });
 });

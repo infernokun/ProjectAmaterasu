@@ -419,6 +419,79 @@ class AgentDockerClientTest {
     }
 
     @Test
+    void basesAreLabelledImagesInBuilderOrder() {
+        agent.expect(requestTo(BASE + "/v1/images")).andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        {"images": [
+                          {"id": "sha256:1", "repoTags": ["nginx:1.27"], "size": 1, "created": "x", "labels": {}},
+                          {"id": "sha256:2", "repoTags": ["amaterasu-labs/base-postgres:1.0"], "labels": {"amaterasu.base": "postgres",
+                            "amaterasu.base.name": "Database", "amaterasu.base.files": "/docker-entrypoint-initdb.d", "amaterasu.base.port": "5432"}},
+                          {"id": "sha256:3", "repoTags": ["acme/base-ftp:2"], "labels": {"amaterasu.base": "ftp", "amaterasu.base.name": "FTP server"}},
+                          {"id": "sha256:4", "repoTags": ["amaterasu-labs/base-linux:1.0"], "labels": {"amaterasu.base": "linux",
+                            "amaterasu.base.name": "Linux box", "amaterasu.base.description": "Players SSH in here",
+                            "amaterasu.base.role": "bastion", "amaterasu.base.files": "/home/player", "amaterasu.base.accounts": "true"}},
+                          {"id": "sha256:5", "repoTags": [], "labels": {"amaterasu.base": "linux"}},
+                          {"id": "sha256:6", "repoTags": ["amaterasu-labs/base-web:1.0"], "labels": {"amaterasu.base": "web",
+                            "amaterasu.base.name": "Web server", "amaterasu.base.files": "/var/www/html", "amaterasu.base.port": "80"}}]}""",
+                        MediaType.APPLICATION_JSON));
+
+        List<AgentDockerClient.BuilderBase> bases = client.bases(server);
+
+        assertThat(bases).extracting(AgentDockerClient.BuilderBase::image).containsExactly("amaterasu-labs/base-linux:1.0",
+                "amaterasu-labs/base-web:1.0", "amaterasu-labs/base-postgres:1.0", "acme/base-ftp:2");
+        assertThat(bases.getFirst()).isEqualTo(new AgentDockerClient.BuilderBase("amaterasu-labs/base-linux:1.0", "linux",
+                "Linux box", "Players SSH in here", "bastion", "/home/player", null, true));
+        assertThat(bases.get(1).role()).isEqualTo("service");
+        assertThat(bases.get(1).port()).isEqualTo("80");
+        assertThat(bases.get(1).accounts()).isFalse();
+    }
+
+    @Test
+    void aBuildSendsTheTarToTheBuildCallAndReadsTheLog() {
+        byte[] tar = new byte[1024];
+        tar[0] = 'r';
+        agent.expect(requestTo(BASE + "/v1/images/build?base=amaterasu-labs/base-web:1.0&tag=amaterasu-built/abc-web:2"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("Authorization", "Bearer agent-token"))
+                .andExpect(header("Content-Type", "application/x-tar"))
+                .andExpect(content().bytes(tar))
+                .andRespond(withSuccess("{\"image\": \"amaterasu-built/abc-web:2\", \"id\": \"sha256:9\", \"size\": 1200, "
+                        + "\"base\": \"amaterasu-labs/base-web:1.0\", \"baseLabels\": {}, \"log\": [\"Step 1/3\", \"done\"]}",
+                        MediaType.APPLICATION_JSON));
+
+        AgentDockerClient.BuildResult result = client.buildImage(server, "amaterasu-labs/base-web:1.0",
+                "amaterasu-built/abc-web:2", new org.springframework.core.io.ByteArrayResource(tar));
+
+        agent.verify();
+        assertThat(result).isEqualTo(new AgentDockerClient.BuildResult("amaterasu-built/abc-web:2", "sha256:9", 1200L,
+                List.of("Step 1/3", "done")));
+    }
+
+    @Test
+    void aFailedBuildCarriesItsLog() {
+        agent.expect(requestTo(BASE + "/v1/images/build?base=amaterasu-labs/base-web:1.0&tag=amaterasu-built/abc-web:2"))
+                .andRespond(withStatus(HttpStatus.UNPROCESSABLE_ENTITY).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"error\": {\"code\": \"build_failed\", \"message\": \"setup.sh exited with 1\", "
+                                + "\"details\": [\"+ useradd alice\", \"useradd: command not found\"]}}"));
+
+        assertThatThrownBy(() -> client.buildImage(server, "amaterasu-labs/base-web:1.0", "amaterasu-built/abc-web:2",
+                new org.springframework.core.io.ByteArrayResource(new byte[512])))
+                .isInstanceOfSatisfying(AgentDockerClient.AgentException.class, e -> {
+                    assertThat(e.code()).isEqualTo("build_failed");
+                    assertThat(e.getMessage()).isEqualTo("setup.sh exited with 1");
+                    assertThat(e.details()).containsExactly("+ useradd alice", "useradd: command not found");
+                });
+    }
+
+    @Test
+    void removingAnImageNamesIt() {
+        agent.expect(requestTo(BASE + "/v1/images?ref=amaterasu-built/abc-web:1")).andExpect(method(HttpMethod.DELETE))
+                .andRespond(withSuccess("{\"removed\": [\"amaterasu-built/abc-web:1\"]}", MediaType.APPLICATION_JSON));
+        client.removeImage(server, "amaterasu-built/abc-web:1");
+        agent.verify();
+    }
+
+    @Test
     void nothingListeningIsSaidPlainly() throws Exception {
         int port;
         try (ServerSocket socket = new ServerSocket(0)) {

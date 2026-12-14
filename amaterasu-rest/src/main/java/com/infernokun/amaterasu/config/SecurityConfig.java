@@ -150,6 +150,9 @@ public class SecurityConfig {
                                 .hasAnyRole(admin, FACILITATOR.name())
 
                         // Authoring labs, rooms and challenges
+                        .requestMatchers(HttpMethod.GET, "/api/labs/builder/**", "/api/labs/*/blueprint").hasAnyRole(authors)
+                        .requestMatchers(HttpMethod.POST, "/api/labs/*/machine-files", "/api/labs/*/build").hasAnyRole(authors)
+                        .requestMatchers(HttpMethod.DELETE, "/api/labs/*/machine-files/*").hasAnyRole(authors)
                         .requestMatchers(HttpMethod.POST, "/api/labs", "/api/labs/many", "/api/labs/upload/**",
                                 "/api/labs/validate").hasAnyRole(authors)
                         .requestMatchers(HttpMethod.PUT, "/api/labs/**").hasAnyRole(authors)

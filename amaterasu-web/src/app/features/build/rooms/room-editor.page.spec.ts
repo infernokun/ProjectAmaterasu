@@ -26,7 +26,7 @@ describe('RoomEditorPage', () => {
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
       'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'categories', 'update', 'files',
-      'updateRoom', 'testAnswer',
+      'updateRoom', 'testAnswer', 'machineHost', 'createMachineEnvironment',
     ]);
     api.files.and.returnValue(of([]));
     api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
@@ -95,6 +95,28 @@ describe('RoomEditorPage', () => {
 
     expect(api.reorder).toHaveBeenCalledWith('r1', ['Kerberoast', 'SQLi Login Bypass', 'Memory Lane']);
     expect(titles()).toEqual(['Kerberoast', 'SQLi Login Bypass', 'Memory Lane']);
+  });
+
+  it('builds machines for the lab in a new environment named after it, coming back here', async () => {
+    goTo('environment');
+    api.machineHost.and.returnValue(of('dock-a'));
+    api.createMachineEnvironment.and.returnValue(of({ id: 'env9', name: 'Winter Range 2026' }));
+    const router = TestBed.inject(Router);
+    spyOn(router, 'navigate').and.resolveTo(true);
+    const build = el().querySelector<HTMLButtonElement>('.build-machines')!;
+    expect(build.textContent!.trim()).toBe('Build machines for this lab');
+    build.click();
+    await fixture.whenStable();
+    expect(api.createMachineEnvironment).toHaveBeenCalledWith('Winter Range 2026', 'dock-a');
+    expect(router.navigate).toHaveBeenCalledWith(['/build/environments', 'env9'], { queryParams: { room: 'r1' } });
+  });
+
+  it('asks for a Docker host before building machines when there is none', async () => {
+    goTo('environment');
+    api.machineHost.and.returnValue(of(null));
+    el().querySelector<HTMLButtonElement>('.build-machines')!.click();
+    await fixture.whenStable();
+    expect(api.createMachineEnvironment).not.toHaveBeenCalled();
   });
 
   it('picks the environment the lab runs, marking drafts, and saves it with the scenario', async () => {

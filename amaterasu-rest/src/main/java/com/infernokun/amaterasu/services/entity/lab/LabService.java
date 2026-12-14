@@ -20,7 +20,9 @@ import com.infernokun.amaterasu.models.enums.ServerType;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
 import com.infernokun.amaterasu.models.enums.EnvironmentMode;
 import com.infernokun.amaterasu.repositories.ctf.RoomRepository;
+import com.infernokun.amaterasu.models.LabBlueprint;
 import com.infernokun.amaterasu.repositories.lab.LabFileChangeLogRepository;
+import com.infernokun.amaterasu.repositories.lab.LabMachineFileRepository;
 import com.infernokun.amaterasu.repositories.lab.LabRepository;
 import com.infernokun.amaterasu.services.alt.DockerHostClient.ComposeCheck;
 import com.infernokun.amaterasu.utils.ComposeFacts;
@@ -71,6 +73,7 @@ public class LabService extends BaseService {
     private final CTFEntityService ctfEntityService;
     private final ApplicationEventPublisher events;
     private final RoomRepository roomRepository;
+    private final LabMachineFileRepository labMachineFileRepository;
     /** What placement counts for a Compose service without a memory limit. */
     @Value("${amaterasu.placement.docker-service-default-mb:256}")
     private long dockerServiceDefaultMb = 256;
@@ -93,7 +96,7 @@ public class LabService extends BaseService {
             LabFileChangeLogRepository labFileChangeLogRepository,
             AmaterasuConfig amaterasuConfig, LabActionGuard labActionGuard, CurrentUser currentUser,
             AuditService auditService, CTFEntityService ctfEntityService, ApplicationEventPublisher events,
-            RoomRepository roomRepository) {
+            RoomRepository roomRepository, LabMachineFileRepository labMachineFileRepository) {
         this.labRepository = labRepository;
         this.userService = userService;
         this.teamService = teamService;
@@ -110,6 +113,7 @@ public class LabService extends BaseService {
         this.ctfEntityService = ctfEntityService;
         this.events = events;
         this.roomRepository = roomRepository;
+        this.labMachineFileRepository = labMachineFileRepository;
     }
 
     static String composeFileSlug(String name) {
@@ -226,7 +230,11 @@ public class LabService extends BaseService {
                 && (labRequest.getVms() == null || labRequest.getVms().isEmpty())) {
             throw new IllegalArgumentException("Pick at least one VM template");
         }
+        if (Boolean.TRUE.equals(labRequest.getMachines()) && labRequest.getLabType() != LabType.DOCKER_COMPOSE) {
+            throw new IllegalArgumentException("Base machines run on a Docker host only");
+        }
         if ((labRequest.getLabType() == LabType.DOCKER_COMPOSE || labRequest.getLabType() == LabType.MIXED)
+                && !Boolean.TRUE.equals(labRequest.getMachines())
                 && (labRequest.getDockerFile() == null || labRequest.getDockerFile().isBlank())) {
             throw new IllegalArgumentException("The compose file is empty");
         }
@@ -352,8 +360,14 @@ public class LabService extends BaseService {
                         .build();
                 newLab.setCreatedBy(labRequest.getCreatedBy());
                 applyLifetime(newLab, labRequest.getCopyLifetime());
+                boolean machines = Boolean.TRUE.equals(labRequest.getMachines());
+                if (machines) {
+                    newLab.setBlueprint(new LabBlueprint());
+                }
                 Lab savedLab = labRepository.save(newLab);
-                uploadLabFile(savedLab.getId(), labRequest.getDockerFile(), remoteServer);
+                if (!machines) {
+                    uploadLabFile(savedLab.getId(), labRequest.getDockerFile(), remoteServer);
+                }
 
                 LabFileChangeLog labFileChangeLog = new LabFileChangeLog(savedLab);
                 labFileChangeLog.setUpdatedAt(LocalDateTime.now().minusYears(10));
@@ -403,6 +417,9 @@ public class LabService extends BaseService {
     public String uploadLabFile(String labId, String content, RemoteServer remoteServer) {
         Lab lab = findLabById(labId);
 
+        if (lab.getBlueprint() != null) {
+            throw new IllegalArgumentException(lab.getName() + " is built from base machines; Amaterasu writes its compose file when it is built");
+        }
         switch (lab.getLabType()) {
             case DOCKER_COMPOSE, MIXED -> {
                 labFileUploadService.uploadDockerComposeFile(lab, content);
@@ -1114,7 +1131,13 @@ public class LabService extends BaseService {
         }
         Optional<String> compose = labComposeService.compose(lab, remoteServer);
         ComposeCheck check;
-        if (compose.isEmpty()) {
+        if (lab.getBlueprint() != null && !lab.getBlueprint().built()) {
+            // The stored file names the last build's images; copies must not start from them
+            check = ComposeCheck.failed(lab.getBlueprint().getBuiltVersion() == null
+                    ? "Its machines have not been built yet. Build them in the environment."
+                    : "Its machines changed since the last build. Build them again before players can start it.");
+            compose = Optional.empty();
+        } else if (compose.isEmpty()) {
             check = ComposeCheck.failed("No compose file is stored for " + lab.getName() + ". Save it again.");
         } else {
             try {
@@ -1221,6 +1244,7 @@ public class LabService extends BaseService {
             }
         }
         labFileChangeLogRepository.deleteByLabId(labId);
+        labMachineFileRepository.deleteByLabId(labId);
         labRepository.deleteById(labId);
         auditService.record("LAB_REMOVED", "LAB", labId, lab.get().getName(), null, null);
         return true;

@@ -221,6 +221,22 @@ export class AuthoringService {
       .sort((a, b) => a.name.localeCompare(b.name))));
   }
 
+  /** The Docker host a new environment of base machines is made on: an online one with the agent first. */
+  machineHost(): Observable<string | null> {
+    return this.http.get<ApiResponse<any[]>>(this.url('/remote-server')).pipe(map(r => {
+      const hosts = (r.data ?? []).filter(server => server.serverType === 'DOCKER_HOST');
+      const rank = (server: any) => (server.dockerConnection === 'AGENT' ? 0 : 2) + (server.remoteServerStats?.status === 'ACTIVE' ? 0 : 1);
+      return [...hosts].sort((a, b) => rank(a) - rank(b))[0]?.id ?? null;
+    }));
+  }
+
+  /** A new, empty Docker environment built from base machines, named after the lab. */
+  createMachineEnvironment(name: string, serverId: string): Observable<{ id: string; name: string }> {
+    return this.http.post<ApiResponse<any>>(this.url('/labs'),
+      { name, description: '', version: '1.0.0', labType: 'DOCKER_COMPOSE', capacity: 10, machines: true },
+      { params: { remoteServerId: serverId } }).pipe(map(r => ({ id: r.data.id, name: r.data.name })));
+  }
+
   /** Every challenge in every room, for the counts on the room list. */
   allChallenges(): Observable<AuthorChallenge[]> {
     return this.http.get<ApiResponse<any[]>>(this.url('/ctf-entity/full')).pipe(map(r => (r.data ?? []).map(toChallenge)));

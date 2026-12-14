@@ -24,6 +24,8 @@ public class LabRequest {
     private Boolean sharedConsolesForPlayers;
     /** What one copy needs; when set, replaces both figures (null or 0 derives one). Left out, an edit keeps them. */
     private CopySpec copySpec;
+    /** A new Docker Compose environment built from base machines instead of a pasted file; dockerFile stays empty. */
+    private Boolean machines;
 
     /** How long copies run: the lifetime, the idle pause, and Extend's step and limit. */
     public record CopyLifetime(Integer lifetimeMinutes, Integer idlePauseMinutes, Integer extendMinutes,

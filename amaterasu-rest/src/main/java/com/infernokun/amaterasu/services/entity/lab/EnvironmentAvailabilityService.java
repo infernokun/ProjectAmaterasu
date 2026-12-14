@@ -1038,7 +1038,8 @@ public class EnvironmentAvailabilityService {
     private static Fit composeFit(Lab environment, Images loaded) {
         if (!environment.isReady()) {
             return fit(environment, EnvironmentFit.NOT_READY, List.of(), List.of(),
-                    "Its compose file has not passed docker compose config yet");
+                    environment.getBlueprint() != null && !environment.getBlueprint().built()
+                            ? "Its machines need building" : "Its compose file has not passed docker compose config yet");
         }
         List<String> wanted = composeImages(environment);
         if (wanted.isEmpty()) {
