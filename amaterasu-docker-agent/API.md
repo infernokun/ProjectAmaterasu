@@ -175,6 +175,7 @@ A builder base is any loaded image labelled `amaterasu.base` (a short id). These
 | `amaterasu.base.role` | `bastion` (players log in here) or `service` |
 | `amaterasu.base.files` | `/home/player` (where an author's files usually go) |
 | `amaterasu.base.port` | `80` (the port it serves on the lab network, if any) |
+| `amaterasu.base.accounts` | `true` (has `amaterasu-account`, so each player can get their own login) |
 
 ### `POST /v1/images/build?base=<ref>&tag=amaterasu-built/<name>:<version>`
 
