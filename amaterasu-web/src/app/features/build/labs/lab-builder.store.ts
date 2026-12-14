@@ -9,9 +9,14 @@ import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
 import { serverHealth } from '../../admin/servers/server-health';
 import { CheckResult, analyzeCompose } from './compose-analysis';
-import { CatalogLab, CopyLifetimeLimits, CopySpec, LabBuilderService, LabRequest, NO_LIMITS, NO_SPEC, NodeNetwork, VmTemplate } from './lab-builder.service';
+import { Blueprint, BuildOutcome, BuilderBase, CatalogLab, CopyLifetimeLimits, CopySpec, LabBuilderService, LabRequest, Machine, MachineFile,
+  MachinePlacement, NO_LIMITS, NO_SPEC, NodeNetwork, VmTemplate } from './lab-builder.service';
+import { MAX_FILE_BYTES, MAX_MACHINES, MAX_TOTAL_BYTES, Starter, machinesProblem, newMachine, placement, sameMachines,
+  starterMachines } from './machines';
 
 export type BuilderType = LabType.DOCKER_COMPOSE | LabType.VIRTUAL_MACHINE | LabType.MIXED;
+/** Where a Docker environment's compose file comes from: pasted, or written from base machines. */
+export type DockerSource = 'compose' | 'machines';
 type Load = 'idle' | 'loading' | 'loaded' | 'error';
 
 export const STARTER_COMPOSE = `services:
@@ -47,6 +52,18 @@ interface BuilderState extends RequestState {
   templatesError: string;
   networks: NodeNetwork[];
   picked: number[];
+  source: DockerSource;
+  bases: BuilderBase[];
+  basesLoad: Load;
+  basesError: string;
+  machines: Machine[];
+  /** The machines as last loaded or saved, to tell whether they changed. */
+  savedMachines: Machine[] | null;
+  machineFiles: MachineFile[];
+  blueprint: Blueprint | null;
+  uploading: number;
+  building: boolean;
+  buildOutcome: BuildOutcome | null;
   validation: 'idle' | 'running' | 'done';
   results: CheckResult[];
   saving: boolean;
@@ -58,6 +75,8 @@ const initial: BuilderState = {
   labId: null, original: null, type: LabType.DOCKER_COMPOSE, name: '', version: '1.0.0', capacity: 10, description: '', lifetime: NO_LIMITS, dataset: '', sharedConsoles: false, spec: NO_SPEC,
   servers: [], serverId: null, compose: STARTER_COMPOSE, savedCompose: null, composeLoad: 'idle', composeError: '',
   templates: [], templatesLoad: 'idle', templatesError: '', networks: [], picked: [], validation: 'idle', results: [],
+  source: 'compose', bases: [], basesLoad: 'idle', basesError: '', machines: [], savedMachines: null, machineFiles: [], blueprint: null,
+  uploading: 0, building: false, buildOutcome: null,
   saving: false, dirty: false, savedAt: null, ...initialRequestState,
 };
 
@@ -99,7 +118,9 @@ export const LabBuilderStore = signalStore(
   withComputed(store => {
     const compose = computed(() => store.type() === LabType.DOCKER_COMPOSE);
     const mixed = computed(() => store.type() === LabType.MIXED);
-    const hasCompose = computed(() => compose() || mixed());
+    const isMachines = computed(() => compose() && store.source() === 'machines');
+    /** A pasted compose file is edited here. */
+    const hasCompose = computed(() => (compose() && !isMachines()) || mixed());
     const hasVms = computed(() => !compose());
     const wantedServerType = computed(() => (compose() ? ServerType.DOCKER_HOST : ServerType.PROXMOX));
     const serversForType = computed(() => store.servers().filter(server => server.serverType === wantedServerType()));
@@ -122,11 +143,21 @@ export const LabBuilderStore = signalStore(
     }));
     const problems = computed(() => store.results().filter(r => r.tone === 'bad').length);
     const warnings = computed(() => store.results().filter(r => r.tone === 'warn').length);
-    const sourceReady = computed(() => (!hasCompose() || analysis().ok) && (!hasVms() || store.picked().length > 0));
-    const sourceName = computed(() => (mixed() ? 'compose file and templates' : compose() ? 'compose file' : 'templates'));
+    const machinesProblemText = computed(() => machinesProblem(store.machines()));
+    const machinesChanged = computed(() => !sameMachines(store.machines(), store.savedMachines()));
+    /** The hosts have images of the machines as they are here. */
+    const built = computed(() => !!store.blueprint() && !store.blueprint()!.changedSinceBuild && !machinesChanged());
+    const sourceReady = computed(() => (isMachines() ? !machinesProblemText()
+      : (!hasCompose() || analysis().ok) && (!hasVms() || store.picked().length > 0)));
+    const sourceName = computed(() => (isMachines() ? 'machines' : mixed() ? 'compose file and templates' : compose() ? 'compose file' : 'templates'));
     return {
       isCompose: compose,
       isMixed: mixed,
+      isMachines,
+      machinesProblem: machinesProblemText,
+      machinesChanged,
+      built,
+      canAddMachine: computed(() => store.machines().length < MAX_MACHINES && store.bases().length > 0),
       hasCompose,
       hasVms,
       sourceName,
@@ -150,6 +181,10 @@ export const LabBuilderStore = signalStore(
         }
         if (datasetProblem(store.dataset())) {
           return 'Fix the Security Onion dataset name first';
+        }
+        if (isMachines()) {
+          if (!store.labId() || store.dirty()) return 'Save the draft, then build the machines';
+          return built() && store.original()?.ready ? null : 'Build the machines first';
         }
         if (store.validation() === 'done' && problems() > 0) {
           return 'Fix the problems Validation found first';
@@ -213,9 +248,31 @@ export const LabBuilderStore = signalStore(
       }
     };
 
+    const loadBases = async (serverId: string) => {
+      const server = store.servers().find(s => s.id === serverId);
+      if (server?.dockerConnection !== 'AGENT') {
+        patchState(store, { bases: [], basesLoad: 'error',
+          basesError: `${server?.name ?? 'This server'} does not run the Amaterasu agent. Base machines need a Docker host with the agent.` });
+        return;
+      }
+      patchState(store, { basesLoad: 'loading', basesError: '' });
+      try {
+        patchState(store, { bases: await firstValueFrom(api.bases(serverId)), basesLoad: 'loaded' });
+      } catch (error) {
+        patchState(store, { bases: [], basesLoad: 'error', basesError: errorMessage(error) ?? 'The host did not answer.' });
+      }
+    };
+
+    const showBlueprint = (blueprint: Blueprint) => patchState(store, {
+      blueprint, machines: blueprint.machines, savedMachines: blueprint.machines, machineFiles: blueprint.files,
+    });
+
     const loadSource = (serverId: string | null) => {
       if (!serverId) {
         return;
+      }
+      if (store.isMachines()) {
+        loadBases(serverId);
       }
       if (store.hasVms()) {
         loadTemplates(serverId);
@@ -225,12 +282,16 @@ export const LabBuilderStore = signalStore(
       }
     };
 
-    /** A server for the lab's type: online ones first. */
+    /** A server for the lab's type: online ones first, and for base machines a host with the agent. */
     const pickServer = (): string | null => {
-      const candidates = store.serversForType();
-      const online = candidates.find(server => serverHealth(server).online);
+      const candidates = store.isMachines()
+        ? [...store.serversForType()].sort((a, b) => Number(b.dockerConnection === 'AGENT') - Number(a.dockerConnection === 'AGENT'))
+        : store.serversForType();
+      const online = candidates.find(server => serverHealth(server).online && (!store.isMachines() || server.dockerConnection === 'AGENT'));
       return (online ?? candidates[0])?.id ?? null;
     };
+
+    const machineChanged = (machines: Machine[]) => patchState(store, { machines, dirty: true, buildOutcome: null });
 
     const validateCompose = async (): Promise<CheckResult[]> => {
       const results = [...store.analysis().results];
@@ -367,6 +428,7 @@ export const LabBuilderStore = signalStore(
           copyLifetime: store.lifetime(),
           copySpec: store.spec(),
           ...(store.hasCompose() ? { dockerFile: store.compose() } : {}),
+          ...(store.isMachines() && !store.labId() ? { machines: true } : {}),
           ...(store.hasVms() ? { vms: store.picked(), sharedConsolesForPlayers: store.sharedConsoles() } : {}),
         };
         const dataset = store.dataset().trim();
@@ -384,6 +446,9 @@ export const LabBuilderStore = signalStore(
             request.securityOnionDataset = dataset;
           }
           lab = await firstValueFrom(api.create(request, server.id));
+        }
+        if (store.isMachines() && (!store.labId() || store.machinesChanged())) {
+          showBlueprint(await firstValueFrom(api.saveBlueprint(lab.id, store.machines())));
         }
         patchState(store, {
           labId: lab.id, original: lab, dirty: false, savedAt: Date.now(),
@@ -409,12 +474,16 @@ export const LabBuilderStore = signalStore(
           if (lab) {
             patchState(store, {
               original: lab,
+              source: lab.machineBuilder ? 'machines' : 'compose',
               type: lab.labType === LabType.VIRTUAL_MACHINE || lab.labType === LabType.MIXED ? lab.labType : LabType.DOCKER_COMPOSE,
               name: lab.name, version: lab.version, capacity: lab.capacity, description: lab.description,
               picked: [...lab.vmIds], compose: '', lifetime: { ...NO_LIMITS, ...lab.copyLifetime },
               dataset: lab.securityOnionDataset ?? '', sharedConsoles: !!lab.sharedConsolesForPlayers,
               spec: { ...NO_SPEC, ...lab.copySpec },
             });
+          }
+          if (lab?.machineBuilder) {
+            showBlueprint(await firstValueFrom(api.blueprint(lab.id)));
           }
           const serverId = pickServer();
           patchState(store, { serverId, status: 'loaded' });
@@ -432,6 +501,86 @@ export const LabBuilderStore = signalStore(
         const serverId = pickServer();
         patchState(store, { serverId });
         loadSource(serverId);
+      },
+      /** Paste a compose file, or build from base machines; fixed once the environment exists. */
+      setSource(source: DockerSource): void {
+        if (store.labId() || store.source() === source || !store.isCompose()) {
+          return;
+        }
+        patchState(store, { source, dirty: true });
+        resetValidation();
+        const serverId = pickServer();
+        patchState(store, { serverId });
+        loadSource(serverId);
+      },
+      /** The machines of an empty environment, from a starter; false when the host lacks a base it needs. */
+      addStarter(starter: Starter): boolean {
+        const machines = starterMachines(starter, store.bases());
+        if (!machines) return false;
+        machineChanged(machines);
+        return true;
+      },
+      addMachine(image: string): void {
+        const base = store.bases().find(b => b.image === image);
+        if (!base || store.machines().length >= MAX_MACHINES) return;
+        machineChanged([...store.machines(), newMachine(base, store.machines().map(m => m.name))]);
+      },
+      removeMachine(index: number): void {
+        machineChanged(store.machines().filter((_, i) => i !== index));
+      },
+      updateMachine(index: number, patch: Partial<Pick<Machine, 'name' | 'setup'>>): void {
+        machineChanged(store.machines().map((machine, i) => (i === index ? { ...machine, ...patch } : machine)));
+      },
+      /** Uploads files and places each in the machine's file folder. The environment must be saved first. */
+      async addFiles(index: number, files: File[]): Promise<MachineFile[]> {
+        const labId = store.labId();
+        if (!labId) throw new Error('Save the draft first, then add files');
+        const tooBig = files.find(file => file.size > MAX_FILE_BYTES);
+        if (tooBig) throw new Error(`${tooBig.name} is over 50 MB`);
+        const total = store.machineFiles().reduce((sum, file) => sum + file.size, 0) + files.reduce((sum, file) => sum + file.size, 0);
+        if (total > MAX_TOTAL_BYTES) throw new Error('An environment\'s files can be up to 200 MB in all');
+        patchState(store, { uploading: store.uploading() + files.length });
+        const added: MachineFile[] = [];
+        try {
+          for (const file of files) {
+            const saved = await firstValueFrom(api.uploadMachineFile(labId, file));
+            added.push(saved);
+            const machine = store.machines()[index];
+            const base = store.bases().find(b => b.image === machine?.base);
+            patchState(store, { machineFiles: [...store.machineFiles(), saved] });
+            if (machine) {
+              machineChanged(store.machines().map((m, i) => (i === index ? { ...m, files: [...m.files, placement(saved.id, saved.name, base)] } : m)));
+            }
+          }
+        } finally {
+          patchState(store, { uploading: Math.max(0, store.uploading() - files.length) });
+        }
+        return added;
+      },
+      updateFile(index: number, fileIndex: number, patch: Partial<MachinePlacement>): void {
+        machineChanged(store.machines().map((machine, i) => (i !== index ? machine
+          : { ...machine, files: machine.files.map((file, f) => (f === fileIndex ? { ...file, ...patch } : file)) })));
+      },
+      removeFile(index: number, fileIndex: number): void {
+        machineChanged(store.machines().map((machine, i) => (i !== index ? machine
+          : { ...machine, files: machine.files.filter((_, f) => f !== fileIndex) })));
+      },
+      /** Saves if needed, then builds every machine on the Docker hosts. */
+      async build(): Promise<BuildOutcome> {
+        if (store.dirty() || !store.labId() || store.machinesChanged()) {
+          await save();
+        }
+        patchState(store, { building: true, buildOutcome: null });
+        try {
+          const outcome = await firstValueFrom(api.build(store.labId()!));
+          showBlueprint(outcome.blueprint);
+          const original = store.original();
+          patchState(store, { buildOutcome: outcome, ...(original ? { original: { ...original, ready: outcome.blueprint.ready } } : {}) });
+          labs.load(true);
+          return outcome;
+        } finally {
+          patchState(store, { building: false });
+        }
       },
       update(patch: Partial<Pick<BuilderState, 'name' | 'version' | 'capacity' | 'description'>>): void {
         patchState(store, { ...patch, dirty: true });

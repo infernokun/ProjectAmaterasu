@@ -16,7 +16,8 @@ import { Server, ServersService } from '../../admin/servers/servers.service';
 import { fitCell } from '../../admin/servers/availability';
 import { BuilderType, LabBuilderStore, MAX_EXTENSIONS, MAX_LIMIT_MINUTES, MAX_SPEC_CPU_CORES, MAX_SPEC_MEMORY_GB, limitValue,
   specValue } from './lab-builder.store';
-import { CatalogLab, CopyLifetimeLimits, CopySpec } from './lab-builder.service';
+import { BuilderBase, CatalogLab, CopyLifetimeLimits, CopySpec, LabBuilderService, Machine, MachinePlacement, RoomSummary } from './lab-builder.service';
+import { MODES, OWNERS, Starter, buildState } from './machines';
 import { LeavesEdits } from '../../play/labs/edit/leave-edit.guard';
 
 interface Step {
@@ -47,6 +48,10 @@ export class LabBuilderPage implements LeavesEdits {
   readonly embedded = input(false);
   /** Whether the lab using it runs one shared copy; null when not known, as on the environment's own page. */
   readonly sharedCopy = input<boolean | null>(null);
+  /** From the address: the lab these machines are being built for, which the page offers to go back to. */
+  readonly room = input<string>();
+  protected readonly roomInfo = signal<RoomSummary | null>(null);
+  private readonly api = inject(LabBuilderService);
   /** Set once the edits were discarded on purpose, so leaving does not ask again. */
   private leaving = false;
   readonly saved = output<CatalogLab>();
@@ -116,7 +121,9 @@ export class LabBuilderPage implements LeavesEdits {
       this.store.validated(),
       this.store.published() && !this.store.dirty(),
     ];
-    const labels = ['Basics', this.store.isMixed() ? 'Compose and templates' : this.store.isCompose() ? 'Compose file' : 'Pick templates', 'Validate', 'Publish'];
+    if (this.store.isMachines()) done[2] = this.store.built();
+    const labels = this.store.isMachines() ? ['Basics', 'Machines', 'Build', 'Publish']
+      : ['Basics', this.store.isMixed() ? 'Compose and templates' : this.store.isCompose() ? 'Compose file' : 'Pick templates', 'Validate', 'Publish'];
     const now = done.findIndex(d => !d);
     return labels.map((label, i) => ({ label, state: done[i] ? 'done' : i === now ? 'now' : '' }));
   });
@@ -142,6 +149,10 @@ export class LabBuilderPage implements LeavesEdits {
   });
 
   protected readonly unitsLabel = computed(() => {
+    if (this.store.isMachines()) {
+      const count = this.store.machines().length;
+      return `${count} ${count === 1 ? 'machine' : 'machines'}`;
+    }
     if (this.store.isMixed()) {
       const services = this.store.analysis().services.length;
       const vms = this.store.picked().length;
@@ -160,6 +171,10 @@ export class LabBuilderPage implements LeavesEdits {
     if (this.store.hasSpec()) {
       return `${cpus || 'no'} vCPU and ${memoryGb} GB RAM per team copy`;
     }
+    if (this.store.isMachines()) {
+      const count = this.store.machines().length;
+      return `${count} ${count === 1 ? 'machine' : 'machines'} without limits of their own per team copy`;
+    }
     if (this.store.isCompose()) {
       const unlimited = this.store.analysis().unlimited.length;
       const declared = `${cpus || 'no'} vCPU and ${memoryGb} GB RAM declared per team copy`;
@@ -171,12 +186,13 @@ export class LabBuilderPage implements LeavesEdits {
   /** What the machines add up to, for the empty spec fields. */
   protected readonly derivedNote = computed(() => {
     const { cpus, memoryGb } = this.store.derived();
-    if (!cpus && !memoryGb) return '';
+    if (!cpus && !memoryGb) return this.store.isMachines() && this.store.machines().length ? ', which the Docker host gives its default limits' : '';
     const unlimited = this.store.isCompose() ? this.store.analysis().unlimited.length : 0;
     return `: ${memoryGb} GB and ${cpus} ${cpus === 1 ? 'core' : 'cores'}${unlimited ? `, plus a default for ${unlimited} ${unlimited === 1 ? 'service' : 'services'} without limits` : ''}`;
   });
 
   protected readonly specHelp = computed(() => {
+    if (this.store.isMachines()) return 'The machines share what you set here, so a copy stays within it.';
     if (this.store.isMixed()) return 'Counts for the VMs on the Proxmox node; the containers count their own limits on the Docker host.';
     if (this.store.isCompose()) return 'Services without their own mem_limit or cpus share what the others leave, so a copy stays within it.';
     return 'Each VM keeps its template\'s own memory and vCPUs; this is what placement counts.';
@@ -187,10 +203,35 @@ export class LabBuilderPage implements LeavesEdits {
     return networks.map(n => `${n.iface}${n.cidr ? ' ' + n.cidr : n.address ? ' ' + n.address : ''}`).join(', ');
   });
 
+  protected readonly owners = OWNERS;
+  protected readonly modes = MODES;
+  protected readonly buildStateText = computed(() =>
+    buildState(this.store.blueprint(), this.store.machinesChanged(), iso => relativeTime(iso).toLowerCase()));
+  /** Each machine's log from the last build, in machine order. */
+  protected readonly buildLogs = computed(() => {
+    const logs = this.store.blueprint()?.buildLog ?? {};
+    return Object.keys(logs).map(name => ({ name, lines: logs[name] ?? [] }));
+  });
+  protected readonly composeWritten = computed(() => this.store.blueprint()?.compose ?? null);
+  /** Built and accepted, so the lab can run it. */
+  protected readonly canUseForRoom = computed(() => !!this.roomInfo() && !!this.store.labId() && this.store.built()
+    && !!this.store.original()?.ready && !this.store.dirty());
+  /** Which file row is being dragged over, as "machine:index". */
+  protected readonly dropTarget = signal<number | null>(null);
+
   constructor() {
     effect(() => {
       const id = this.labId();
       untracked(() => this.store.init(id && id !== 'new' ? id : null));
+    });
+    effect(() => {
+      const roomId = this.room();
+      untracked(() => {
+        this.roomInfo.set(null);
+        if (roomId) {
+          firstValueFrom(this.api.room(roomId)).then(room => this.roomInfo.set(room), () => undefined);
+        }
+      });
     });
     effect(() => {
       const name = this.store.name().trim();
@@ -243,6 +284,113 @@ export class LabBuilderPage implements LeavesEdits {
     this.store.setType(type);
   }
 
+  protected baseOf(machine: Machine): BuilderBase | undefined {
+    return this.store.bases().find(base => base.image === machine.base);
+  }
+
+  protected fileName(file: MachinePlacement): string {
+    return this.store.machineFiles().find(f => f.id === file.id)?.name ?? 'Removed file';
+  }
+
+  protected fileSize(file: MachinePlacement): string {
+    const bytes = this.store.machineFiles().find(f => f.id === file.id)?.size ?? 0;
+    return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;
+  }
+
+  /** The owner list shows root for none; anything not listed is typed in. */
+  protected ownerChoice(file: MachinePlacement): string {
+    const owner = file.owner ?? 'root';
+    return this.owners.includes(owner) ? owner : 'custom';
+  }
+
+  protected modeChoice(file: MachinePlacement): string {
+    const mode = file.mode ?? '0644';
+    return this.modes.some(m => m.value === mode) ? mode : 'custom';
+  }
+
+  protected pickOwner(machine: number, file: number, value: string): void {
+    this.store.updateFile(machine, file, { owner: value === 'custom' ? '' : value });
+  }
+
+  protected pickMode(machine: number, file: number, value: string): void {
+    this.store.updateFile(machine, file, { mode: value === 'custom' ? '' : value });
+  }
+
+  protected starter(starter: Starter): void {
+    if (!this.store.addStarter(starter)) {
+      this.toast.show(`${this.serverName()} does not have the bases for that. Load them on the Docker host first.`, 'bad');
+    }
+  }
+
+  protected async removeMachine(index: number): Promise<void> {
+    const machine = this.store.machines()[index];
+    if (machine.files.length || machine.setup?.trim()) {
+      const answer = await firstValueFrom(this.confirm.open({
+        title: `Remove ${machine.name}?`, message: 'Its files and setup script go with it once you save.',
+        confirmLabel: 'Remove machine',
+      }));
+      if (answer !== 'confirm') return;
+    }
+    this.store.removeMachine(index);
+  }
+
+  protected pickFiles(event: Event, index: number): void {
+    const input = event.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    this.addFiles(index, files);
+  }
+
+  protected dragOver(event: DragEvent, index: number): void {
+    if (!this.store.labId()) return;
+    event.preventDefault();
+    this.dropTarget.set(index);
+  }
+
+  protected dropped(event: DragEvent, index: number): void {
+    event.preventDefault();
+    this.dropTarget.set(null);
+    this.addFiles(index, Array.from(event.dataTransfer?.files ?? []));
+  }
+
+  private async addFiles(index: number, files: File[]): Promise<void> {
+    if (!files.length) return;
+    try {
+      const added = await this.store.addFiles(index, files);
+      this.toast.success(`Added ${added.length} ${added.length === 1 ? 'file' : 'files'} to ${this.store.machines()[index]?.name}. Save to keep them.`);
+    } catch (error) {
+      this.toast.error(error instanceof Error && !('status' in error) ? error.message : 'The upload did not finish.', error);
+    }
+  }
+
+  protected async build(): Promise<void> {
+    try {
+      const outcome = await this.store.build();
+      if (outcome.built) {
+        this.toast.success(outcome.message || 'Built');
+      } else {
+        this.toast.show(outcome.machine ? `${outcome.machine} did not build. Its log is under Build.` : outcome.message, 'bad');
+      }
+    } catch (error) {
+      this.toast.error('The machines could not be built.', error);
+    }
+  }
+
+  /** Makes this environment the lab's and goes back to the lab. */
+  protected async useForRoom(): Promise<void> {
+    const room = this.roomInfo();
+    const labId = this.store.labId();
+    if (!room || !labId) return;
+    try {
+      await firstValueFrom(this.api.useForRoom(room.id, labId, room.environmentMode === 'NONE' ? 'PER_PLAYER' : room.environmentMode));
+      this.toast.success(`${room.name} runs ${this.store.name().trim()} now`);
+      this.leaving = true;
+      this.router.navigate(['/build/labs', room.id], { queryParams: { step: 'environment' } });
+    } catch (error) {
+      this.toast.error(`${room.name} could not be changed.`, error);
+    }
+  }
+
   protected async upload(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
@@ -266,7 +414,7 @@ export class LabBuilderPage implements LeavesEdits {
       if (this.embedded()) {
         this.saved.emit(lab);
       } else if (creating) {
-        this.router.navigate(['/build/environments', lab.id], { replaceUrl: true });
+        this.router.navigate(['/build/environments', lab.id], { replaceUrl: true, queryParamsHandling: 'preserve' });
       }
     } catch (error) {
       this.toast.error('The lab could not be saved.', error);

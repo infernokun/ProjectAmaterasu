@@ -16,7 +16,7 @@ import { LabBuilderPage } from '../labs/lab-builder.page';
 import { LeavesEdits } from '../../play/labs/edit/leave-edit.guard';
 import { EnvironmentView } from '../../play/data/play.models';
 import { ScenarioCardComponent } from '../../play/labs/scenario-card.component';
-import { AuthorChallenge, EnvironmentMode, LabFileView, Person, RoomChanges, TeamCredit } from './authoring.service';
+import { AuthorChallenge, AuthoringService, EnvironmentMode, LabFileView, Person, RoomChanges, TeamCredit } from './authoring.service';
 
 type WizardStep = 'scenario' | 'environment' | 'questions' | 'teams' | 'publish';
 import { NEW_ID, RoomEditorStore, scheduleLabel } from './room-editor.store';
@@ -47,6 +47,7 @@ export class RoomEditorPage implements LeavesEdits {
   private readonly confirm = inject(ConfirmService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
+  private readonly api = inject(AuthoringService);
 
   readonly roomId = input.required<string>();
   /** The wizard step, kept in the address. */
@@ -444,6 +445,28 @@ export class RoomEditorPage implements LeavesEdits {
       this.toast.error('The lab could not be created.', error);
     } finally {
       this.savingRoom.set(false);
+    }
+  }
+
+  protected readonly makingMachines = signal(false);
+
+  /** Makes an environment of base machines named after this lab and opens its builder, which comes back here. */
+  protected async buildMachines(): Promise<void> {
+    const room = this.store.room();
+    if (!room) return;
+    this.makingMachines.set(true);
+    try {
+      const serverId = await firstValueFrom(this.api.machineHost());
+      if (!serverId) {
+        this.toast.show('Add a Docker host with the Amaterasu agent first, under Admin, Servers.', 'bad');
+        return;
+      }
+      const environment = await firstValueFrom(this.api.createMachineEnvironment(this.roomName().trim() || room.name, serverId));
+      this.router.navigate(['/build/environments', environment.id], { queryParams: { room: room.id } });
+    } catch (error) {
+      this.toast.error('The environment could not be made.', error);
+    } finally {
+      this.makingMachines.set(false);
     }
   }
 

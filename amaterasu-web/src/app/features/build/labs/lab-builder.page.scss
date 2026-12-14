@@ -25,3 +25,21 @@ label.btn { cursor: pointer; }
 
 .runs-row { gap: 8px; padding: 2px 0; }
 .runs-note { margin: -2px 0 4px; overflow-wrap: anywhere; }
+
+.back-link { margin-left: -10px; }
+.starters, .bases { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.starter, .base-pick { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.starter:hover:not([disabled]), .base-pick:hover:not([disabled]) { border-color: var(--accent); }
+.starter[disabled], .base-pick[disabled] { opacity: .45; cursor: not-allowed; }
+.machine { border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+.files-table .input { min-width: 0; width: 100%; }
+.files-table .path-input { min-width: 220px; }
+.files-table .custom-owner, .files-table .custom-mode { margin-top: 6px; }
+.dropzone { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; border: 1px dashed var(--border-2); border-radius: 10px; }
+.dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
+.setup { min-height: 110px; font-size: 13px; }
+.log { margin: 8px 0 0; padding: 10px 12px; max-height: 320px; overflow: auto; background: var(--surface-2); border-radius: 8px; font-size: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.compose-written summary, .build-log summary { cursor: pointer; }
+.build-state { color: var(--text-2); }

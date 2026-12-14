@@ -5,7 +5,8 @@ import { LabType } from '../../../enums/lab-type.enum';
 import { ServerType } from '../../../enums/server-type.enum';
 import { LabsStore } from '../../../core/stores/labs.store';
 import { Server } from '../../admin/servers/servers.service';
-import { CatalogLab, LabBuilderService } from './lab-builder.service';
+import { Blueprint, BuilderBase, CatalogLab, LabBuilderService } from './lab-builder.service';
+import { buildState, machinesProblem } from './machines';
 import { LabBuilderStore, datasetProblem, limitValue, specValue } from './lab-builder.store';
 
 const server = (id: string, type: ServerType, status: LabStatus | null = LabStatus.ACTIVE): Server => ({
@@ -30,7 +31,7 @@ describe('LabBuilderStore', () => {
   beforeEach(() => {
     api = jasmine.createSpyObj<LabBuilderService>('LabBuilderService', [
       'servers', 'lab', 'templates', 'networks', 'networkCards', 'validateYaml', 'checkOnServer', 'composeFile', 'uploadCompose', 'create', 'update',
-      'publish', 'unpublish',
+      'publish', 'unpublish', 'bases', 'blueprint', 'saveBlueprint', 'uploadMachineFile', 'deleteMachineFile', 'build',
     ]);
     api.servers.and.returnValue(of([
       server('dock-01', ServerType.DOCKER_HOST, LabStatus.OFFLINE),
@@ -347,5 +348,180 @@ describe('LabBuilderStore', () => {
     expect(limitValue('abc', 100)).toBeNull();
     expect(limitValue('45.4', 100)).toBe(45);
     expect(limitValue('500', 100)).toBe(100);
+  });
+});
+
+describe('LabBuilderStore base machines', () => {
+  let api: jasmine.SpyObj<LabBuilderService>;
+  const LINUX = 'amaterasu-labs/base-linux:1.0';
+  const WEB = 'amaterasu-labs/base-web:1.0';
+  const DB = 'amaterasu-labs/base-postgres:1.0';
+  const bases: BuilderBase[] = [
+    { image: LINUX, id: 'linux', name: 'Linux box', description: 'Players SSH in here', role: 'bastion', files: '/home/player', port: null, accounts: true },
+    { image: WEB, id: 'web', name: 'Web server', description: 'Apache and PHP', role: 'service', files: '/var/www/html', port: '80', accounts: false },
+    { image: DB, id: 'postgres', name: 'Database', description: 'PostgreSQL', role: 'service', files: '/docker-entrypoint-initdb.d', port: '5432', accounts: false },
+  ];
+  const agentHost = (id: string, online = true): Server => ({ ...server(id, ServerType.DOCKER_HOST, online ? LabStatus.ACTIVE : LabStatus.OFFLINE),
+    dockerConnection: 'AGENT' });
+  const blueprint = (patch: Partial<Blueprint> = {}): Blueprint => ({
+    machines: [], version: 1, builtVersion: null, builtAt: null, builtServerIds: [], images: {}, buildLog: {}, files: [], totalBytes: 0,
+    changedSinceBuild: true, ready: false, compose: null, ...patch,
+  });
+
+  beforeEach(() => {
+    api = jasmine.createSpyObj<LabBuilderService>('LabBuilderService', [
+      'servers', 'lab', 'templates', 'networks', 'networkCards', 'validateYaml', 'checkOnServer', 'composeFile', 'uploadCompose', 'create', 'update',
+      'publish', 'unpublish', 'bases', 'blueprint', 'saveBlueprint', 'uploadMachineFile', 'deleteMachineFile', 'build',
+    ]);
+    api.servers.and.returnValue(of([server('dock-ssh', ServerType.DOCKER_HOST), agentHost('dock-agent')]));
+    api.bases.and.returnValue(of(bases));
+    TestBed.configureTestingModule({
+      providers: [LabBuilderStore, { provide: LabBuilderService, useValue: api }, { provide: LabsStore, useValue: { load: jasmine.createSpy('load') } }],
+    });
+  });
+
+  async function newMachines() {
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init(null);
+    store.setSource('machines');
+    await flush();
+    return store;
+  }
+
+  it('offers starters from the bases of a Docker host with the agent', async () => {
+    const store = await newMachines();
+    expect(store.isMachines()).toBeTrue();
+    expect(store.hasCompose()).toBeFalse();
+    expect(store.serverId()).toBe('dock-agent');
+    expect(api.bases).toHaveBeenCalledWith('dock-agent');
+    expect(store.sourceReady()).toBeFalse();
+
+    expect(store.addStarter('linux')).toBeTrue();
+    expect(store.machines().map(m => [m.name, m.base, m.role, m.accounts])).toEqual([['box', LINUX, 'bastion', true]]);
+    store.addStarter('web');
+    expect(store.machines().map(m => m.name)).toEqual(['box', 'web']);
+    expect(store.machines()[1].role).toBe('service');
+    store.addStarter('database');
+    expect(store.machines().map(m => [m.name, m.base])).toEqual([['box', LINUX], ['db', DB]]);
+    expect(store.sourceReady()).toBeTrue();
+    expect(store.dirty()).toBeTrue();
+  });
+
+  it('says a host without the agent cannot build machines', async () => {
+    api.servers.and.returnValue(of([server('dock-ssh', ServerType.DOCKER_HOST)]));
+    const store = await newMachines();
+    expect(store.basesLoad()).toBe('error');
+    expect(store.basesError()).toContain('does not run the Amaterasu agent');
+    expect(store.addStarter('linux')).toBeFalse();
+  });
+
+  it('adds and removes machines, naming each after its base', async () => {
+    const store = await newMachines();
+    store.addStarter('linux');
+    store.addMachine(WEB);
+    store.addMachine(WEB);
+    expect(store.machines().map(m => m.name)).toEqual(['box', 'web', 'web2']);
+    store.updateMachine(2, { name: 'shop', setup: '#!/bin/sh\nchmod 600 /var/www/html/.env' });
+    expect(store.machines()[2].setup).toContain('chmod 600');
+    store.removeMachine(1);
+    expect(store.machines().map(m => m.name)).toEqual(['box', 'shop']);
+    store.removeMachine(0);
+    expect(store.machinesProblem()).toBe('Add a Linux box: players need one machine to SSH into');
+    expect(store.canSave()).toBeFalse();
+    for (let i = 0; i < 8; i++) store.addMachine(DB);
+    expect(store.machines().length).toBe(6);
+    expect(store.canAddMachine()).toBeFalse();
+  });
+
+  it('saves a new environment of machines, then uploads files into its machines', async () => {
+    const store = await newMachines();
+    store.update({ name: 'Shop break-in' });
+    store.addStarter('web');
+    await expectAsync(store.addFiles(0, [new File(['x'], 'notes.txt')])).toBeRejectedWithError('Save the draft first, then add files');
+
+    api.create.and.returnValue(of(lab({ id: 'lab9', name: 'Shop break-in', machineBuilder: true })));
+    api.saveBlueprint.and.callFake((_id, machines) => of(blueprint({ machines })));
+    await store.save();
+    const [request] = api.create.calls.mostRecent().args;
+    expect(request.machines).toBeTrue();
+    expect('dockerFile' in request).toBeFalse();
+    expect(api.saveBlueprint).toHaveBeenCalledWith('lab9', store.machines());
+    expect(store.machinesChanged()).toBeFalse();
+
+    api.uploadMachineFile.and.callFake((_id, file) => of({ id: `f-${file.name}`, name: file.name, contentType: 'text/plain', size: file.size, sha256: null }));
+    await store.addFiles(0, [new File(['key'], 'notes.txt')]);
+    await store.addFiles(1, [new File(['<?php'], 'index.php')]);
+    expect(store.machines()[0].files).toEqual([{ id: 'f-notes.txt', path: '/home/player/notes.txt', owner: 'player', mode: '0644' }]);
+    expect(store.machines()[1].files).toEqual([{ id: 'f-index.php', path: '/var/www/html/index.php', owner: 'www-data', mode: '0644' }]);
+    expect(store.machinesChanged()).toBeTrue();
+
+    store.updateFile(1, 0, { mode: '0640', path: '/var/www/html/admin/index.php' });
+    expect(store.machines()[1].files[0]).toEqual({ id: 'f-index.php', path: '/var/www/html/admin/index.php', owner: 'www-data', mode: '0640' });
+    store.updateFile(1, 0, { path: '/var/www/../etc/passwd' });
+    expect(store.machinesProblem()).toContain('. or .. folders');
+    store.removeFile(1, 0);
+    expect(store.machines()[1].files).toEqual([]);
+    await expectAsync(store.addFiles(0, [{ name: 'huge.iso', size: 51 * 1024 * 1024 } as File])).toBeRejectedWithError('huge.iso is over 50 MB');
+  });
+
+  it('builds after saving, and says whether the build is current', async () => {
+    const machines = [{ name: 'box', base: LINUX, role: 'bastion' as const, accounts: true, setup: null, files: [] }];
+    api.lab.and.returnValue(of(lab({ machineBuilder: true })));
+    api.blueprint.and.returnValue(of(blueprint({ machines, version: 2, builtVersion: 1, builtAt: '2026-12-14T09:00:00Z' })));
+    api.update.and.returnValue(of(lab({ machineBuilder: true })));
+    const store = TestBed.inject(LabBuilderStore);
+    await store.init('lab1');
+    await flush();
+    expect(store.isMachines()).toBeTrue();
+    expect(store.built()).toBeFalse();
+    expect(store.publishBlocker()).toBe('Build the machines first');
+
+    store.updateMachine(0, { setup: 'useradd -m alice' });
+    api.saveBlueprint.and.callFake((_id, saved) => of(blueprint({ machines: saved, version: 2, builtVersion: 1 })));
+    const built = blueprint({ machines: [{ ...machines[0], setup: 'useradd -m alice' }], version: 2, builtVersion: 2, changedSinceBuild: false,
+      ready: true, builtAt: '2026-12-14T10:00:00Z', buildLog: { box: ['Step 1/2', 'done'] }, compose: 'services: {}' });
+    api.build.and.returnValue(of({ built: true, machine: null, server: null, message: 'Built version 2', log: [], blueprint: built }));
+    const outcome = await store.build();
+    expect(api.saveBlueprint).toHaveBeenCalled();
+    expect(api.build).toHaveBeenCalledWith('lab1');
+    expect(outcome.built).toBeTrue();
+    expect(store.built()).toBeTrue();
+    expect(store.original()?.ready).toBeTrue();
+    expect(store.publishBlocker()).toBeNull();
+
+    api.build.and.returnValue(of({ built: false, machine: 'box', server: 'dock-agent', message: 'setup.sh exited with 1', log: ['+ exit 1'],
+      blueprint: { ...built, version: 3, changedSinceBuild: true } }));
+    store.updateMachine(0, { setup: 'exit 1' });
+    api.saveBlueprint.and.callFake((_id, saved) => of(blueprint({ machines: saved, version: 3, builtVersion: 2 })));
+    const failed = await store.build();
+    expect(failed.built).toBeFalse();
+    expect(store.buildOutcome()?.log).toEqual(['+ exit 1']);
+    expect(store.blueprint()?.builtVersion).toBe(2);
+    expect(store.built()).toBeFalse();
+  });
+
+  it('words the build state for staff', () => {
+    const when = () => '5 minutes ago';
+    expect(buildState(null, false, when)).toBe('');
+    expect(buildState(blueprint({ machines: [] }), true, when)).toBe('Not built yet: build it before players can start it');
+    expect(buildState(blueprint({ builtVersion: 3, version: 3, changedSinceBuild: false, builtAt: 'x' }), false, when))
+      .toBe('Built version 3 · 5 minutes ago');
+    expect(buildState(blueprint({ builtVersion: 3, version: 3, changedSinceBuild: false }), true, when))
+      .toBe('Changed since the last build: build again before players can start it');
+    expect(buildState(blueprint({ builtVersion: 3, version: 4 }), false, when))
+      .toBe('Changed since the last build: build again before players can start it');
+  });
+
+  it('checks machines as the API does', () => {
+    const box = { name: 'box', base: LINUX, role: 'bastion' as const, accounts: true, setup: null, files: [] };
+    expect(machinesProblem([])).toBe('Add a machine');
+    expect(machinesProblem([box])).toBeNull();
+    expect(machinesProblem([{ ...box, name: 'Box' }])).toContain('lowercase letters');
+    expect(machinesProblem([box, { ...box }])).toBe('Two machines are named box');
+    expect(machinesProblem([box, { ...box, name: 'box2' }])).toBe('Only one machine can be the one players SSH into');
+    expect(machinesProblem([{ ...box, files: [{ id: 'f', path: 'notes.txt', owner: null, mode: null }] }])).toContain('Start the path with /');
+    expect(machinesProblem([{ ...box, files: [{ id: 'f', path: '/a', owner: 'Root', mode: null }] }])).toContain('not a valid user name');
+    expect(machinesProblem([{ ...box, files: [{ id: 'f', path: '/a', owner: null, mode: '999' }] }])).toContain('octal mode');
+    expect(machinesProblem([{ ...box, setup: 'x'.repeat(64 * 1024 + 1) }])).toContain('over 64 KB');
   });
 });

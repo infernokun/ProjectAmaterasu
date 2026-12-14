@@ -27,6 +27,8 @@ export interface CatalogLab {
   sharedConsolesForPlayers?: boolean;
   /** What one copy needs, set by its author; null figures are derived from the machines. */
   copySpec?: CopySpec;
+  /** Built from base machines; Amaterasu writes its compose file. */
+  machineBuilder?: boolean;
 }
 
 /** Memory in GB and CPU cores for one copy; null derives it from the templates or the services' limits. */
@@ -62,6 +64,83 @@ export interface LabRequest {
   sharedConsolesForPlayers?: boolean;
   /** Replaces both figures; a null one is derived. */
   copySpec?: CopySpec;
+  /** A new Docker environment built from base machines, without a compose file. */
+  machines?: boolean;
+}
+
+/** A base image on a Docker host that machines start from (labelled amaterasu.base). */
+export interface BuilderBase {
+  image: string;
+  id: string;
+  name: string;
+  description: string;
+  /** bastion: players SSH in here. */
+  role: 'bastion' | 'service';
+  /** Where files go by default, such as /home/player. */
+  files: string | null;
+  port: string | null;
+  /** Per-player logins are made here. */
+  accounts: boolean;
+}
+
+/** An uploaded file placed in a machine. Owner null is root; mode null is 0644. */
+export interface MachinePlacement {
+  id: string;
+  path: string;
+  owner: string | null;
+  mode: string | null;
+}
+
+export interface Machine {
+  name: string;
+  base: string;
+  role: 'bastion' | 'service';
+  accounts: boolean;
+  setup: string | null;
+  files: MachinePlacement[];
+}
+
+/** An uploaded machine file, without its bytes. */
+export interface MachineFile {
+  id: string;
+  name: string;
+  contentType: string | null;
+  size: number;
+  sha256: string | null;
+}
+
+/** An environment's machines as the API keeps them, with its files and the last build. */
+export interface Blueprint {
+  machines: Machine[];
+  version: number;
+  builtVersion: number | null;
+  /** ISO instant. */
+  builtAt: string | null;
+  builtServerIds: string[];
+  images: Record<string, string>;
+  buildLog: Record<string, string[]>;
+  files: MachineFile[];
+  totalBytes: number;
+  changedSinceBuild: boolean;
+  ready: boolean;
+  /** The compose file Amaterasu wrote at the last build; null before one. */
+  compose: string | null;
+}
+
+export interface RoomSummary {
+  id: string;
+  name: string;
+  environmentMode: 'NONE' | 'SHARED' | 'PER_TEAM' | 'PER_PLAYER';
+}
+
+/** A build: done, or the machine that failed with the agent's log; the previous build stays when one fails. */
+export interface BuildOutcome {
+  built: boolean;
+  machine: string | null;
+  server: string | null;
+  message: string;
+  log: string[];
+  blueprint: Blueprint;
 }
 
 export interface VmTemplate {
@@ -183,6 +262,71 @@ export class LabBuilderService {
   delete(labId: string): Observable<unknown> {
     return this.http.delete(this.url(`/labs/${labId}`));
   }
+
+  /** The bases on a Docker host with the agent. */
+  bases(serverId: string): Observable<BuilderBase[]> {
+    return this.http.get<ApiResponse<BuilderBase[]>>(this.url('/labs/builder/bases'), { params: { remoteServerId: serverId } })
+      .pipe(map(r => r.data ?? []));
+  }
+
+  blueprint(labId: string): Observable<Blueprint> {
+    return this.http.get<ApiResponse<any>>(this.url(`/labs/${labId}/blueprint`)).pipe(map(r => toBlueprint(r.data)));
+  }
+
+  saveBlueprint(labId: string, machines: Machine[]): Observable<Blueprint> {
+    return this.http.put<ApiResponse<any>>(this.url(`/labs/${labId}/blueprint`), { machines }).pipe(map(r => toBlueprint(r.data)));
+  }
+
+  uploadMachineFile(labId: string, file: File): Observable<MachineFile> {
+    const form = new FormData();
+    form.append('file', file, file.name);
+    return this.http.post<ApiResponse<MachineFile>>(this.url(`/labs/${labId}/machine-files`), form).pipe(map(r => r.data));
+  }
+
+  deleteMachineFile(labId: string, fileId: string): Observable<Blueprint> {
+    return this.http.delete<ApiResponse<any>>(this.url(`/labs/${labId}/machine-files/${fileId}`)).pipe(map(r => toBlueprint(r.data)));
+  }
+
+  /** The lab an environment is being built for, to go back to it. */
+  room(roomId: string): Observable<RoomSummary> {
+    return this.http.get<ApiResponse<any>>(this.url(`/room/${roomId}`)).pipe(map(r => ({
+      id: r.data?.id ?? roomId, name: r.data?.name ?? 'the lab',
+      environmentMode: r.data?.environmentId ? r.data?.environmentMode ?? 'NONE' : 'NONE',
+    })));
+  }
+
+  /** Makes this environment the one the lab runs. */
+  useForRoom(roomId: string, labId: string, environmentMode: string): Observable<unknown> {
+    return this.http.put(this.url(`/room/${roomId}`), { environmentMode, environmentId: labId });
+  }
+
+  /** Builds every machine on the Docker hosts; can take minutes. */
+  build(labId: string): Observable<BuildOutcome> {
+    return this.http.post<ApiResponse<any>>(this.url(`/labs/${labId}/build`), {}).pipe(map(r => ({
+      built: !!r.data?.built, machine: r.data?.machine ?? null, server: r.data?.server ?? null, message: r.data?.message ?? '',
+      log: r.data?.log ?? [], blueprint: toBlueprint(r.data?.blueprint),
+    })));
+  }
+}
+
+function toBlueprint(raw: any): Blueprint {
+  return {
+    machines: (raw?.machines ?? []).map((m: any) => ({
+      name: m.name, base: m.base, role: m.role === 'bastion' ? 'bastion' : 'service', accounts: !!m.accounts, setup: m.setup ?? null,
+      files: (m.files ?? []).map((f: any) => ({ id: f.id, path: f.path, owner: f.owner ?? null, mode: f.mode ?? null })),
+    })),
+    version: raw?.version ?? 1,
+    builtVersion: raw?.builtVersion ?? null,
+    builtAt: raw?.builtAt ?? null,
+    builtServerIds: raw?.builtServerIds ?? [],
+    images: raw?.images ?? {},
+    buildLog: raw?.buildLog ?? {},
+    files: raw?.files ?? [],
+    totalBytes: raw?.totalBytes ?? 0,
+    changedSinceBuild: raw?.changedSinceBuild !== false,
+    ready: !!raw?.ready,
+    compose: raw?.compose ?? null,
+  };
 }
 
 function toLab(raw: any): CatalogLab {
@@ -207,5 +351,6 @@ function toLab(raw: any): CatalogLab {
     securityOnionDataset: raw.securityOnionDataset ?? null,
     sharedConsolesForPlayers: raw.sharedConsolesForPlayers === true,
     copySpec: { memoryGb: raw.memoryGb ?? null, cpuCores: raw.cpuCores ?? null },
+    machineBuilder: raw.machineBuilder === true,
   };
 }

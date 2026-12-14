@@ -72,6 +72,13 @@
         }
       </div>
       <span class="help">{{ envHelp() }} Environments are built under Build, Environments.</span>
+      <div class="row machines-row">
+        <button type="button" class="btn sm build-machines" [disabled]="makingMachines()" (click)="buildMachines()">
+          @if (makingMachines()) { <app-icon name="spinner" size="sm" [spin]="true" /> } @else { <app-icon name="server" size="sm" /> }
+          Build machines for this lab
+        </button>
+        <span class="small muted">Pick a Linux box, a web server or a database, add files and a setup script. No compose file needed.</span>
+      </div>
       @if (consolesNote(); as note) {
         <span class="help consoles-note">{{ note }} <a [routerLink]="['/build/environments', envId()]">Change it in the environment</a></span>
       }

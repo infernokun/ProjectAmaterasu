@@ -6,6 +6,11 @@
 } @else if (store.status() !== 'loaded') {
   <app-skeleton variant="card" [count]="2" label="Loading the lab" />
 } @else {
+  @if (roomInfo(); as room) {
+    <div class="row">
+      <a class="btn sm ghost back-link" [routerLink]="['/build/labs', room.id]" [queryParams]="{ step: 'environment' }">Back to {{ room.name }}</a>
+    </div>
+  }
   <div class="page-head">
     <div>
       <div class="row">
@@ -57,6 +62,17 @@
                     (click)="pickType(types.MIXED)"><app-icon name="layers" size="sm" />VMs + containers</button>
           </div>
         </div>
+        @if (store.isCompose()) {
+          <div class="field"><span class="label" id="source-label">Machines from</span>
+            <div class="seg source-seg" role="group" aria-labelledby="source-label">
+              <button type="button" [class.on]="!store.isMachines()" [attr.aria-pressed]="!store.isMachines()"
+                      [disabled]="!!store.labId() && store.isMachines()" (click)="store.setSource('compose')">A compose file</button>
+              <button type="button" [class.on]="store.isMachines()" [attr.aria-pressed]="store.isMachines()"
+                      [disabled]="!!store.labId() && !store.isMachines()" (click)="store.setSource('machines')">Base machines</button>
+            </div>
+            <span class="help">{{ store.isMachines() ? 'Pick ready-made machines, add files and a setup script. Amaterasu writes the compose file.' : 'Paste or upload a docker-compose.yml.' }}</span>
+          </div>
+        }
         <div class="form-grid">
           <label class="field"><span class="label">Name</span>
             <input class="input" [value]="store.name()" (input)="store.update({ name: value($event) })" maxlength="80"
@@ -153,6 +169,131 @@
         </label>
       </section>
 
+      @if (store.isMachines()) {
+        <section class="card stack" aria-labelledby="machines-h">
+          <div>
+            <h2 class="h2" id="machines-h">Machines</h2>
+            <div class="small muted">Each team copy gets these machines on a private network with no internet. Players SSH into the Linux box and reach the others by name.</div>
+          </div>
+          @switch (store.basesLoad()) {
+            @case ('loading') { <app-skeleton variant="rows" [count]="2" label="Loading the bases" /> }
+            @case ('error') {
+              <div class="banner bad" role="alert"><app-icon name="alert" /><div class="grow">{{ store.basesError() }}</div></div>
+            }
+          }
+          @if (!store.machines().length) {
+            <div class="starters">
+              <button type="button" class="starter" [disabled]="!store.bases().length" (click)="starter('linux')">
+                <app-icon name="terminal" /><strong>Linux box</strong><span class="small muted">One machine players SSH into</span>
+              </button>
+              <button type="button" class="starter" [disabled]="!store.bases().length" (click)="starter('web')">
+                <app-icon name="code" /><strong>Web server</strong><span class="small muted">A Linux box and a web server</span>
+              </button>
+              <button type="button" class="starter" [disabled]="!store.bases().length" (click)="starter('database')">
+                <app-icon name="server" /><strong>Database</strong><span class="small muted">A Linux box and a database</span>
+              </button>
+            </div>
+          }
+          @for (machine of store.machines(); track $index; let i = $index) {
+            @let base = baseOf(machine);
+            <div class="machine stack" [attr.aria-label]="'Machine ' + machine.name">
+              <div class="row between">
+                <div class="row">
+                  <span class="tag" [class.accent]="machine.role === 'bastion'">{{ base?.name ?? machine.base }}</span>
+                  @if (machine.role === 'bastion') { <span class="small muted">Players SSH in here</span> }
+                </div>
+                <button type="button" class="btn sm ghost" [attr.aria-label]="'Remove ' + machine.name" (click)="removeMachine(i)">
+                  <app-icon name="trash" size="sm" />Remove
+                </button>
+              </div>
+              <label class="field"><span class="label">Name</span>
+                <input class="input mono machine-name" maxlength="31" autocomplete="off" spellcheck="false" [value]="machine.name"
+                       (input)="store.updateMachine(i, { name: value($event) })">
+                <span class="help">Its hostname on the lab network</span>
+              </label>
+              <div class="field"><span class="label">Files</span>
+                @if (machine.files.length) {
+                  <div class="table-wrap">
+                    <table class="t files-table">
+                      <thead><tr><th>File</th><th>Path</th><th>Owner</th><th>Mode</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
+                      <tbody>
+                        @for (file of machine.files; track $index; let f = $index) {
+                          <tr>
+                            <td><span class="mono">{{ fileName(file) }}</span> <span class="small muted">{{ fileSize(file) }}</span></td>
+                            <td><input class="input mono path-input" spellcheck="false" [value]="file.path" [attr.aria-label]="'Path of ' + fileName(file)"
+                                       (change)="store.updateFile(i, f, { path: value($event) })"></td>
+                            <td>
+                              <select class="input owner-pick" [attr.aria-label]="'Owner of ' + fileName(file)" (change)="pickOwner(i, f, value($event))">
+                                @for (owner of owners; track owner) { <option [value]="owner" [selected]="ownerChoice(file) === owner">{{ owner }}</option> }
+                                <option value="custom" [selected]="ownerChoice(file) === 'custom'">Custom</option>
+                              </select>
+                              @if (ownerChoice(file) === 'custom') {
+                                <input class="input mono custom-owner" placeholder="user" maxlength="32" [value]="file.owner ?? ''"
+                                       [attr.aria-label]="'Custom owner of ' + fileName(file)" (change)="store.updateFile(i, f, { owner: value($event).trim() })">
+                              }
+                            </td>
+                            <td>
+                              <select class="input mode-pick" [attr.aria-label]="'Mode of ' + fileName(file)" (change)="pickMode(i, f, value($event))">
+                                @for (mode of modes; track mode.value) { <option [value]="mode.value" [selected]="modeChoice(file) === mode.value">{{ mode.label }}</option> }
+                                <option value="custom" [selected]="modeChoice(file) === 'custom'">Custom</option>
+                              </select>
+                              @if (modeChoice(file) === 'custom') {
+                                <input class="input mono custom-mode" placeholder="0700" maxlength="4" [value]="file.mode ?? ''"
+                                       [attr.aria-label]="'Custom mode of ' + fileName(file)" (change)="store.updateFile(i, f, { mode: value($event).trim() })">
+                              }
+                            </td>
+                            <td class="r"><button type="button" class="btn sm ghost" [attr.aria-label]="'Remove ' + fileName(file) + ' from ' + machine.name"
+                                                  (click)="store.removeFile(i, f)"><app-icon name="trash" size="sm" /></button></td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                }
+                <div class="dropzone" [class.over]="dropTarget() === i" [class.off]="!store.labId()"
+                     (dragover)="dragOver($event, i)" (dragleave)="dropTarget.set(null)" (drop)="dropped($event, i)">
+                  @if (store.labId()) {
+                    <label class="btn sm">
+                      <app-icon name="upload" size="sm" />Upload files
+                      <input type="file" multiple class="visually-hidden" (change)="pickFiles($event, i)">
+                    </label>
+                    <span class="small muted">or drop them here. They go in {{ base?.files ?? '/root' }} unless you change the path.</span>
+                  } @else {
+                    <span class="small muted">Save the draft to add files.</span>
+                  }
+                </div>
+              </div>
+              <label class="field"><span class="label">Setup script</span>
+                <textarea class="input mono setup" rows="5" spellcheck="false" placeholder="#!/bin/sh" [value]="machine.setup ?? ''"
+                          (input)="store.updateMachine(i, { setup: value($event) })"></textarea>
+                <span class="help">Runs once as root while building, with no internet. Create users, plant hidden files, set permissions.</span>
+              </label>
+            </div>
+          }
+          @if (store.machines().length && store.machinesProblem(); as problem) {
+            <div class="banner warn machines-problem"><app-icon name="alert" /><div>{{ problem }}</div></div>
+          }
+          @if (store.machines().length) {
+            <div class="field"><span class="label">Add machine</span>
+              <div class="bases">
+                @for (base of store.bases(); track base.image) {
+                  <button type="button" class="base-pick" [disabled]="!store.canAddMachine()" (click)="store.addMachine(base.image)">
+                    <strong>{{ base.name }}</strong><span class="small muted">{{ base.description || base.image }}</span>
+                  </button>
+                }
+              </div>
+              @if (!store.canAddMachine() && store.bases().length) { <span class="help">An environment can have up to 6 machines.</span> }
+            </div>
+          }
+        </section>
+
+        @if (composeWritten(); as compose) {
+          <details class="card compose-written">
+            <summary class="h2">Compose file Amaterasu wrote</summary>
+            <pre class="mono log">{{ compose }}</pre>
+          </details>
+        }
+      }
       @if (store.hasCompose()) {
         <section class="card flush" aria-labelledby="src-h">
           <div class="card-head">
@@ -261,6 +402,52 @@
     </div>
 
     <aside class="col-side">
+      @if (store.isMachines()) {
+        <section class="card stack" aria-labelledby="build-h">
+          <div class="row between">
+            <h2 class="h2" id="build-h">Build</h2>
+            @if (store.building()) {
+              <span class="chip s-work"><span class="dot"></span>Building</span>
+            } @else if (store.built()) {
+              <span class="chip s-active"><span class="dot"></span>Built</span>
+            } @else {
+              <span class="chip s-off"><span class="dot"></span>Not built</span>
+            }
+          </div>
+          <p class="small dim">Each Docker host with the agent builds the machines from their bases, offline. Then Amaterasu writes the compose file and checks it.</p>
+          <button type="button" class="btn primary block build-btn" [disabled]="store.building() || store.saving() || !store.canSave()"
+                  [title]="store.machinesProblem() ?? ''" (click)="build()">
+            @if (store.building()) { <app-icon name="spinner" size="sm" [spin]="true" /> }
+            {{ store.building() ? 'Building, this can take a few minutes' : store.built() ? 'Build again' : 'Build machines' }}
+          </button>
+          @if (buildStateText()) { <div class="small build-state" [class.s-warn]="!store.built()">{{ buildStateText() }}</div> }
+          @if (store.buildOutcome(); as outcome) {
+            @if (!outcome.built) {
+              <div class="banner bad build-failed" role="alert"><app-icon name="alert" />
+                <div>{{ outcome.machine ? outcome.machine + (outcome.server ? ' on ' + outcome.server : '') + ': ' : '' }}{{ outcome.message }}. The last build stays in place.</div>
+              </div>
+              @if (outcome.log.length) {
+                <details class="build-log" open>
+                  <summary class="small">Log of {{ outcome.machine ?? 'the build' }}</summary>
+                  <pre class="mono log">{{ outcome.log.join('\n') }}</pre>
+                </details>
+              }
+            } @else if (outcome.message !== 'Built version ' + store.blueprint()?.builtVersion) {
+              <div class="banner warn"><app-icon name="alert" /><div>{{ outcome.message }}</div></div>
+            }
+          }
+          @for (log of buildLogs(); track log.name) {
+            <details class="build-log">
+              <summary class="small">Log of {{ log.name }}</summary>
+              <pre class="mono log">{{ log.lines.join('\n') || 'Nothing logged' }}</pre>
+            </details>
+          }
+          @if (roomInfo(); as room) {
+            <button type="button" class="btn block use-for-room" [disabled]="!canUseForRoom()"
+                    [title]="canUseForRoom() ? '' : 'Build the machines first'" (click)="useForRoom()">Use for {{ room.name }}</button>
+          }
+        </section>
+      } @else {
       <section class="card stack" aria-labelledby="val-h">
         <div class="row between">
           <h2 class="h2" id="val-h">Validation</h2>
@@ -291,6 +478,7 @@
           </div>
         }
       </section>
+      }
 
       <section class="card stack" aria-labelledby="est-h">
         <h2 class="h2" id="est-h">Capacity check</h2>
@@ -325,7 +513,13 @@
                 <span class="chip" [class]="'s-' + server.cell.tone">{{ server.cell.label }}</span>
               </div>
               @if (server.missingImages.length) {
-                <div class="small muted runs-note">Load {{ server.missingImages.join(', ') }} on {{ server.serverName }}; hosts never pull.</div>
+                <div class="small muted runs-note">
+                  @if (store.isMachines()) {
+                    Build again to put the machines on {{ server.serverName }}.
+                  } @else {
+                    Load {{ server.missingImages.join(', ') }} on {{ server.serverName }}; hosts never pull.
+                  }
+                </div>
               }
             } @empty {
               <div class="small dim">No {{ store.isCompose() ? 'Docker host' : 'Proxmox node' }} yet.</div>
@@ -339,7 +533,7 @@
       <section class="card stack" aria-labelledby="prev-h">
         <h2 class="h2" id="prev-h">What teams will see</h2>
         <div class="card stack preview">
-          <div class="row between"><span class="tag">{{ store.isMixed() ? 'VMs and containers' : store.isCompose() ? 'Docker Compose' : 'Proxmox VM' }}</span>
+          <div class="row between"><span class="tag">{{ store.isMixed() ? 'VMs and containers' : store.isMachines() ? 'Base machines' : store.isCompose() ? 'Docker Compose' : 'Proxmox VM' }}</span>
             <span class="small muted">{{ unitsLabel() }}</span></div>
           <strong>{{ title() }}</strong>
           <span class="small dim">{{ store.description() || 'No description yet.' }}</span>
