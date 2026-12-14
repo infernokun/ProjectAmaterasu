@@ -31,6 +31,7 @@ public class LabController extends BaseController {
     private final LabFileUploadService labFileUploadService;
     private final RemoteServerService remoteServerService;
     private final CurrentUser currentUser;
+    private final com.infernokun.amaterasu.services.entity.ctf.LabTestService labTestService;
 
     /** Authors and admins get drafts too; everyone else only sees published labs. */
     @GetMapping
@@ -261,6 +262,7 @@ public class LabController extends BaseController {
     /** Removes a lab from the catalog; refused with 409 while any team has it deployed. */
     @DeleteMapping("/{labId}")
     public ResponseEntity<ApiResponse<Boolean>> deleteLabFromCatalog(@PathVariable String labId) {
+        labTestService.environmentDeleting(labId);
         if (!labService.deleteLabItem(labId)) {
             throw new ResourceNotFoundException("Lab " + labId + " not found");
         }
@@ -269,6 +271,7 @@ public class LabController extends BaseController {
 
     @DeleteMapping("delete-item/{labId}")
     public ResponseEntity<ApiResponse<Boolean>> deleteLabItem(@PathVariable String labId) {
+        labTestService.environmentDeleting(labId);
         return ResponseEntity.status(HttpStatus.OK)
                 .body(ApiResponse.<Boolean>builder()
                         .code(HttpStatus.OK.value())

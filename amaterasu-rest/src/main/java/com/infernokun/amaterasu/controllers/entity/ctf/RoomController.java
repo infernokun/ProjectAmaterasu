@@ -55,6 +55,7 @@ public class RoomController {
     private final CurrentUser currentUser;
     private final AuditService auditService;
     private final RoomPointsService roomPointsService;
+    private final com.infernokun.amaterasu.services.entity.ctf.LabTestService labTestService;
     private final org.springframework.context.ApplicationEventPublisher events;
 
     @GetMapping
@@ -345,6 +346,7 @@ public class RoomController {
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResponse<Void>> deleteRoom(@PathVariable String id) {
         Room deleted = this.roomService.deleteRoom(id);
+        labTestService.roomDeleted(id);
         auditService.record("ROOM_DELETED", "ROOM", id, deleted.getName(), null, null);
         return ResponseEntity.ok(
                 ApiResponse.<Void>builder()

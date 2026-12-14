@@ -35,8 +35,9 @@ public class LabTrackerLiveController {
     /** All labs still on a team. SecurityConfig limits this to facilitators and admins. */
     @GetMapping("/overview")
     public ResponseEntity<ApiResponse<List<LabTracker>>> overview() {
+        // Authors' test copies are listed with their lab, not with the teams'
         List<LabTracker> trackers = labTrackerService.findAllLabTrackers().stream()
-                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && !tracker.isTestCopy())
                 .toList();
         return buildSuccessResponse("Lab trackers for every team", trackers, HttpStatus.OK);
     }

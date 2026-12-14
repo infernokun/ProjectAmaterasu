@@ -157,6 +157,10 @@ public class TeamResolver {
         if (user == null || tracker == null || tracker.isShared()) {
             return false;
         }
+        // Only its author works in a test copy (CurrentUser checks it apart; this sends them its updates)
+        if (tracker.isTestCopy()) {
+            return tracker.getTesterUserId().equals(user.getId());
+        }
         String environmentId = tracker.getLabStarted() != null ? tracker.getLabStarted().getId() : null;
         List<Room> rooms = environmentId == null ? List.of() : roomRepository.findAll().stream()
                 .filter(room -> room.effectiveMode().ownsCopies() && environmentId.equals(room.getEnvironmentId()))

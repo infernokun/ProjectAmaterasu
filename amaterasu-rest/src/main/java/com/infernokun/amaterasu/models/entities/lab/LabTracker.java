@@ -76,6 +76,10 @@ public class LabTracker extends StoredObject {
     private Boolean solo;
     /** The player who owns a per-player copy; null for every other copy. */
     private String ownerUserId;
+    /** A test copy: the lab (room) an author tries it for. Players never see or count it. */
+    private String testRoomId;
+    /** A test copy: the author it belongs to. */
+    private String testerUserId;
     /** When a running copy pauses on its own, from its lab's copyLifetimeMinutes; null without a limit. */
     @JsonFormat(shape = JsonFormat.Shape.STRING)
     private Instant expiresAt;
@@ -137,6 +141,12 @@ public class LabTracker extends StoredObject {
     @JsonProperty(value = "teamLogin", access = JsonProperty.Access.READ_ONLY)
     public boolean teamLogin() {
         return PlayerLogins.team(this);
+    }
+
+    /** An author's private copy for trying a lab, set apart from every player's. */
+    @JsonIgnore
+    public boolean isTestCopy() {
+        return testerUserId != null;
     }
 
     @JsonIgnore

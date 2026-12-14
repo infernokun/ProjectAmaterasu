@@ -127,6 +127,25 @@ public class LabTrackerService extends BaseService {
                 .toList();
     }
 
+    /** Every test copy authors made of the lab that was not removed. */
+    public List<LabTracker> findTestCopies(String roomId) {
+        return labTrackerRepository.findByTestRoomId(roomId).stream()
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && tracker.isTestCopy())
+                .toList();
+    }
+
+    /** An author's own test copy of the lab, if it was not removed. */
+    public Optional<LabTracker> findTestCopy(String roomId, String userId) {
+        return findTestCopies(roomId).stream()
+                .filter(tracker -> tracker.getTesterUserId().equals(userId))
+                .max(java.util.Comparator.comparing(LabTracker::getUpdatedAt, java.util.Comparator.nullsFirst(java.util.Comparator.naturalOrder())));
+    }
+
+    /** Every test copy of every lab, removed ones included. */
+    public List<LabTracker> findAllTestCopies() {
+        return labTrackerRepository.findByTesterUserIdIsNotNull();
+    }
+
     public List<LabTracker> findLabTrackerByLabStatus(LabStatus labStatus) {
         return labTrackerRepository.findByLabStatus(labStatus);
     }
@@ -175,6 +194,8 @@ public class LabTrackerService extends BaseService {
                 .roomId(labTracker.getRoomId())
                 .solo(labTracker.getSolo())
                 .ownerUserId(labTracker.getOwnerUserId())
+                .testRoomId(labTracker.getTestRoomId())
+                .testerUserId(labTracker.getTesterUserId())
                 .expiresAt(labTracker.getExpiresAt())
                 .lastActivityAt(labTracker.getLastActivityAt())
                 .extensionsUsed(labTracker.getExtensionsUsed())
