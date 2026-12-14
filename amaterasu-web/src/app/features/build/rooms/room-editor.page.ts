@@ -16,9 +16,10 @@ import { LabBuilderPage } from '../labs/lab-builder.page';
 import { LeavesEdits } from '../../play/labs/edit/leave-edit.guard';
 import { EnvironmentView } from '../../play/data/play.models';
 import { ScenarioCardComponent } from '../../play/labs/scenario-card.component';
-import { AuthorChallenge, AuthoringService, EnvironmentMode, LabFileView, Person, RoomChanges, TeamCredit } from './authoring.service';
+import { AuthorChallenge, AuthoringService, EnvironmentMode, LabFileView, Person, RoomChanges, TeamCredit, TryItView } from './authoring.service';
+import { TryItComponent } from './try-it.component';
 
-type WizardStep = 'scenario' | 'environment' | 'questions' | 'teams' | 'publish';
+type WizardStep = 'scenario' | 'environment' | 'questions' | 'teams' | 'try' | 'publish';
 import { NEW_ID, RoomEditorStore, scheduleLabel } from './room-editor.store';
 import { DIFFICULTIES, wrapperParts } from './difficulties';
 import { ChallengeFormComponent } from './challenge-form.component';
@@ -34,7 +35,7 @@ export { DIFFICULTIES, wrapperParts } from './difficulties';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [RouterLink, CdkDropList, CdkDrag, CdkDragHandle, CdkDragPlaceholder, MatMenuModule, IconComponent,
     EmptyStateComponent, SkeletonComponent, MarkdownComponent, LabBuilderPage, ScenarioCardComponent, ChallengeFormComponent,
-    ScenarioFieldComponent, LabRulesFieldsComponent, CategoriesFieldComponent],
+    ScenarioFieldComponent, LabRulesFieldsComponent, CategoriesFieldComponent, TryItComponent],
   providers: [RoomEditorStore],
   templateUrl: './room-editor.page.html',
   styleUrl: './room-editor.page.scss',
@@ -60,6 +61,7 @@ export class RoomEditorPage implements LeavesEdits {
     { key: 'environment', label: 'Environment' },
     { key: 'questions', label: 'Questions' },
     { key: 'teams', label: 'Teams and scoring' },
+    { key: 'try', label: 'Try it' },
     { key: 'publish', label: 'Preview and publish' },
   ];
   protected readonly isNew = computed(() => this.roomId() === NEW_ID);
@@ -179,6 +181,17 @@ export class RoomEditorPage implements LeavesEdits {
     return checks;
   });
   protected readonly canPublish = computed(() => this.readiness().every(check => check.ok));
+  /** Try it as last loaded: which questions were answered in a test copy. */
+  protected readonly tryView = signal<TryItView | null>(null);
+  /** Questions that can be tried but have no tick that counts; publishing warns, never blocks. */
+  protected readonly untried = computed(() => {
+    const view = this.tryView();
+    return view ? view.tryable - view.answered : 0;
+  });
+  protected readonly untriedLine = computed(() => {
+    const n = this.untried();
+    return n === 1 ? '1 question was never answered in a test copy.' : `${n} questions were never answered in a test copy.`;
+  });
   /** An environment that is not running, so the preview reads like the lab page before a start. */
   protected readonly previewEnvironment = computed<EnvironmentView | null>(() => {
     const room = this.store.room();
@@ -192,12 +205,26 @@ export class RoomEditorPage implements LeavesEdits {
       const id = this.roomId();
       untracked(() => this.store.init(id));
     });
+    // The publish step warns about questions nobody answered in a test copy
+    effect(() => {
+      const id = this.store.room()?.id;
+      if (id && this.step() === 'publish' && !this.isNew()) untracked(() => void this.loadTry(id));
+    });
     effect(() => {
       const name = this.store.room()?.name;
       untracked(() => this.crumbs.set(this.fromLab()
         ? [{ label: 'Labs', link: '/labs' }, { label: name || 'Lab', link: ['/labs', this.roomId()] }, { label: 'Full editor' }]
         : [{ label: 'Build' }, { label: 'Labs', link: '/build/labs' }, { label: name || (this.isNew() ? 'New lab' : 'Lab') }]));
     });
+  }
+
+  private async loadTry(roomId: string): Promise<void> {
+    try {
+      this.tryView.set(await firstValueFrom(this.api.tryIt(roomId)));
+    } catch {
+      // Without it the lab still publishes; the warning just does not show
+      this.tryView.set(null);
+    }
   }
 
   /** Picking the owned-copies option keeps a PER_TEAM lab as it is. */
@@ -429,6 +456,7 @@ export class RoomEditorPage implements LeavesEdits {
       case 'environment': return room.environmentMode === 'NONE' || !!room.environmentId;
       case 'questions': return this.store.challenges().length > 0;
       case 'teams': return true;
+      case 'try': { const view = this.tryView(); return !!view && view.tryable > 0 && view.answered === view.tryable; }
       case 'publish': return room.published;
     }
   }

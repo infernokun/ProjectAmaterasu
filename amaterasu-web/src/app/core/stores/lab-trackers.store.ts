@@ -118,6 +118,10 @@ export const LabTrackersStore = signalStore(
         if (!tracker.id) {
           return;
         }
+        // Test copies live in the lab editor's Try it, never among the user's copies
+        if (tracker.testRoomId) {
+          return;
+        }
         const known = store.trackers().some(existing => existing.id === tracker.id);
         const own = tracker.ownerUserId ? tracker.ownerUserId === session.userId()
           : tracker.solo ? !store.teamIds().length : store.teamIds().includes(tracker.labOwner?.id ?? '');

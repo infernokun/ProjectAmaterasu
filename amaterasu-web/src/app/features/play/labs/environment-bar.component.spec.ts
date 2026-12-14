@@ -158,6 +158,26 @@ describe('EnvironmentBarComponent', () => {
     expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'pause', 'shared');
   });
 
+  it('lists authors\' test copies apart from the copies, with Stop only', async () => {
+    const test = { ...running, id: 't9', roomId: null, testRoomId: 'lab1', testerUserId: 'c1' };
+    render(view({ mode: 'PER_PLAYER', copyLabel: 'Your copy', copies: [], copiesRunning: 0, testCopies: [
+      copy({ target: 'test:c1', label: 'Test copy · aokafor', trackerId: 't9', tracker: test, status: 'RUNNING', server: 'pve-a',
+        serverOnline: true, userId: 'c1' }),
+    ] }));
+    const row = el().querySelector('.test-copy[data-target="test:c1"]')!;
+    expect(row.textContent).toContain('Test copy · aokafor');
+    expect(row.textContent).toContain('Running');
+    expect([...row.querySelectorAll('.btn')].map(b => b.textContent!.trim())).toEqual(['Stop']);
+    expect(el().querySelector('.copy[data-target="test:c1"]')).toBeNull();
+
+    confirm.open.and.returnValue(of('confirm'));
+    api.environmentAction.and.returnValue(of({ successful: true, message: 'Stopped', environment: null }));
+    row.querySelector<HTMLButtonElement>('.btn')!.click();
+    await fixture.whenStable();
+    expect(confirm.open.calls.mostRecent().args[0].title).toBe('Stop Test copy · aokafor?');
+    expect(api.environmentAction).toHaveBeenCalledWith('lab1', 'stop', 'test:c1');
+  });
+
   it('rebuilds a deployed copy on its server after saying what is lost', async () => {
     const red = { ...running, id: 't2', roomId: null, labOwner: { id: 'red' } };
     render(view({ mode: 'PER_TEAM', copyLabel: 'Solo copy', copies: [
