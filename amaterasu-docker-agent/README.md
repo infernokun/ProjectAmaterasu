@@ -2,8 +2,8 @@
 
 A small HTTPS service on each Docker lab host. The Amaterasu API drives lab copies through it instead of
 SSH: it runs one Compose project per copy, reports the host's stats and loaded images, and opens a
-terminal into a container. It never pulls or builds: images are loaded ahead of time, so it works with no
-internet at all. The API, the compose policy and the bastion contract are in [API.md](API.md).
+terminal into a container. It never pulls: images are loaded ahead of time, so it works with no internet at
+all. The only build it runs is a lab author's image from a builder base already on the host, offline (API.md, Builds). The API, the compose policy and the bastion contract are in [API.md](API.md).
 
 ## Host setup (Ubuntu, Debian, Fedora, RHEL or Alpine)
 

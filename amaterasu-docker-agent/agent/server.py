@@ -6,7 +6,7 @@ import tempfile
 
 from aiohttp import web
 
-from . import auth, compose, docker, host, usage
+from . import auth, build, compose, docker, host, usage
 from . import exec as terminal
 from .accounts import Accounts
 from .check import Checks
@@ -94,6 +94,14 @@ async def load_images(request):
     if not result.ok:
         raise AgentError("docker load failed", result.tail(), status=502, code="docker_error")
     return web.json_response({"loaded": host.parse_loaded(result.out)})
+
+
+async def build_image(request):
+    return web.json_response(await build.build(request, request.app[CONFIG]))
+
+
+async def remove_image(request):
+    return web.json_response(await build.remove(request.app[CONFIG], request.query.get("ref")))
 
 
 async def validate(request):
@@ -223,6 +231,8 @@ def create_app(config, token, fingerprint=""):
         web.get("/v1/images", list_images),
         web.post("/v1/images/check", check_images),
         web.post("/v1/images/load", load_images),
+        web.post("/v1/images/build", build_image),
+        web.delete("/v1/images", remove_image),
         web.post("/v1/compose/validate", validate),
         web.get("/v1/labs", list_labs),
         web.put(lab, put_lab),

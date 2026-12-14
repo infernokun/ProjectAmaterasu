@@ -132,6 +132,11 @@ async def health(config, fingerprint, labs):
     return body
 
 
+def amaterasu_labels(image):
+    labels = (image.get("Config") or {}).get("Labels") or {}
+    return {k: v for k, v in labels.items() if k.startswith("amaterasu.")}
+
+
 async def images(config):
     ids = await docker.check(["image", "ls", "-aq", "--no-trunc"], config.cmd_timeout, "Could not list images")
     unique = list(dict.fromkeys(ids.out.split()))
@@ -139,7 +144,7 @@ async def images(config):
         return []
     result = await docker.check(["image", "inspect", *unique], config.cmd_timeout, "Could not inspect images")
     listed = [{"id": i.get("Id"), "repoTags": i.get("RepoTags") or [], "size": i.get("Size"),
-               "created": i.get("Created")} for i in json.loads(result.out or "[]")]
+               "created": i.get("Created"), "labels": amaterasu_labels(i)} for i in json.loads(result.out or "[]")]
     return sorted(listed, key=lambda i: (not i["repoTags"], (i["repoTags"] or [""])[0]))
 
 
