@@ -99,6 +99,9 @@ class Config:
     cmd_timeout: float = 60
     load_timeout: float = 1800
     max_json_mb: int = 64
+    # Lab image builds (API.md, Builds)
+    build_timeout: float = 900
+    build_max_mb: int = 1024
     # Shared segments (VXLAN to Proxmox SDN): the peers a copy may join, and this host's underlay address
     vxlan_peers: list = field(default_factory=list)
     vxlan_local: str | None = None
@@ -162,6 +165,8 @@ class Config:
             cmd_timeout=float(env.get("AGENT_CMD_TIMEOUT", "60")),
             load_timeout=float(env.get("AGENT_LOAD_TIMEOUT", "1800")),
             max_json_mb=int(env.get("AGENT_MAX_JSON_MB", "64")),
+            build_timeout=float(env.get("AGENT_BUILD_TIMEOUT", "900")),
+            build_max_mb=int(env.get("AGENT_BUILD_MAX_MB", "1024")),
             vxlan_peers=peers,
             vxlan_local=local,
             vxlan_port=int(env.get("AGENT_VXLAN_PORT", "4789")),

@@ -131,10 +131,12 @@ all of them and `docker stats --no-stream` for the running ones. Cheap enough to
 ### `GET /v1/images`
 
 ```json
-{"images": [{"id": "sha256:…", "repoTags": ["nginx:1.27-alpine"], "size": 52300000, "created": "2026-10-01T12:00:00Z"}]}
+{"images": [{"id": "sha256:…", "repoTags": ["nginx:1.27-alpine"], "size": 52300000, "created": "2026-10-01T12:00:00Z",
+             "labels": {}}]}
 ```
 
-`size` is bytes. Untagged images are listed with `repoTags: []`.
+`size` is bytes. Untagged images are listed with `repoTags: []`. `labels` holds the image's `amaterasu.*` labels
+(`{}` when it has none), so builder bases (see Builds) can be told apart.
 
 ### `POST /v1/images/check`
 
@@ -156,6 +158,55 @@ streamed into `docker load`. Times out after `AGENT_LOAD_TIMEOUT` (default 1800 
 
 ```json
 {"loaded": ["nginx:1.27-alpine"]}
+```
+
+## Builds
+
+Lab authors make an image in the app from a **builder base** plus their own files and setup script. The host stays
+offline: a build uses only images already on it, and its `RUN` steps have no network.
+
+A builder base is any loaded image labelled `amaterasu.base` (a short id). These labels describe it to authors:
+
+| Label | Example |
+| ----- | ------- |
+| `amaterasu.base` | `linux` |
+| `amaterasu.base.name` | `Linux box` |
+| `amaterasu.base.description` | `Players SSH in as player` |
+| `amaterasu.base.role` | `bastion` (players log in here) or `service` |
+| `amaterasu.base.files` | `/home/player` (where an author's files usually go) |
+| `amaterasu.base.port` | `80` (the port it serves on the lab network, if any) |
+
+### `POST /v1/images/build?base=<ref>&tag=amaterasu-built/<name>:<version>`
+
+Body: a tar (`Content-Type: application/x-tar`, optionally gzip-compressed) of the build context, at most
+`AGENT_BUILD_MAX_MB` (default 1024) unpacked. Only these entries are accepted; links, devices and paths outside the
+context are refused:
+
+- `root/…`: files laid over the image's `/` (`root/var/www/html/index.php` becomes `/var/www/html/index.php`).
+- `setup.sh` (optional): runs once as root during the build, with no network. A `#!` line picks the shell; else `sh`.
+- `amaterasu-build.json` (optional): `{"files": [{"path": "/var/www/html/index.php", "owner": "www-data",
+  "group": "www-data", "mode": "0640"}]}`. Owners and modes are applied before `setup.sh` (which may change them);
+  `group` defaults to `owner`, `owner` to `root`, and `mode` to the file's mode in the tar (setuid bits only through
+  `mode`).
+
+The agent writes the Dockerfile itself (`FROM <base>`, `COPY root/ /`, one `RUN`), labels the result
+`amaterasu.built-from`, and tags it. One build runs at a time (409 `conflict` while another is running); it times out
+after `AGENT_BUILD_TIMEOUT` (default 900 s).
+
+```json
+{"image": "amaterasu-built/kestrel-web:3", "id": "sha256:…", "size": 412000000, "base": "amaterasu-labs/base-web:1.0",
+ "baseLabels": {"amaterasu.base": "web"}, "log": ["#5 [3/3] RUN sh /tmp/.amaterasu/build.sh", "…"]}
+```
+
+A failing build is 422 `build_failed` with the last 200 lines of the build log in `details`. A base that isn't on the
+host is 404; an image without `amaterasu.base` is 422 `policy_violation`.
+
+### `DELETE /v1/images?ref=amaterasu-built/<name>:<version>`
+
+Removes a built image. Only `amaterasu-built/…` tags; one that a container still uses is kept (409 `conflict`).
+
+```json
+{"removed": "amaterasu-built/kestrel-web:2"}
 ```
 
 ## Compose validation
@@ -683,6 +734,7 @@ a VXLAN port to the copy's bridge for that network, so containers and VMs are on
 | `AGENT_CAP_ALLOWLIST` | | Extra capabilities allowed in `cap_add`, comma-separated |
 | `AGENT_RESERVED_SUBNETS` | `192.168.10.0/24,192.168.20.0/24` | |
 | `AGENT_UP_TIMEOUT` / `AGENT_DOWN_TIMEOUT` / `AGENT_CMD_TIMEOUT` / `AGENT_LOAD_TIMEOUT` | `300` / `180` / `60` / `1800` | Seconds |
+| `AGENT_BUILD_TIMEOUT` / `AGENT_BUILD_MAX_MB` | `900` / `1024` | A lab image build: seconds, and the most its context may unpack to |
 | `AGENT_MAX_JSON_MB` | `64` | |
 | `AGENT_DEFAULT_MEM` / `AGENT_DEFAULT_PIDS` / `AGENT_DEFAULT_CPUS` | `512m` / `256` / `1.0` | [Resource limits](#resource-limits) for a service that sets none |
 | `AGENT_MAX_MEM` / `AGENT_MAX_PIDS` / `AGENT_MAX_CPUS` | `4g` / `4096` / `4` | The most a lab may set; more is refused |
