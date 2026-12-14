@@ -3,10 +3,12 @@ package com.infernokun.amaterasu.models.entities.lab;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.infernokun.amaterasu.models.LabBlueprint;
 import com.infernokun.amaterasu.models.entities.StoredObject;
 import com.infernokun.amaterasu.models.enums.LabStatus;
 import com.infernokun.amaterasu.models.enums.LabType;
 import com.infernokun.amaterasu.models.helper.IntegerListConverter;
+import com.infernokun.amaterasu.models.helper.LabBlueprintConverter;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -73,6 +75,20 @@ public class Lab extends StoredObject {
      */
     private Double memoryGb;
     private Double cpuCores;
+
+    /**
+     * Set on a Docker environment built from base machines (LabMachineService): Amaterasu writes its compose file
+     * from these. Never serialized: setup scripts can hold answers.
+     */
+    @JsonIgnore
+    @Column(columnDefinition = "TEXT")
+    @Convert(converter = LabBlueprintConverter.class)
+    private LabBlueprint blueprint;
+
+    /** Whether the environment is built from base machines rather than a pasted compose file. */
+    public boolean isMachineBuilder() {
+        return blueprint != null;
+    }
 
     public String toJsonString() throws JsonProcessingException {
         ObjectMapper objectMapper = new ObjectMapper();

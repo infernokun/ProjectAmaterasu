@@ -58,7 +58,8 @@ public class LabComposeService extends BaseService {
         if (lab.getComposeContent() != null && !lab.getComposeContent().isBlank()) {
             return Optional.of(lab.getComposeContent());
         }
-        return backfill(lab, preferred);
+        // Built from machines: no host ever had a file of its own
+        return lab.getBlueprint() != null ? Optional.empty() : backfill(lab, preferred);
     }
 
     public String require(Lab lab, RemoteServer preferred) {
@@ -72,7 +73,7 @@ public class LabComposeService extends BaseService {
         for (Lab lab : labRepository.findByLabType(LabType.DOCKER_COMPOSE)) {
             boolean missing = lab.getComposeContent() == null || lab.getComposeContent().isBlank();
             Instant lastMiss = missed.get(lab.getId());
-            if (lab.getStatus() == LabStatus.DELETED || !missing
+            if (lab.getStatus() == LabStatus.DELETED || !missing || lab.getBlueprint() != null
                     || lastMiss != null && lastMiss.plus(RETRY_MISSED).isAfter(Instant.now())) {
                 continue;
             }

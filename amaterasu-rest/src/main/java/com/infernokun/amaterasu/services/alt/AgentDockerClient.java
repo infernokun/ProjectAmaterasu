@@ -181,11 +181,16 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
     }
 
     JsonNode call(RemoteServer server, HttpMethod method, String path, Object body, Pool pool) {
+        return call(server, method, path, body, MediaType.APPLICATION_JSON, pool);
+    }
+
+    /** As above with a body of another type, such as a tar as a Resource, which is streamed. */
+    JsonNode call(RemoteServer server, HttpMethod method, String path, Object body, MediaType contentType, Pool pool) {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token(server));
         headers.setAccept(List.of(MediaType.APPLICATION_JSON));
         if (body != null) {
-            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setContentType(contentType);
         }
         PinnedTls.Expectation expectation = pins.expectation(server);
         if (expectation.firstContact()) {
@@ -406,6 +411,60 @@ public class AgentDockerClient extends BaseService implements DockerHostClient {
                     image.path("size").isNumber() ? image.path("size").asLong() : null, image.path("created").asText(null)));
         });
         return images;
+    }
+
+    /** A base image the builder starts machines from: one labelled amaterasu.base (API.md, Images). */
+    public record BuilderBase(String image, String id, String name, String description, String role, String files,
+                              String port, boolean accounts) {
+    }
+
+    private static final List<String> BASE_ORDER = List.of("linux", "web", "postgres");
+
+    /** The builder bases on the host: Linux box, web server and database first, then the others by name. */
+    public List<BuilderBase> bases(RemoteServer server) {
+        List<BuilderBase> bases = new ArrayList<>();
+        call(server, HttpMethod.GET, "/v1/images", null, Pool.QUICK).path("images").forEach(image -> {
+            JsonNode labels = image.path("labels");
+            String id = labels.path("amaterasu.base").asText("");
+            if (id.isBlank() || !image.path("repoTags").isArray() || image.path("repoTags").isEmpty()) {
+                return;
+            }
+            String ref = image.path("repoTags").get(0).asText();
+            bases.add(new BuilderBase(ref, id, labels.path("amaterasu.base.name").asText(id),
+                    labels.path("amaterasu.base.description").asText(""),
+                    "bastion".equals(labels.path("amaterasu.base.role").asText()) ? "bastion" : "service",
+                    labels.path("amaterasu.base.files").asText(null), labels.path("amaterasu.base.port").asText(null),
+                    "true".equalsIgnoreCase(labels.path("amaterasu.base.accounts").asText())));
+        });
+        bases.sort(Comparator.comparingInt((BuilderBase base) -> {
+                    int known = BASE_ORDER.indexOf(base.id());
+                    return known < 0 ? BASE_ORDER.size() : known;
+                })
+                .thenComparing(BuilderBase::name, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(BuilderBase::image));
+        return bases;
+    }
+
+    /** What the agent built: the tag, the image id and size, and its log. */
+    public record BuildResult(String image, String id, Long size, List<String> log) {
+    }
+
+    /**
+     * Builds {@code tag} from a builder base and a build context tar (POST /v1/images/build), offline on the host. May
+     * take minutes. Throws AgentException: build_failed with the log in its details, conflict while another build
+     * runs, not_found when the base is missing, policy_violation when it is not a base.
+     */
+    public BuildResult buildImage(RemoteServer server, String base, String tag, org.springframework.core.io.Resource context) {
+        // Both are checked against plain patterns, so they go in the query as they are
+        JsonNode result = call(server, HttpMethod.POST, "/v1/images/build?base=" + base + "&tag=" + tag, context,
+                MediaType.parseMediaType("application/x-tar"), Pool.LIFECYCLE);
+        return new BuildResult(result.path("image").asText(tag), result.path("id").asText(null),
+                result.path("size").isNumber() ? result.path("size").asLong() : null, strings(result.path("log")));
+    }
+
+    /** Removes a built image (DELETE /v1/images); throws AgentException, conflict while a container uses it. */
+    public void removeImage(RemoteServer server, String ref) {
+        call(server, HttpMethod.DELETE, "/v1/images?ref=" + ref, null, Pool.QUICK);
     }
 
     /**
