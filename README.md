@@ -173,6 +173,7 @@ Every compose setting has a default; see [`.env.example`](.env.example) for the 
 | `REGISTRY` / `NAMESPACE` / `TAG` | `docker.io` / `infernokun` / `latest` | Where the web and API images are pulled from |
 | `WEB_PORT` | `8764` | Published web port |
 | `REST_BIND` / `REST_PORT` | `127.0.0.1` / `8765` | Published API address and port |
+| `METRICS_BIND` / `METRICS_PORT` | `127.0.0.1` / `9464` | Published address and port of the API's management port: Prometheus metrics at `/actuator/prometheus` and `/actuator/health`, without sign in. See [Metrics](amaterasu-rest/README.md#metrics) |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `amaterasu` | Database credentials |
 | `REDIS_PASSWORD` | `amaterasu` | Redis password |
 | `ENCRYPTION_KEY` | required | Encrypts stored server passwords and API tokens. At least 32 characters; the API will not start with a short or default key |
