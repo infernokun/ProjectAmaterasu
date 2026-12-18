@@ -1140,7 +1140,7 @@ public class EnvironmentAvailabilityService {
         return read;
     }
 
-    static boolean online(RemoteServer server) {
+    public static boolean online(RemoteServer server) {
         return server.getRemoteServerStats() != null && server.getRemoteServerStats().getStatus() == LabStatus.ACTIVE;
     }
 

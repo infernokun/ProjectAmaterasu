@@ -1,8 +1,12 @@
 management:
+  # Health and Prometheus metrics on their own port, never the API's (docker-compose.yml publishes it on loopback as
+  # METRICS_BIND:METRICS_PORT). Must differ from server.port
+  server:
+    port: ${MANAGEMENT_PORT:9464}
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,prometheus
   endpoint:
     health:
       show-details: when-authorized
@@ -100,4 +104,4 @@ logging:
 
 rsa:
   private-key: ${RSA_PRIVATE_KEY_PATH:certs/private.pem}
-  public-key: ${RSA_PUBLIC_KEY_PATH:certs/public.pem}
+  public-key: ${RSA_PUBLIC_KEY_PATH:certs/public.pem}

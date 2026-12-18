@@ -34,6 +34,7 @@ import com.infernokun.amaterasu.services.entity.lab.EnvironmentStatuses;
 import com.infernokun.amaterasu.services.entity.lab.LabEnvironmentService;
 import com.infernokun.amaterasu.services.entity.lab.LabService;
 import com.infernokun.amaterasu.services.entity.lab.LabTrackerService;
+import com.infernokun.amaterasu.services.metrics.AmaterasuMetrics;
 import com.infernokun.amaterasu.utils.AESUtil;
 import com.infernokun.amaterasu.utils.ComposeFacts;
 import com.infernokun.amaterasu.websocket.RoomActivityEvent;
@@ -92,6 +93,7 @@ public class LabTestService {
     private final LabActionGuard labActionGuard;
     private final AgentDockerClient agent;
     private final TestTickRepository ticks;
+    private final AmaterasuMetrics metrics;
     private final CurrentUser currentUser;
     private final AESUtil aesUtil;
     private final ApplicationEventPublisher events;
@@ -419,6 +421,7 @@ public class LabTestService {
                     .questionId(question.getId()).flag(answer).build());
             message = correct ? "Correct" : "Not accepted";
         }
+        metrics.testAnswer(room, correct);
         TestTick tick = correct ? tick(room, question, userId) : validTicks(room).get(question.getId());
         Map<String, String> names = tick != null ? names(List.of(tick.getUserId())) : Map.of();
         return new TryItView.Answer(correct, message, output, question(question, dockerChecks, tick, names));

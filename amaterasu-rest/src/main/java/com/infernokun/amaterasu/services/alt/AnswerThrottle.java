@@ -2,6 +2,8 @@ package com.infernokun.amaterasu.services.alt;
 
 import com.infernokun.amaterasu.exceptions.AnswerRateLimitException;
 import com.infernokun.amaterasu.models.entities.ctf.Room;
+import com.infernokun.amaterasu.services.metrics.AmaterasuMetrics;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
@@ -10,9 +12,15 @@ import java.time.Duration;
 @Service
 public class AnswerThrottle {
     private final AttemptCounter counter;
+    private AmaterasuMetrics metrics = AmaterasuMetrics.detached();
 
     public AnswerThrottle(AttemptCounter counter) {
         this.counter = counter;
+    }
+
+    @Autowired
+    public void setMetrics(AmaterasuMetrics metrics) {
+        this.metrics = metrics;
     }
 
     public void check(Room room, String userId) {
@@ -24,6 +32,7 @@ public class AnswerThrottle {
         if (counter.increment(key, Room.RATE_WINDOW) > limit) {
             Duration left = counter.remaining(key);
             long seconds = Math.max(1, (left.toMillis() + 999) / 1000);
+            metrics.rateLimited(room);
             throw new AnswerRateLimitException("Too many answers. You can send " + limit + " a minute in this lab; try again in "
                     + seconds + (seconds == 1 ? " second" : " seconds") + ".", seconds);
         }

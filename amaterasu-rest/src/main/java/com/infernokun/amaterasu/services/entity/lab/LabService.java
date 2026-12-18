@@ -36,6 +36,7 @@ import com.infernokun.amaterasu.services.entity.AuditService;
 import com.infernokun.amaterasu.services.entity.TeamService;
 import com.infernokun.amaterasu.services.entity.UserService;
 import com.infernokun.amaterasu.services.entity.ctf.CTFEntityService;
+import com.infernokun.amaterasu.services.metrics.AmaterasuMetrics;
 import com.infernokun.amaterasu.websocket.LabTrackerBusyEvent;
 import jakarta.transaction.Transactional;
 import org.springframework.context.ApplicationEventPublisher;
@@ -83,9 +84,16 @@ public class LabService extends BaseService {
     public static final String BUSY = "Another action is already running for this lab";
     public static final String NOTHING_TO_PAUSE = "Nothing to pause";
 
+    private AmaterasuMetrics metrics = AmaterasuMetrics.detached();
+
     @org.springframework.beans.factory.annotation.Autowired
     public void setServerStarts(ServerStarts serverStarts) {
         this.serverStarts = serverStarts;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setMetrics(AmaterasuMetrics metrics) {
+        this.metrics = metrics;
     }
 
     public LabService(
@@ -555,6 +563,7 @@ public class LabService extends BaseService {
         }
 
         LabTracker starting = labTracker;
+        Instant startedAt = labTracker.getStartingSince();
         // A place on the server first, so starts from every path together never flood one node
         LabActionResult labActionResult = serverStarts.around(server.getId(),
                 () -> remote(starting, () -> labActionService.startLab(starting, server)));
@@ -588,8 +597,10 @@ public class LabService extends BaseService {
                 LOGGER.warn("Could not mark lab tracker {} failed: {}", resultTracker.getId(), again.getMessage());
             }
             labActionResult.setSuccessful(false);
+            metrics.labStart(lab, server, LabStatus.FAILED, fresh, resultTracker.isTestCopy(), startedAt);
             return labActionResult;
         }
+        metrics.labStart(lab, server, resultTracker.getLabStatus(), fresh, resultTracker.isTestCopy(), startedAt);
 
         if (labActionResult.isSuccessful()) {
             events.publishEvent(new CopyStartedEvent(resultTracker.getId()));
