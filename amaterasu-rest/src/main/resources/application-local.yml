@@ -29,9 +29,10 @@ spring:
     url: jdbc:postgresql://${DB_IP:localhost}:${DB_PORT:5432}/${DB_NAME:amaterasu}
     username: ${DB_USER:amaterasu}
     password: ${DB_PASS:amaterasu}
-    # Above the default 10, so a burst of requests does not queue for connections
+    # Up to 30 for bursts; idle connections above the minimum close after 10 minutes
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:30}
+      minimum-idle: ${DB_POOL_MIN_IDLE:5}
   jpa:
     hibernate:
       ddl-auto: update 
