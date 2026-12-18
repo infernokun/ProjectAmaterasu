@@ -45,7 +45,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         // Its own database, so every count below is this test's
         "spring.datasource.url=jdbc:h2:mem:metrics;DB_CLOSE_DELAY=-1",
-        "management.endpoints.web.exposure.include=health,prometheus"})
+        "management.endpoints.web.exposure.include=health,prometheus",
+        // No Redis in CI; its indicator would make health 503
+        "management.health.redis.enabled=false"})
 @AutoConfigureMockMvc
 // Spring Boot tests turn metrics export off unless asked
 @AutoConfigureObservability(tracing = false)
