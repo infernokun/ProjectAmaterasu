@@ -11,6 +11,9 @@ import com.nimbusds.jose.proc.SecurityContext;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,6 +39,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtGra
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import java.io.IOException;
 
@@ -52,6 +56,35 @@ public class SecurityConfig {
 
     private final RSAKeyProperties keys;
     private final UserRepository userRepository;
+
+    /**
+     * The management port (management.server.port, MANAGEMENT_PORT) answers GET health and Prometheus metrics to anyone
+     * who reaches it, and nothing else; compose publishes it on loopback only. The API port never serves them, and if
+     * the two ports are ever set the same, the /actuator rule in the chain below keeps them for admins.
+     */
+    @Bean
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public SecurityFilterChain managementFilterChain(HttpSecurity http, Environment environment) throws Exception {
+        int port = managementPort(environment);
+        RequestMatcher open = request -> {
+            String path = request.getRequestURI();
+            return path.equals("/actuator/prometheus") || path.equals("/actuator/health") || path.startsWith("/actuator/health/");
+        };
+        http.securityMatcher(request -> port > 0 && request.getLocalPort() == port)
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(request -> HttpMethod.GET.matches(request.getMethod()) && open.matches(request)).permitAll()
+                        .anyRequest().denyAll());
+        return http.build();
+    }
+
+    /** The management port when it is set apart from the API's, else -1. */
+    static int managementPort(Environment environment) {
+        Integer management = environment.getProperty("management.server.port", Integer.class);
+        int server = environment.getProperty("server.port", Integer.class, 8080);
+        return management != null && management > 0 && management != server ? management : -1;
+    }
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {

@@ -246,6 +246,11 @@ public class RoomPlayService {
         return standings(room, isStaff(room) ? null : room.frozenAt(Instant.now()));
     }
 
+    /** Each team's live points in the lab, as the Teams board shows them to staff. */
+    public List<RoomStandings.TeamRow> teamPoints(Room room) {
+        return standings(room, null).teams();
+    }
+
     /** The standings as they were at {@code cutoff}, or as they are now when it is null. */
     RoomStandings standings(Room room, Instant cutoff) {
         String roomId = room.getId();

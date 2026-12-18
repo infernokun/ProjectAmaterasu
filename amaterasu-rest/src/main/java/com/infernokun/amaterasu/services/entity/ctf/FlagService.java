@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 import com.infernokun.amaterasu.models.enums.LabPhase;
 import com.infernokun.amaterasu.models.enums.LabRunState;
 import com.infernokun.amaterasu.services.alt.AnswerThrottle;
+import com.infernokun.amaterasu.services.metrics.AmaterasuMetrics;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -54,6 +55,12 @@ public class FlagService {
     private final TeamResolver teamResolver;
     private final AnswerThrottle answerThrottle;
     private final EntityManager entityManager;
+    private AmaterasuMetrics metrics = AmaterasuMetrics.detached();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setMetrics(AmaterasuMetrics metrics) {
+        this.metrics = metrics;
+    }
 
     public Flag saveFlag(Flag flag) {
         return this.flagRepository.save(flag);
@@ -282,6 +289,7 @@ public class FlagService {
             ctfEntityAnswer.setCorrect(true);
         }
         ctfEntityAnswer = ctfAnswerService.saveAnsweredCTFEntity(ctfEntityAnswer);
+        metrics.answer(room, correct);
         // A wrong or repeated answer changes no one's points: only staff views and the player's own reload
         events.publishEvent(scored ? RoomActivityEvent.scored(room.getId(), user.getId())
                 : RoomActivityEvent.attempt(room.getId(), user.getId()));

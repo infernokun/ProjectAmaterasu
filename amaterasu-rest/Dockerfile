@@ -39,13 +39,15 @@ USER java
 WORKDIR /app/
 
 VOLUME ["/var/tmp/amaterasu"]
-EXPOSE 8080
+EXPOSE 8080 9464
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=90s --retries=5 \
     CMD curl -fsS http://localhost:8080/amaterasu-rest/health || exit 1
 
 # Last, so a new commit only rebuilds this layer
 ARG GIT_SHA=unknown
+# Also amaterasu_build_info's commit label
+ENV GIT_SHA=$GIT_SHA
 LABEL org.opencontainers.image.revision=$GIT_SHA
 
 ENTRYPOINT ["/sbin/tini", "-g", "--", "/docker-entrypoint.sh"]

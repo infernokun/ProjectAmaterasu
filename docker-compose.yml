@@ -61,6 +61,8 @@ services:
     ports:
       # Loopback only: nginx reaches the API over the compose network
       - "${REST_BIND:-127.0.0.1}:${REST_PORT:-8765}:8080"
+      # Health and Prometheus metrics (/actuator/prometheus), loopback only by default
+      - "${METRICS_BIND:-127.0.0.1}:${METRICS_PORT:-9464}:9464"
     environment:
       TZ: "UTC"
       DOCKER_COMPOSE_PATH: "${DOCKER_COMPOSE_PATH:-/var/tmp/amaterasu}"

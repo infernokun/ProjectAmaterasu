@@ -39,7 +39,7 @@ public final class EnvironmentStatuses {
     }
 
     /** A running VM whose guest agent has not answered yet. */
-    static boolean startingUp(List<ProxmoxVM> vms) {
+    public static boolean startingUp(List<ProxmoxVM> vms) {
         return vms != null && vms.stream().anyMatch(vm -> "running".equals(vm.getStatus()) && vm.isGuestAgent()
                 && Boolean.FALSE.equals(vm.getReady()));
     }
