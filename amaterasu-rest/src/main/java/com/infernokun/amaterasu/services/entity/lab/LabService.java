@@ -162,7 +162,9 @@ public class LabService extends BaseService {
         if (!isPublished(lab)) {
             return lab;
         }
-        long deployed = labTrackerService.findByLabStarted(lab).stream().filter(LabService::hasDeployment).count();
+        // Authors' test copies run drafts anyway
+        long deployed = labTrackerService.findByLabStarted(lab).stream()
+                .filter(tracker -> !tracker.isTestCopy() && hasDeployment(tracker)).count();
         if (deployed > 0) {
             throw new ResourceInUseException(lab.getName() + " is deployed by " + deployed
                     + (deployed == 1 ? " team" : " teams") + ". They need to stop it before it goes back to draft.");
@@ -479,16 +481,21 @@ public class LabService extends BaseService {
         LOGGER.info("lab id {} user id {}, lab tracker id {}", labId, userId, labTrackerId);
 
         Lab lab = findLabById(labId);
-        if (!isPublished(lab)) {
+        // A lab started from the catalog has no tracker yet
+        Optional<LabTracker> existing = (labTrackerId == null || labTrackerId.isBlank()
+                ? Optional.<LabTracker>empty() : labTrackerService.findLabTrackerById(labTrackerId))
+                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED);
+        boolean test = existing.map(LabTracker::isTestCopy).orElse(false);
+        // Authors try drafts in test copies; those only need the environment built
+        if (test && !lab.isReady()) {
+            return new LabActionResult(false, existing.get(), lab.getName() + " is not built yet. Build it before trying it.");
+        }
+        if (!test && !isPublished(lab)) {
             return new LabActionResult(false, null, lab.getName() + " is a draft. Its authors need to publish it before teams can start it.");
         }
         // Starts without a caller may come from the schedule, with no user behind them
         User user = checked ? this.userService.findUserById(userId) : userRepositoryLookup(userId);
 
-        // A lab started from the catalog has no tracker yet
-        Optional<LabTracker> existing = (labTrackerId == null || labTrackerId.isBlank()
-                ? Optional.<LabTracker>empty() : labTrackerService.findLabTrackerById(labTrackerId))
-                .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED);
         if (checked) {
             existing.ifPresent(currentUser::requireTrackerControl);
         }
@@ -497,7 +504,8 @@ public class LabService extends BaseService {
             throw new AccessDeniedException("Only admins start a new copy of " + lab.getName());
         }
         // A shared copy belongs to its lab, the solo copy to players without a team and a player's copy to them
-        boolean ownerless = existing.map(tracker -> tracker.isShared() || tracker.isSolo() || tracker.isPlayerCopy()).orElse(false);
+        boolean ownerless = existing.map(tracker -> tracker.isShared() || tracker.isSolo() || tracker.isPlayerCopy()
+                || tracker.isTestCopy()).orElse(false);
         Team userTeam = ownerless ? null : existing.map(LabTracker::getLabOwner).orElse(user != null ? user.getTeam() : null);
         if (!ownerless && userTeam == null) {
             return new LabActionResult(false, null, "Pick a team to start this copy for");
@@ -525,9 +533,11 @@ public class LabService extends BaseService {
         }
 
         // Player copies are limited by their lab's maxPlayerCopies instead, where paused ones do not count
-        if (!labTracker.isPlayerCopy() && !usesCapacity(labTracker) && lab.getCapacity() != null && lab.getCapacity() > 0) {
+        // Test copies only need room on a server
+        if (!labTracker.isPlayerCopy() && !labTracker.isTestCopy() && !usesCapacity(labTracker)
+                && lab.getCapacity() != null && lab.getCapacity() > 0) {
             long inUse = labTrackerService.findByLabStarted(lab).stream()
-                    .filter(tracker -> !tracker.isPlayerCopy() && usesCapacity(tracker)).count();
+                    .filter(tracker -> !tracker.isPlayerCopy() && !tracker.isTestCopy() && usesCapacity(tracker)).count();
             if (inUse >= lab.getCapacity()) {
                 return new LabActionResult(false, labTracker,
                         lab.getName() + " is at capacity (" + lab.getCapacity() + " running)");

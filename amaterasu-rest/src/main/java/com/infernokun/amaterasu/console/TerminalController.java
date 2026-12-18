@@ -62,7 +62,8 @@ public class TerminalController extends BaseController {
             return unavailable(HttpStatus.CONFLICT, "This lab has no terminal.");
         }
         String bastion = bastionService(tracker);
-        boolean runner = currentUser.canControl(tracker);
+        // A test copy logs its author in as a player would be
+        boolean runner = currentUser.canControl(tracker) && !tracker.isTestCopy();
         if (!runner && !Objects.equals(service, bastion)) {
             return unavailable(HttpStatus.FORBIDDEN, bastion == null ? "This lab has no bastion to open a terminal on."
                     : "Players get a terminal on the lab's bastion, " + bastion + ", only.");

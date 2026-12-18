@@ -57,6 +57,8 @@ public class LabEnvironmentService {
     public static final String SOLO = "solo";
     public static final String TEAM = "team:";
     public static final String PLAYER = "player:";
+    /** An author's test copy, for staff: "test:" and the author's id. */
+    public static final String TEST = "test:";
     static final String WAITING = "Waiting for your instructor to start this lab.";
     static final String LAB_PAUSED = "Your instructor paused this lab.";
     static final String COPY_FAILED = "Your copy could not start. Your instructor can start it again.";
@@ -195,10 +197,34 @@ public class LabEnvironmentService {
             }
         }
         LabRunView run = canRun && withCopies ? runView(room) : null;
+        List<EnvironmentCopy> testCopies = canRun && withCopies ? testCopies(room) : List.of();
         return new EnvironmentView(environment.getId(), environment.getName(), environment.getLabType(), mode,
                 status, tracker != null ? tracker.getId() : null, tracker, copyLabel, canRun && published, note,
                 running, copies, startsOn, cannotStart, servers, owned, owned ? room.playerCopyLimit() : null,
-                position, waiting, waitingCopies, state, room.getLabStartedAt(), run, joined, capacity);
+                position, waiting, waitingCopies, state, room.getLabStartedAt(), run, joined, capacity, testCopies);
+    }
+
+    /** Authors' test copies of the lab that are deployed, apart from the players' copies and never counted with them. */
+    public List<EnvironmentCopy> testCopies(Room room) {
+        List<LabTracker> deployed = testTrackers(room);
+        Map<String, User> authors = new java.util.HashMap<>();
+        userRepository.findAllById(deployed.stream().map(LabTracker::getTesterUserId).distinct().toList())
+                .forEach(user -> authors.put(user.getId(), user));
+        return deployed.stream()
+                .map(tracker -> new Copy(TEST + tracker.getTesterUserId(), null, false, authors.get(tracker.getTesterUserId()),
+                        Optional.of(tracker)))
+                .map(copy -> view(copy, testLabel(copy.player()), 1, null))
+                .sorted(Comparator.comparing(EnvironmentCopy::label, String.CASE_INSENSITIVE_ORDER))
+                .toList();
+    }
+
+    /** The trackers of the lab's test copies that are deployed. */
+    public List<LabTracker> testTrackers(Room room) {
+        return labTrackerService.findTestCopies(room.getId()).stream().filter(tracker -> deployedOn(tracker) != null).toList();
+    }
+
+    public static String testLabel(User author) {
+        return "Test copy · " + (author != null && author.getUsername() != null ? author.getUsername() : "Removed author");
     }
 
     /** What a player waits for, or why their copy is not up; null when nothing needs saying. */
@@ -318,6 +344,9 @@ public class LabEnvironmentService {
             return Optional.empty();
         }
         Copy copy = resolve(room, target);
+        if (copy.target().startsWith(TEST)) {
+            return Optional.of(view(copy, testLabel(copy.player()), 1, null));
+        }
         if (room.effectiveMode() == EnvironmentMode.SHARED) {
             return Optional.of(view(copy, "Shared copy", userRepository.count(), null));
         }
@@ -337,7 +366,8 @@ public class LabEnvironmentService {
         boolean online = on != null && EnvironmentAvailabilityService.online(on);
         String freshOn = on != null && !online && placement != null && !placement.equals(on.getName()) ? placement : null;
         String userId = copy.player() != null ? copy.player().getId()
-                : copy.target().startsWith(PLAYER) ? copy.target().substring(PLAYER.length()) : null;
+                : copy.target().startsWith(PLAYER) ? copy.target().substring(PLAYER.length())
+                : copy.target().startsWith(TEST) ? copy.target().substring(TEST.length()) : null;
         return new EnvironmentCopy(copy.target(), label, copy.team() != null ? copy.team().getId() : null, copy.solo(),
                 (int) members, EnvironmentStatuses.of(tracker), tracker != null ? tracker.getId() : null, tracker,
                 on != null ? on.getName() : null, online, on != null ? on.getName() : placement, freshOn, userId);
@@ -472,6 +502,7 @@ public class LabEnvironmentService {
     public LabActionResult start(Room room, String target, String remoteServerId, boolean fresh) {
         Lab environment = requireEnvironment(room);
         currentUser.requireCanRun(room);
+        requireNotTest(target, "started");
         Copy copy = resolve(room, target);
         LabTracker tracker = copy.tracker().orElse(null);
         RemoteServer stranded = deployedOn(tracker);
@@ -699,6 +730,7 @@ public class LabEnvironmentService {
     }
 
     public LabActionResult pause(Room room, String target) {
+        requireNotTest(target, "paused");
         LabTracker tracker = requireCopy(room, target);
         return labService.pauseLab(tracker.getLabStarted().getId(), currentUser.id(), tracker.getId(), null);
     }
@@ -725,6 +757,7 @@ public class LabEnvironmentService {
     public LabActionResult rebuild(Room room, String target) {
         Lab environment = requireEnvironment(room);
         currentUser.requireCanRun(room);
+        requireNotTest(target, "rebuilt");
         Copy copy = resolve(room, target);
         String label = label(copy);
         LabTracker tracker = copy.tracker().orElse(null);
@@ -799,7 +832,17 @@ public class LabEnvironmentService {
         return started;
     }
 
+    /** Staff only stop authors' test copies; their authors start them from the lab editor. */
+    private static void requireNotTest(String target, String verb) {
+        if (target != null && target.trim().startsWith(TEST)) {
+            throw new IllegalArgumentException("Test copies are not " + verb + " here. Their authors use Try it in the lab editor");
+        }
+    }
+
     private static String label(Copy copy) {
+        if (copy.target().startsWith(TEST)) {
+            return testLabel(copy.player());
+        }
         if (copy.player() != null || copy.target().startsWith(PLAYER)) {
             return playerName(copy.player()) + "'s copy";
         }
@@ -825,6 +868,11 @@ public class LabEnvironmentService {
     Copy resolve(Room room, String target) {
         Lab environment = room.getEnvironment();
         String key = target == null || target.isBlank() ? null : target.trim();
+        if (key != null && key.startsWith(TEST)) {
+            String userId = key.substring(TEST.length());
+            return new Copy(key, null, false, userRepository.findById(userId).orElse(null),
+                    labTrackerService.findTestCopy(room.getId(), userId));
+        }
         if (room.effectiveMode() == EnvironmentMode.SHARED) {
             if (key != null && !SHARED.equals(key)) {
                 throw new IllegalArgumentException(room.getName() + " runs one shared copy");

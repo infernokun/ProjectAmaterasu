@@ -113,6 +113,9 @@ public class CurrentUser {
         if (canControl(labTracker)) {
             return true;
         }
+        if (labTracker.isTestCopy()) {
+            return false;
+        }
         User user = user();
         if (labTracker.isShared()) {
             return roomRepository.findById(labTracker.getRoomId()).map(room -> canSee(room) && !isOut(user, room)).orElse(false);
@@ -126,7 +129,7 @@ public class CurrentUser {
      * a lab they are not out of. Staff roles do not count. For jobs that run without a request.
      */
     public boolean playsIn(User user, LabTracker labTracker) {
-        if (user == null || labTracker == null || Boolean.TRUE.equals(user.getDisabled())) {
+        if (user == null || labTracker == null || Boolean.TRUE.equals(user.getDisabled()) || labTracker.isTestCopy()) {
             return false;
         }
         if (labTracker.isShared()) {
@@ -151,6 +154,11 @@ public class CurrentUser {
     public boolean canControl(LabTracker labTracker) {
         if (isAdmin()) {
             return true;
+        }
+        // A test copy: its author, and those who run its lab
+        if (labTracker.isTestCopy()) {
+            return id().equals(labTracker.getTesterUserId())
+                    || roomRepository.findById(labTracker.getTestRoomId()).map(this::canRun).orElse(false);
         }
         if (!hasRole(Role.FACILITATOR)) {
             return false;

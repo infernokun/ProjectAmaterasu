@@ -25,7 +25,8 @@ import java.util.List;
  * also get {@code line}, in order. {@code labState} and {@code labStartedAt} say whether staff started the lab and
  * when; {@code labRun} has the rest for those who run it. {@code joined}: the viewer joined the lab's current
  * session; until they do, a player sees no copy. {@code capacity}, for those who run it: what one copy needs and
- * about how many more fit on the servers now.
+ * about how many more fit on the servers now. {@code testCopies}, for them too: authors' deployed test copies, labelled
+ * "Test copy · " and the author's name, which no count above includes.
  */
 public record EnvironmentView(
         String labId,
@@ -52,7 +53,8 @@ public record EnvironmentView(
         Instant labStartedAt,
         LabRunView labRun,
         boolean joined,
-        EnvironmentAvailabilityService.Estimate capacity) {
+        EnvironmentAvailabilityService.Estimate capacity,
+        List<EnvironmentCopy> testCopies) {
 
     /** One copy in the waiting line: a team's (named for it) or a player's. */
     public record WaitingCopy(String target, String label, String userId, String teamId, Instant since) {

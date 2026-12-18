@@ -28,6 +28,10 @@ export class LabTracker extends StoredObject {
   solo?: boolean;
   /** The player who owns this copy, in a lab that gives each player their own; unset otherwise. */
   ownerUserId?: string | null;
+  /** An author's test copy: the lab it tries. Never one of the user's own copies. */
+  testRoomId?: string | null;
+  /** An author's test copy: its author. */
+  testerUserId?: string | null;
   /** Minutes idle before the copy pauses itself: its lab's, or the default for a player's own copy. */
   idlePauseMinutes?: number | null;
   /** A start, pause or stop in progress on the server. */
@@ -62,6 +66,8 @@ export class LabTracker extends StoredObject {
       this.roomId = serverResult.roomId ?? null;
       this.solo = !!serverResult.solo;
       this.ownerUserId = serverResult.ownerUserId ?? null;
+      this.testRoomId = serverResult.testRoomId ?? null;
+      this.testerUserId = serverResult.testerUserId ?? null;
       this.idlePauseMinutes = serverResult.idlePauseMinutes ?? null;
       this.pendingAction = serverResult.pendingAction ?? null;
       this.expiresAt = serverResult.expiresAt ?? null;

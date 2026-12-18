@@ -141,6 +141,75 @@ export interface AuthorChallenge {
   requires?: string[];
 }
 
+/** How an author logs in to their test copy, as a player of their own copy would. */
+export interface TryLogin {
+  username: string | null;
+  password: string | null;
+  address: string | null;
+  port: number | null;
+  bastion: string | null;
+}
+
+/** The caller's test copy. */
+export interface TestCopy {
+  trackerId: string;
+  /** 'test:<userId>'. */
+  target: string;
+  status: 'NOT_RUNNING' | 'STARTING' | 'RUNNING' | 'PAUSED' | 'FAILED';
+  server: string | null;
+  expiresAt: string | null;
+  /** It runs another environment than the lab's now. */
+  stale: boolean;
+  /** The player terminal opens on bastionService. */
+  terminal: boolean;
+  bastionService: string | null;
+  login: TryLogin | null;
+  /** The raw lab tracker. */
+  tracker: unknown;
+}
+
+/** One question in Try it. */
+export interface TryQuestion {
+  id: string;
+  title: string;
+  kind: QuestionKind;
+  /** False with why: it can't be answered here yet and is left out of the count. */
+  tryable: boolean;
+  why: string | null;
+  ticked: boolean;
+  tickedAt: string | null;
+  tickedBy: string | null;
+}
+
+/** An author's Try it for one lab. */
+export interface TryItView {
+  roomId: string;
+  environmentId: string | null;
+  environmentName: string | null;
+  labType: string | null;
+  /** The lab has an environment, so answers need a running test copy. */
+  needsCopy: boolean;
+  /** Why no test copy can start, such as "Build the machines first". */
+  blocked: string | null;
+  copy: TestCopy | null;
+  questions: TryQuestion[];
+  answered: number;
+  tryable: number;
+}
+
+export interface TryAction {
+  successful: boolean;
+  message: string;
+  view: TryItView;
+}
+
+export interface TryAnswer {
+  correct: boolean;
+  message: string;
+  output: string | null;
+  question: TryQuestion;
+}
+
 /** A file players download from a lab, without its bytes. */
 export interface LabFileView {
   id: string;
@@ -284,6 +353,25 @@ export class AuthoringService {
   testAnswer(roomId: string | null, flags: AuthorFlag[], answer: string): Observable<{ matches: boolean; flagIndex: number | null }> {
     return this.http.post<ApiResponse<{ matches: boolean; flagIndex: number | null }>>(this.url('/ctf-entity/test-answer'),
       { roomId, answer, flags }).pipe(map(r => r.data));
+  }
+
+  /** Try it: the caller's test copy and which questions were answered in one. */
+  tryIt(roomId: string): Observable<TryItView> {
+    return this.http.get<ApiResponse<TryItView>>(this.url(`/room/${roomId}/try`)).pipe(map(r => r.data));
+  }
+
+  startTestCopy(roomId: string): Observable<TryAction> {
+    return this.http.post<ApiResponse<TryAction>>(this.url(`/room/${roomId}/try/start`), {}).pipe(map(r => r.data));
+  }
+
+  stopTestCopy(roomId: string): Observable<TryAction> {
+    return this.http.post<ApiResponse<TryAction>>(this.url(`/room/${roomId}/try/stop`), {}).pipe(map(r => r.data));
+  }
+
+  /** Checks an answer as a player's would be, without scoring; a correct one ticks the question. */
+  tryAnswer(roomId: string, questionId: string, answer: string | null, code: string | null = null): Observable<TryAnswer> {
+    return this.http.post<ApiResponse<TryAnswer>>(this.url(`/room/${roomId}/try/answer`), { questionId, answer, code })
+      .pipe(map(r => r.data));
   }
 
   /** Adds challenges in one request; each one needs `room: { id }`. */

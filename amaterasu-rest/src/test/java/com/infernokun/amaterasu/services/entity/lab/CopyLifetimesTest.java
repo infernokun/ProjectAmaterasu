@@ -44,6 +44,23 @@ class CopyLifetimesTest {
     }
 
     @Test
+    void aTestCopyRunsItsEnvironmentsLifetimeOrTwoHoursAndIsNeverPausedOrExtended() {
+        LabTracker tracker = copy(null, 15, 2);
+        tracker.setTesterUserId("author");
+        tracker.getLabStarted().setIdlePauseMinutes(10);
+        CopyLifetimes.started(tracker, true, NOW);
+        assertThat(tracker.getExpiresAt()).isEqualTo(NOW.plus(Duration.ofMinutes(CopyLifetimes.TEST_COPY_MINUTES)));
+        assertThat(CopyLifetimes.idleMinutes(tracker)).isNull();
+        assertThat(CopyLifetimes.due(tracker, NOW.minus(Duration.ofDays(1)), NOW.plus(Duration.ofDays(1)))).isEmpty();
+        assertThat(CopyLifetimes.cannotExtend(tracker)).startsWith("Test copies cannot be extended");
+
+        LabTracker timed = copy(45, null, null);
+        timed.setTesterUserId("author");
+        CopyLifetimes.started(timed, true, NOW);
+        assertThat(timed.getExpiresAt()).isEqualTo(NOW.plus(Duration.ofMinutes(45)));
+    }
+
+    @Test
     void extendPushesTheDeadlineUpToTheLimit() {
         LabTracker tracker = copy(60, 15, 2);
         CopyLifetimes.started(tracker, true, NOW);

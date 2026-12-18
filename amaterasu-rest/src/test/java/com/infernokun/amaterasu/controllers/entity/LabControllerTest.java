@@ -66,6 +66,9 @@ class LabControllerTest {
     @Mock
     private CurrentUser currentUser;
 
+    @Mock
+    private com.infernokun.amaterasu.services.entity.ctf.LabTestService labTestService;
+
     @InjectMocks
     private LabController labController;
 

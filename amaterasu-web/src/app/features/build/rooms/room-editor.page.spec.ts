@@ -6,13 +6,18 @@ import { RoomsStore } from '../../../core/stores/rooms.store';
 import { AuthService } from '../../../services/auth.service';
 import { FakeAuthService } from '../../../testing/fake-auth';
 import { ConfirmService } from '../../../shared/services/confirm.service';
-import { AuthorChallenge, AuthoringService } from './authoring.service';
+import { AuthorChallenge, AuthoringService, TryItView } from './authoring.service';
 import { RoomEditorPage } from './room-editor.page';
 
 const challenge = (id: string, patch: Partial<AuthorChallenge> = {}): AuthorChallenge => ({
   id, kind: 'FLAG', language: null, starterCode: '', checkId: '', roomId: 'r1', labId: null, question: id, category: 'Web', difficultyLevel: DifficultyLevel.EASY, points: 100, maxAttempts: 5,
   description: '', visible: true, releaseDate: '2026-11-04 09:00:00', expirationDate: null, solutionExplanation: '', author: null,
   flags: [{ flag: 'f', caseSensitive: true, surroundWithTag: true, weight: 1 }], hints: [], solveCount: 0, attemptCount: 0, attachments: [], ...patch,
+});
+
+const tryView = (answered: number): TryItView => ({
+  roomId: 'r1', environmentId: null, environmentName: null, labType: null, needsCopy: false, blocked: null, copy: null,
+  questions: [], answered, tryable: 3,
 });
 
 describe('RoomEditorPage', () => {
@@ -26,8 +31,9 @@ describe('RoomEditorPage', () => {
     auth.signIn({ id: 'c1', username: 'aokafor' }, 'CREATOR');
     api = jasmine.createSpyObj<AuthoringService>('AuthoringService', [
       'room', 'adminScenario', 'challenges', 'players', 'facilitators', 'facilitatorCandidates', 'setFacilitators', 'reorder', 'labs', 'categories', 'update', 'files',
-      'updateRoom', 'testAnswer', 'machineHost', 'createMachineEnvironment',
+      'updateRoom', 'testAnswer', 'machineHost', 'createMachineEnvironment', 'tryIt',
     ]);
+    api.tryIt.and.returnValue(of(tryView(0)));
     api.files.and.returnValue(of([]));
     api.room.and.returnValue(of({ id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null,
       scenario: '## Situation\nA quiet range.', adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: true }));
@@ -65,6 +71,56 @@ describe('RoomEditorPage', () => {
     goTo('teams');
     expect([...el().querySelectorAll('.tag.fac')].map(t => t.textContent!.trim())).toEqual(['dkim']);
     expect(el().querySelector('[aria-label="Remove dkim"]')).toBeNull();
+  });
+
+  describe('publishing a draft', () => {
+    const draft = { id: 'r1', name: 'Winter Range 2026', surroundTag: 'AMA{x}', updatedAt: null, scenario: '## Situation\nA quiet range.',
+      adminScenario: '', environmentMode: 'NONE' as const, environmentId: null, teamCredit: 'SEE_TEAMMATES' as const, published: false };
+
+    async function openPublish(answered: number) {
+      api.room.and.returnValue(of(draft));
+      api.tryIt.and.returnValue(of(tryView(answered)));
+      fixture = TestBed.createComponent(RoomEditorPage);
+      fixture.componentRef.setInput('roomId', 'r1');
+      fixture.componentRef.setInput('step', 'publish');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise(resolve => setTimeout(resolve));
+      fixture.detectChanges();
+      // The effect that loads Try it runs once the lab is in
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    it('warns about questions never answered in a test copy and still publishes', async () => {
+      await openPublish(1);
+      expect(api.tryIt).toHaveBeenCalledWith('r1');
+      expect(el().querySelector('.untried')!.textContent).toContain('2 questions were never answered in a test copy.');
+      const publish = el().querySelector<HTMLButtonElement>('.wizard-foot .publish')!;
+      expect(publish.textContent!.trim()).toBe('Publish anyway');
+      expect(publish.disabled).toBeFalse();
+
+      api.updateRoom.and.returnValue(of({ ...draft, published: true }));
+      publish.click();
+      await fixture.whenStable();
+      expect(api.updateRoom).toHaveBeenCalledWith('r1', { published: true });
+    });
+
+    it('says one question in the singular and offers Try it', async () => {
+      await openPublish(2);
+      expect(el().querySelector('.untried')!.textContent).toContain('1 question was never answered in a test copy.');
+      const router = TestBed.inject(Router);
+      spyOn(router, 'navigate').and.resolveTo(true);
+      [...el().querySelectorAll<HTMLButtonElement>('.untried button')].find(b => b.textContent!.trim() === 'Try them')!.click();
+      await fixture.whenStable();
+      expect(router.navigate).toHaveBeenCalledWith([], jasmine.objectContaining({ queryParams: { step: 'try' } }));
+    });
+
+    it('publishes without a warning once every question was answered', async () => {
+      await openPublish(3);
+      expect(el().querySelector('.untried')).toBeNull();
+      expect(el().querySelector<HTMLButtonElement>('.wizard-foot .publish')!.textContent!.trim()).toBe('Publish lab');
+    });
   });
 
   it('lets an admin remove a facilitator', async () => {
@@ -452,7 +508,7 @@ describe('RoomEditorPage steps', () => {
   it('starts a new lab on the scenario step from the template and saves it as a draft', async () => {
     expect(el().querySelector('h1')!.textContent).toContain('New lab');
     const steps = [...el().querySelectorAll<HTMLButtonElement>('.steps .step')];
-    expect(steps.map(s => s.textContent!.replace(/\d/, '').trim())).toEqual(['Scenario', 'Environment', 'Questions', 'Teams and scoring', 'Preview and publish']);
+    expect(steps.map(s => s.textContent!.replace(/\d/, '').trim())).toEqual(['Scenario', 'Environment', 'Questions', 'Teams and scoring', 'Try it', 'Preview and publish']);
     expect(steps.slice(1).every(s => s.disabled)).toBeTrue();
     const textarea = el().querySelector<HTMLTextAreaElement>('textarea')!;
     expect(textarea.value).toContain('## Situation');

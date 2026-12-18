@@ -21,6 +21,8 @@ public final class CopyLifetimes {
     public static final String IDLE = "IDLE";
     /** Idle pause for per-player copies of an environment without its own. */
     public static final int PLAYER_COPY_IDLE_MINUTES = 30;
+    /** How long an author's test copy runs when its environment sets no copy lifetime. */
+    public static final int TEST_COPY_MINUTES = 120;
 
     private CopyLifetimes() {
     }
@@ -31,7 +33,7 @@ public final class CopyLifetimes {
 
     /** A copy that just started or resumed: a new deadline and activity; a fresh one also gets its extends back. */
     public static void started(LabTracker tracker, boolean fresh, Instant now) {
-        Integer lifetime = positive(lab(tracker).getCopyLifetimeMinutes());
+        Integer lifetime = tracker.isTestCopy() ? Integer.valueOf(testMinutes(tracker)) : positive(lab(tracker).getCopyLifetimeMinutes());
         tracker.setExpiresAt(lifetime == null ? null : now.plus(Duration.ofMinutes(lifetime)));
         tracker.setLastActivityAt(now);
         tracker.setAutoPauseReason(null);
@@ -50,9 +52,16 @@ public final class CopyLifetimes {
         return tracker.getLabStatus() != null && RUNNING.contains(tracker.getLabStatus());
     }
 
+    /** A test copy's lifetime in minutes: its environment's copy lifetime, else {@link #TEST_COPY_MINUTES}. */
+    public static int testMinutes(LabTracker tracker) {
+        Integer set = positive(lab(tracker).getCopyLifetimeMinutes());
+        return set != null ? set : TEST_COPY_MINUTES;
+    }
+
     /** Why a running copy should pause now, or empty. {@code lastActivity} may be newer than the stored one. */
     public static Optional<AutoPause> due(LabTracker tracker, Instant lastActivity, Instant now) {
-        if (!running(tracker) || tracker.getLabStarted() == null) {
+        // Test copies are stopped, never paused, by LabTestService
+        if (!running(tracker) || tracker.getLabStarted() == null || tracker.isTestCopy()) {
             return Optional.empty();
         }
         Lab lab = tracker.getLabStarted();
@@ -70,12 +79,18 @@ public final class CopyLifetimes {
 
     /** The copy's idle pause in minutes, or null when it never pauses for being idle. */
     public static Integer idleMinutes(LabTracker tracker) {
+        if (tracker.isTestCopy()) {
+            return null;
+        }
         Integer set = positive(lab(tracker).getIdlePauseMinutes());
         return set != null ? set : tracker.isPlayerCopy() ? PLAYER_COPY_IDLE_MINUTES : null;
     }
 
     /** Why Extend is not available for the copy now, or null when it is. */
     public static String cannotExtend(LabTracker tracker) {
+        if (tracker.isTestCopy()) {
+            return "Test copies cannot be extended. Start a new one when it ends";
+        }
         Lab lab = lab(tracker);
         Integer step = positive(lab.getExtendMinutes());
         Integer max = positive(lab.getMaxExtensions());

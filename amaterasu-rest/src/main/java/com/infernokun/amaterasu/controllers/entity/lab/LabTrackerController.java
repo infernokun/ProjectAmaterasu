@@ -53,7 +53,7 @@ public class LabTrackerController extends BaseController {
             // whose current session they joined
             User viewer = currentUser.user();
             List<LabTracker> mine = labTrackerService.findAllLabTrackers().stream()
-                    .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED)
+                    .filter(tracker -> tracker.getLabStatus() != LabStatus.DELETED && !tracker.isTestCopy())
                     .filter(tracker -> tracker.isShared() ? joinedShared(tracker, viewer) : currentUser.canAccess(tracker))
                     .toList();
             return ResponseEntity.ok(ApiResponse.<List<LabTracker>>builder()

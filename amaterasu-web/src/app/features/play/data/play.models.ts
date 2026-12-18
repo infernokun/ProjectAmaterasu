@@ -88,7 +88,7 @@ export type EnvironmentStatus = 'NOT_RUNNING' | 'STARTING' | 'RUNNING' | 'PAUSED
 
 /** One copy of a lab's environment, for the people who run it: the shared one, a team's, the Solo copy or a player's. */
 export interface EnvironmentCopy {
-  /** 'shared', 'solo', 'team:<teamId>' or 'player:<userId>'; what an action sends as its target. */
+  /** 'shared', 'solo', 'team:<teamId>', 'player:<userId>' or an author's 'test:<userId>'; what an action sends as its target. */
   target: string;
   label: string;
   teamId: string | null;
@@ -209,6 +209,8 @@ export interface EnvironmentView {
   joined?: boolean;
   /** For those who run the lab: what one copy needs and about how many more fit now. */
   capacity?: CopyEstimate | null;
+  /** For those who run the lab: authors' running test copies ('test:<userId>'), never counted with the copies. */
+  testCopies?: EnvironmentCopy[];
 }
 
 /** What one copy reserves (GB, cores; null when unknown) and about how many more fit on the servers now. */

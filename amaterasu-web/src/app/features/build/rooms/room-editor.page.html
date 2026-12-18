@@ -272,6 +272,9 @@
         <app-lab-rules-fields [(value)]="rules" />
       </section>
     }
+    @case ('try') {
+      <app-try-it [roomId]="store.room()!.id" (changed)="tryView.set($event)" />
+    }
     @case ('publish') {
       <section class="card stack" aria-labelledby="ready-h">
         <h2 class="h2" id="ready-h">Ready to publish?</h2>
@@ -280,6 +283,11 @@
             <li [class.ok]="check.ok"><app-icon [name]="check.ok ? 'check' : 'alert'" size="sm" />{{ check.label }}</li>
           }
         </ul>
+        @if (!store.room()!.published && untried() > 0) {
+          <div class="banner warn untried" role="status"><app-icon name="alert" size="sm" />
+            <div class="grow">{{ untriedLine() }} You can still publish.</div>
+            <button type="button" class="btn sm" (click)="go('try')">Try them</button></div>
+        }
         <div class="small muted">{{ store.room()!.published ? 'Players see this lab now.' : 'Players do not see this lab until you publish it.' }}</div>
       </section>
       <section class="card stack preview-lab" aria-label="Preview">
@@ -321,7 +329,7 @@
       @if (store.room()!.published) {
         <button type="button" class="btn" [disabled]="savingRoom()" (click)="setPublished(false)">Back to draft</button>
       } @else {
-        <button type="button" class="btn primary" [disabled]="!canPublish() || savingRoom()" [title]="canPublish() ? '' : 'Finish the checks above first'" (click)="setPublished(true)">Publish lab</button>
+        <button type="button" class="btn primary publish" [disabled]="!canPublish() || savingRoom()" [title]="canPublish() ? '' : 'Finish the checks above first'" (click)="setPublished(true)">{{ untried() > 0 ? 'Publish anyway' : 'Publish lab' }}</button>
       }
     } @else {
       <button type="button" class="btn primary" [disabled]="(roomDirty() && !!roomProblem()) || savingRoom()" (click)="go(steps[stepIndex() + 1].key)">Next: {{ steps[stepIndex() + 1].label }}</button>

@@ -225,7 +225,7 @@ let nextUid = 0;
         </div>
       }
 
-      @if (environment().canControl && (copies().length || waiting().length)) {
+      @if (environment().canControl && (copies().length || waiting().length || testCopies().length)) {
         <div class="copies stack tight" aria-label="Copies">
           <div class="row between copies-head">
             <div class="row tight-row">
@@ -426,6 +426,27 @@ let nextUid = 0;
               }
             </div>
           }
+          @if (testCopies().length) {
+            <div class="stack tight test-copies" aria-labelledby="{{ uid }}-tests">
+              <div class="row tight-row">
+                <span class="nav-label" id="{{ uid }}-tests">Test copies</span>
+                <span class="small muted">Authors trying this lab. They use room on the servers but are not counted above.</span>
+              </div>
+              @for (copy of testCopies(); track copy.target) {
+                <div class="row test-copy" [attr.data-target]="copy.target">
+                  <strong class="grow">{{ copy.label }}</strong>
+                  <app-status-badge [tone]="copyMeta(copy).tone" [label]="copyMeta(copy).label" />
+                  @if (copy.server) {<span class="small on mono">{{ copy.server }}</span>}
+                  @if (busy()[copy.target]) {
+                    <button type="button" class="btn sm" disabled><app-icon name="spinner" size="sm" [spin]="true" />Stopping</button>
+                  } @else {
+                    <button type="button" class="btn sm ghost danger" (click)="stopTest(copy)" [attr.aria-label]="'Stop ' + copy.label">
+                      <app-icon name="stop" size="sm" />Stop</button>
+                  }
+                </div>
+              }
+            </div>
+          }
         </div>
       }
     </section>
@@ -443,6 +464,8 @@ let nextUid = 0;
     .on { color: var(--text-3); }
     .on.down { color: var(--bad); }
     .copies { border-top: 1px solid var(--border); padding-top: 10px; }
+    .test-copies { border-top: 1px dashed var(--border); padding-top: 8px; }
+    .test-copy { gap: 8px; align-items: center; }
     .copies-head { flex-wrap: wrap; }
     .filters, .bulk { gap: 8px; flex-wrap: wrap; align-items: center; }
     .filters .search { flex: 1 1 180px; max-width: 260px; }
@@ -525,7 +548,9 @@ export class EnvironmentBarComponent {
 
   protected readonly tracker = computed(() => trackerOf(this.environment()));
   protected readonly copies = computed<EnvironmentCopy[]>(() => this.environment().copies ?? []);
-  protected readonly copyTrackers = computed(() => new Map(this.copies()
+  /** Authors' test copies: listed apart, with Stop only. */
+  protected readonly testCopies = computed<EnvironmentCopy[]>(() => this.environment().testCopies ?? []);
+  protected readonly copyTrackers = computed(() => new Map([...this.copies(), ...this.testCopies()]
     .map(copy => [copy.target, copy.tracker ? new LabTracker(copy.tracker) : null] as const)));
   /** Players extend their team's or the solo copy; a shared copy only those who run the lab. */
   protected readonly ownExtend = computed(() => this.environment().mode !== 'SHARED' || this.environment().canControl);
@@ -922,6 +947,15 @@ export class EnvironmentBarComponent {
     }));
     if (choice === 'confirm') await this.act(copy, 'stop');
     if (choice === 'alternative') await this.act(copy, 'pause');
+  }
+
+  protected async stopTest(copy: EnvironmentCopy): Promise<void> {
+    const choice = await firstValueFrom(this.confirm.open({
+      title: `Stop ${copy.label}?`,
+      message: 'Its author loses whatever they changed in it. Their ticks stay.',
+      confirmLabel: 'Stop test copy',
+    }));
+    if (choice === 'confirm') await this.act(copy, 'stop');
   }
 
   /** Destroys the copy and starts it fresh on the same server; scores stay. */

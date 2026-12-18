@@ -107,7 +107,7 @@ public class ResourceUsageService extends BaseService {
     /** Every copy of a lab with what it uses. Runs outside any transaction, so a server's error rolls nothing back. */
     @Transactional(Transactional.TxType.NOT_SUPPORTED)
     public ResourceView.LabResources forLab(Room room) {
-        List<LabTracker> copies = environments.trackers(room);
+        List<LabTracker> copies = Stream.concat(environments.trackers(room).stream(), environments.testTrackers(room).stream()).toList();
         Map<String, RemoteServer> wanted = new LinkedHashMap<>();
         copies.stream().flatMap(ResourceUsageService::serversOf).forEach(server -> wanted.putIfAbsent(server.getId(), server));
         Map<String, Snapshot> snapshots = gather(wanted);
@@ -245,6 +245,9 @@ public class ResourceUsageService extends BaseService {
 
     /** "Night Owls", a player's username, "Shared copy" (with its lab's name on a server's page) or "Solo copy". */
     private String label(LabTracker tracker, boolean withLab) {
+        if (tracker.isTestCopy()) {
+            return "Test copy · " + users.findById(tracker.getTesterUserId()).map(User::getUsername).orElse("Removed author");
+        }
         if (tracker.isShared()) {
             String room = withLab ? rooms.findById(tracker.getRoomId()).map(Room::getName).orElse(null) : null;
             return room != null ? "Shared copy · " + room : "Shared copy";

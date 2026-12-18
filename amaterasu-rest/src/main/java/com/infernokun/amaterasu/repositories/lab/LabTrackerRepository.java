@@ -33,6 +33,10 @@ public interface LabTrackerRepository extends JpaRepository<LabTracker, String> 
 
     List<LabTracker> findByRoomId(String roomId);
 
+    List<LabTracker> findByTestRoomId(String testRoomId);
+
+    List<LabTracker> findByTesterUserIdIsNotNull();
+
     List<LabTracker> findAllByLabStartedAndLabOwnerAndLabStatusNot(Lab labStarted, Team labOwner, LabStatus labStatus);
 
     // Bulk update so the cron never bumps the version a running lab action is about to save

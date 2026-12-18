@@ -194,7 +194,7 @@ public class DataMigrations implements ApplicationRunner {
             return labTrackerRepository.findByRoomId(room.getId());
         }
         return room.effectiveMode().ownsCopies()
-                ? labTrackerRepository.findByLabStarted(room.getEnvironment()).stream().filter(tracker -> !tracker.isShared()).toList()
+                ? labTrackerRepository.findByLabStarted(room.getEnvironment()).stream().filter(tracker -> !tracker.isShared() && !tracker.isTestCopy()).toList()
                 : List.of();
     }
 
